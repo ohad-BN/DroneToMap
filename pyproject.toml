@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "d2m"
+version = "0.1.0"
+description = "Direct-OSV 360-degree dual-fisheye temporal 3D Gaussian Splatting pipeline with CUDA foveated rendering"
+readme = "docs/PROJECT_BRIEF.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pydantic>=2.0",
+    "pillow",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "httpx",
+]
+depth = [
+    "transformers>=4.44",
+    "huggingface_hub",
+    "safetensors",
+]
+pose = [
+    "opencv-python-headless",
+]
+# GPU dependencies (PyTorch cu128, gsplat) are installed via scripts/setup_env.ps1
+# into an ASCII-safe venv (default: C:\d2m_cache\venv).
+
+[project.scripts]
+osv-extract = "d2m.cli.osv_extract:main"
+d2m-warp = "d2m.cli.warp_demo:main"
+d2m-pose = "d2m.cli.pose_solve:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "unit: fast CPU-only unit tests",
+    "math: mathematical and geometric invariant tests",
+    "cuda: GPU / CUDA / VRAM tests (require NVIDIA GPU + torch/gsplat)",
+    "integration: end-to-end integration tests using real .OSV files",
+]

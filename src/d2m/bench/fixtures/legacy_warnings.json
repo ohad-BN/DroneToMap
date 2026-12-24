@@ -1,0 +1,26 @@
+{
+  "references": {
+    "e10_naive_telemetry": {
+      "psnr_onpath_db": 24.72,
+      "delta_psnr_vs_e6_db": -2.84,
+      "path_closure_m": 1.9,
+      "sfm_time_s": 1320.0,
+      "reason": "Naive telemetry poses + bootstrap + BA kept indoor height drift without loop closure."
+    },
+    "e14_glomap_rig": {
+      "psnr_onpath_db": 24.09,
+      "delta_psnr_vs_e6_db": -3.47,
+      "path_closure_m": 1.3,
+      "rot_error_median_deg": 0.4,
+      "sfm_time_s": 474.0,
+      "reason": "GLOMAP + 8-crop rig had ~0.4 deg (~2 px) orientation error, breaking sub-pixel 3DGS alignment."
+    }
+  },
+  "thresholds": {
+    "psnr_drop_warn_db": -1.0,
+    "psnr_drop_critical_db": -2.5,
+    "closure_warn_m": 0.5,
+    "closure_critical_m": 1.2,
+    "vram_limit_mb": 7200.0
+  }
+}

@@ -1,0 +1,51 @@
+# Local caches, builds, and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.venv/
+venv/
+
+# Heavy raw video, caches, extracted frames & 3D outputs
+data/
+*.OSV
+*.osv
+._*
+*.mp4
+*.MP4
+*.LRF
+*.DAT
+*.enc
+*.ply
+*.splat
+*.d3sh
+*.spz
+*.sog
+*.npz
+*.bin
+*.whl
+runs/
+cache/
+extracted/
+depth/
+poses/
+hf_cache/
+pip_cache/
+.env
+.env.*
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "source_file": "DJI_20261125163318_0005_D.OSV",
+  "fps_nominal": 29.97002997,
+  "slices": {
+    "quick_15s": {
+      "start_s": 10.0,
+      "end_s": 25.0,
+      "duration_s": 15.0,
+      "approx_raw_frames": 450,
+      "purpose": "Fast iteration sanity check for M1-M8 (skips initial takeoff/setup seconds)."
+    },
+    "standard_30s": {
+      "start_s": 10.0,
+      "end_s": 40.0,
+      "duration_s": 30.0,
+      "approx_raw_frames": 899,
+      "purpose": "Shared L4 integration slice across M1-M8 containing translation, rotation, and parallax."
+    }
+  }
+}

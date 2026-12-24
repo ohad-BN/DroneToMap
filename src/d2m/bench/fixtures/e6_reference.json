@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "run_id": "legacy_e6_garage_reference",
+  "dataset": "underground_parking_garage_avata360_142s",
+  "frame_count": 160,
+  "slice_start_s": 0.0,
+  "slice_end_s": 142.0,
+  "stage_times": {
+    "demux_s": 0.0,
+    "depth_s": 0.0,
+    "pose_s": 3840.0,
+    "opt_s": 0.0,
+    "blindspots_s": 0.0,
+    "export_s": 0.0,
+    "total_s": 3840.0
+  },
+  "quality": {
+    "psnr_onpath_db": 27.56,
+    "ssim_onpath": 0.909,
+    "lpips_onpath": 0.274,
+    "psnr_offpath_1_4m_db": 19.0
+  },
+  "trajectory": {
+    "path_closure_horiz_m": 0.13,
+    "path_closure_vert_m": 0.03,
+    "rot_consistency_deg": null,
+    "reproj_error_px": null
+  },
+  "render": {
+    "fps_median": null,
+    "fps_p1": null,
+    "frame_time_ms_median": null,
+    "foveated_enabled": false,
+    "foveal_psnr_db": null
+  },
+  "gaussian_count": null,
+  "export_size_mb": null,
+  "peak_vram_mb": 0.0,
+  "notes": "Legacy drone360 e6 baseline (160 frames x 8 pinhole crops = 1280 images). SfM range was 62-66 min (3720-3960 s); pose_s/total_s store 3840 s midpoint (excludes 30k splatfacto training time)."
+}
