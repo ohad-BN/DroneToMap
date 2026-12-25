@@ -13,6 +13,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 from gsplat.strategy import DefaultStrategy
 
+from d2m.blindspots.regularizers import (
+    anisotropy_scale_loss,
+    depth_to_normals_fisheye,
+    edge_aware_normal_smoothness_loss,
+    masked_depth_loss,
+)
+from d2m.blindspots.visdom import compute_gaussian_visibility, prune_visdom_floaters
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel, init_gaussians_hybrid
 from d2m.gs.rasterizer import masked_photometric_loss, psnr_metric, render_fisheye
@@ -49,8 +56,26 @@ class TrainConfig:
     reset_every: int = 2500
     grow_grad2d: float = 0.0002
     prune_opa: float = 0.005
+    lambda_depth: float = 0.0
+    lambda_normal: float = 0.0
+    lambda_aniso: float = 0.0
+    visdom_min_views: int = 0
+    visdom_prune_at_frac: float = 0.5
+    pose_refine_lr: float = 0.0
     vram_limit_mb: float = 7200.0
     seed: int = 42
+
+    @classmethod
+    def tier1_defaults(cls, **overrides: Any) -> "TrainConfig":
+        """Preset enabling Tier-1 geometric regularization and VisDom floater pruning."""
+        defaults: dict[str, Any] = {
+            "lambda_depth": 0.03,
+            "lambda_normal": 0.015,
+            "lambda_aniso": 0.002,
+            "visdom_min_views": 2,
+        }
+        defaults.update(overrides)
+        return cls(**defaults)
 
 
 @dataclass
@@ -68,6 +93,7 @@ class TrainResult:
     train_psnr_end: float
     train_time_s: float
     peak_vram_mb: float
+    visdom_pruned_count: int = 0
 
 
 def build_optimizers(
@@ -155,13 +181,15 @@ class TemporalFisheyeGSTrainer:
         max_gaussians: int | None = None,
         cam_centers_t: torch.Tensor | None = None,
         refine_stop: int = 0,
-    ) -> tuple[float, float]:
+        apply_tier1_reg: bool = False,
+        visdom_prune_ctx: dict[str, Any] | None = None,
+    ) -> tuple[float, float, int]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
         opacities = torch.sigmoid(params["opacities"])
         colors = _colors_from_params(params, active_sh, sh_degree)
 
-        pred_rgb, _alpha, _depth, meta = render_fisheye(
+        pred_rgb, pred_alpha, pred_depth, meta = render_fisheye(
             means=params["means"],
             quats=quats,
             scales=scales_lin,
@@ -187,6 +215,27 @@ class TemporalFisheyeGSTrainer:
         )
         scale_reg = self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         loss = photo_loss + scale_reg
+        if apply_tier1_reg:
+            if (
+                self.config.lambda_depth > 0.0
+                and pred_depth is not None
+                and sample.depth_m.numel() > 0
+            ):
+                loss = loss + self.config.lambda_depth * masked_depth_loss(
+                    pred_depth,
+                    sample.depth_m,
+                    sample.mask,
+                    alpha=pred_alpha,
+                )
+            if self.config.lambda_normal > 0.0 and pred_depth is not None:
+                pred_normals = depth_to_normals_fisheye(pred_depth, sample.K, sample.radial)
+                loss = loss + self.config.lambda_normal * edge_aware_normal_smoothness_loss(
+                    pred_normals,
+                    sample.rgb,
+                    sample.mask,
+                )
+            if self.config.lambda_aniso > 0.0:
+                loss = loss + self.config.lambda_aniso * anisotropy_scale_loss(scales_lin)
         if not bool(torch.isfinite(loss).item()):
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
 
@@ -195,7 +244,32 @@ class TemporalFisheyeGSTrainer:
             opt.step()
             opt.zero_grad(set_to_none=True)
 
+        visdom_pruned_step = 0
         if strategy is not None and state is not None:
+            if visdom_prune_ctx is not None:
+                with torch.no_grad():
+                    vis_count = compute_gaussian_visibility(
+                        params["means"].detach(),
+                        visdom_prune_ctx["cameras"],
+                        visdom_prune_ctx["train_views"],
+                        device=self.device,
+                    )
+                    keep_mask, v_report = prune_visdom_floaters(
+                        params["means"].detach(),
+                        torch.sigmoid(params["opacities"].detach()),
+                        vis_count,
+                        min_views=int(visdom_prune_ctx["min_views"]),
+                        path_centers=visdom_prune_ctx["path_centers"],
+                    )
+                    drop_mask = ~keep_mask
+                    if bool(drop_mask.any()) and int(keep_mask.sum().item()) > 100:
+                        params["opacities"].data[drop_mask] = -10.0
+                        visdom_pruned_step = int(drop_mask.sum().item())
+                    print(
+                        f"[M5 VisDom] step {step}: pruned={visdom_pruned_step} "
+                        f"(low_vis={v_report.pruned_low_vis}, sky={v_report.pruned_sky_floater})",
+                        flush=True,
+                    )
             if (
                 cam_centers_t is not None
                 and self.config.min_cam_clearance_m > 0.0
@@ -231,7 +305,7 @@ class TemporalFisheyeGSTrainer:
 
         loss_val = float(photo_loss.detach().item())
         psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
-        return loss_val, psnr_val
+        return loss_val, psnr_val, visdom_pruned_step
 
     def train(self, dataset: _DatasetLike) -> TrainResult:
         cfg = self.config
@@ -264,6 +338,7 @@ class TemporalFisheyeGSTrainer:
         losses_all: list[float] = []
         psnrs_tail: list[float] = []
         temporal_seeded = 0
+        visdom_pruned_total = 0
 
         with VRAMTracker(
             limit_mb=cfg.vram_limit_mb,
@@ -354,7 +429,7 @@ class TemporalFisheyeGSTrainer:
                     for _ in range(n_run):
                         v_kf, v_lens = rng.choice(recent_views)
                         sample = dataset.get_view(v_kf, v_lens, device=self.device)
-                        loss_v, _psnr_v = self._run_step(
+                        loss_v, _psnr_v, _vp = self._run_step(
                             params,
                             optimizers,
                             sample,
@@ -398,6 +473,18 @@ class TemporalFisheyeGSTrainer:
 
             train_views = dataset.train_views
             is_streaming = isinstance(dataset, StreamingFisheyeDataset)
+            need_depth_s2 = bool(cfg.lambda_depth > 0.0)
+            apply_tier1 = bool(
+                cfg.lambda_depth > 0.0 or cfg.lambda_normal > 0.0 or cfg.lambda_aniso > 0.0
+            )
+            visdom_step = -1
+            if cfg.visdom_min_views > 0 and hasattr(dataset, "cameras"):
+                raw_vstep = int(cfg.visdom_prune_at_frac * refine_stop)
+                # Align to refine_every so DefaultStrategy._prune_gs removes flagged opacities immediately.
+                re = max(1, int(cfg.refine_every))
+                visdom_step = max(cfg.refine_start_iter + re, (raw_vstep // re) * re)
+                if visdom_step >= refine_stop:
+                    visdom_step = -1
             tail_window = max(10, min(50, stage2_iters // 5))
             denom = max(1, stage2_iters - 1)
             for step in range(stage2_iters):
@@ -406,11 +493,21 @@ class TemporalFisheyeGSTrainer:
                 optimizers["means"].param_groups[0]["lr"] = lr_t
                 v_kf, v_lens = rng.choice(train_views)
                 sample = (
-                    dataset.get_view(v_kf, v_lens, device=self.device, need_depth=False)
+                    dataset.get_view(v_kf, v_lens, device=self.device, need_depth=need_depth_s2)
                     if is_streaming
                     else dataset.get_view(v_kf, v_lens, device=self.device)
                 )
-                loss_v, psnr_v = self._run_step(
+                v_ctx = (
+                    {
+                        "cameras": dataset.cameras,
+                        "train_views": train_views,
+                        "min_views": cfg.visdom_min_views,
+                        "path_centers": cam_centers_t,
+                    }
+                    if step == visdom_step
+                    else None
+                )
+                loss_v, psnr_v, vp_step = self._run_step(
                     params,
                     optimizers,
                     sample,
@@ -422,7 +519,10 @@ class TemporalFisheyeGSTrainer:
                     max_gaussians=cfg.max_gaussians,
                     cam_centers_t=cam_centers_t,
                     refine_stop=refine_stop,
+                    apply_tier1_reg=apply_tier1,
+                    visdom_prune_ctx=v_ctx,
                 )
+                visdom_pruned_total += vp_step
                 losses_all.append(loss_v)
                 if step >= stage2_iters - tail_window:
                     psnrs_tail.append(psnr_v)
@@ -463,4 +563,5 @@ class TemporalFisheyeGSTrainer:
             train_psnr_end=round(train_psnr_end, 3),
             train_time_s=train_time_s,
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
+            visdom_pruned_count=visdom_pruned_total,
         )

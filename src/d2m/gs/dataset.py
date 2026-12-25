@@ -110,7 +110,7 @@ class StreamingFisheyeDataset:
         self.max_depth_m = float(max_depth_m)
         self.max_cache_items = max(1, int(max_cache_items))
         self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
-        self._max_depth_cache_items = min(self.max_cache_items, 32)
+        self._max_depth_cache_items = self.max_cache_items
         self._depth_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
 
         # Align depth manifest entries to camera keyframe order by frame_idx.
@@ -272,7 +272,7 @@ class StreamingFisheyeDataset:
             posinf=self.max_depth_m,
             neginf=self.min_depth_m,
         )
-        depth_m = np.clip(depth_m, self.min_depth_m, self.max_depth_m).astype(np.float32)
+        depth_m = np.clip(depth_m, self.min_depth_m, self.max_depth_m).astype(np.float16)
 
         self._depth_cache[key] = depth_m
         self._depth_cache.move_to_end(key)
