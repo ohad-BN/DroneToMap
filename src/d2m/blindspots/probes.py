@@ -282,7 +282,12 @@ def detect_blindspots(
             )
             rendered_u8, overlay_u8 = snapshots[i]
             panels.append((label, rendered_u8, overlay_u8))
-        written = build_eval_comparison_grid(panels, out_grid_path)
+        written = build_eval_comparison_grid(
+            panels,
+            out_grid_path,
+            left_tag="RENDERED",
+            right_tag="BLINDSPOT MASK",
+        )
         grid_path_str = str(written)
 
     return {

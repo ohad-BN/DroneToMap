@@ -50,6 +50,8 @@ def build_eval_comparison_grid(
     *,
     header_h: int = 28,
     jpeg_quality: int = 92,
+    left_tag: str = "REAL",
+    right_tag: str = "RENDERED",
 ) -> Path:
     """Stack ``(label, gt_rgb_u8, pred_rgb_u8)`` side-by-side rows into a comparison JPEG."""
     if not panels:
@@ -71,7 +73,7 @@ def build_eval_comparison_grid(
         header = np.full((header_h, target_w * 2, 3), 24, dtype=np.uint8)
         cv2.putText(
             header,
-            f"{label}  |  REAL",
+            f"{label}  |  {left_tag}",
             (10, header_h - 9),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
@@ -81,7 +83,7 @@ def build_eval_comparison_grid(
         )
         cv2.putText(
             header,
-            "RENDERED",
+            right_tag,
             (target_w + 10, header_h - 9),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
