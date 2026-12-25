@@ -1,6 +1,6 @@
 # DroneToMap (`360MoreBetter`) — Temporary Status README
 
-> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | **`M4.P1 ✅` → Next: `M4.P2`** | `M5–M9 ⏳`  
+> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | **`M4 ✅` → Next: `M5`** | `M6–M9 ⏳`  
 > **Architecture:** Direct raw DJI `.OSV` dual-fisheye ingestion → frozen `fp16` Depth Anything V2 → IMU-seeded Joint Visual-Inertial Dual-Fisheye BA → native `gsplat 1.5.3` temporal 3DGS → two-tier blindspot repair → CUDA foveated ("tunnel vision") renderer → FastAPI + React 6DOF viewer.  
 > **Non-Negotiable Pivot Rules:** No manual DJI Studio export, no 8-crop pinhole splitting, no batch COLMAP mapper, no deep-model training from scratch.
 
@@ -13,10 +13,9 @@
 | **M0** | Workspace, ASCII CUDA 12.8 venv, `gsplat 1.5.3` patch, `benchmark.json` vs `e6`, `.OSV` inventory | **PASS** | `torch 2.7.1+cu128`, `gsplat 1.5.3` (`opacity_reset=patched`), CUDA smoke `1.15 MB`, 3/3 `.OSV` clean |
 | **M1** | Standalone DJI Studio bypass CLI (`osv-extract`) — dual-fisheye HEVC + ~4 kHz protobuf IMU + Gyro Veto | **PASS** | `104` front + `104` rear raw `3840×3840` JPGs, `1,135,822` IMU quats (`3,986.1 Hz`), `0.000 m` horiz diff vs legacy |
 | **M2** | Frozen `Depth Anything V2` (`fp16`) + `(0,0)→(1,0)` Z-buffer parallax warper & disocclusion masks | **PASS** | `208` depth maps (`768×768`) in `102.19 s`, **`156.52 MB`** peak VRAM; caught top-zenith/bottom-nadir mounting! |
-| **M3** | IMU-seeded Joint Pose & Dual-Fisheye Calibration Solver (`d2m-pose`, zero COLMAP) | **PASS** | **`86.83 s` (`44.22×` faster than COLMAP!)**, **`0.8274 px`** reproj, `845` landmarks, `31` loops, **`21.05 MB`** VRAM |
-| **M4.P1** | Native `gsplat 1.5.3` fisheye camera adapter (`camera.py`, `rasterizer.py`) + masked L1+SSIM | **PASS** | **`< 1.0 px` exact alignment** with M3 `project_kb`; `with_ut=False, packed=True, RGB+ED` verified live |
-| **M4.P2–P6** | Hybrid depth+landmark init, temporal `t-1→t` seeder, streaming trainer, evaluator, exporters, `d2m-train` CLI | **NEXT** | Start at **`M4.P2`** (`docs/milestones/M4_PLAN.md`) |
-| **M5** | Two-tier blindspot engine (`VisDom` + depth/normal reg + optional decoupled `Difix3D+`) | Pending | Beat `~19 dB` off-path baseline |
+| **M3** | IMU-seeded Joint Pose & Dual-Fisheye Calibration Solver (`d2m-pose`, zero COLMAP) | **PASS** | **`72.55 s` (`52.93×` faster than COLMAP!)**, **`0.6589 px`** reproj, `3,749` landmarks, `31` loops, **`42.85 MB`** VRAM (fixed NED→ENU rotation!) |
+| **M4** | Native `gsplat 1.5.3` dual-fisheye temporal 3DGS (`d2m-train`, evaluator, `.ply`/`.splat`/`path.json`) | **PASS** | **`22.52 dB` PSNR / `0.6928` SSIM** (20 held-out), **`274.37 s`** train (`8.54×` total speedup vs `e6` SfM), **`1,034.88 MB`** VRAM, `80/80` tests |
+| **M5** | Two-tier blindspot engine (`VisDom` + depth/normal reg + optional decoupled `Difix3D+`) | **NEXT** | Plan `docs/milestones/M5_PLAN.md`; beat `~19 dB` off-path baseline |
 | **M6** | CUDA foveated ("tunnel vision") renderer (`VRSplat` / `VR-HTGS` patterns + live A/B toggle) | Pending | `60–120+ FPS` target |
 | **M7** | FastAPI REST + WebSocket/SSE backend & single-GPU VRAM-locked job orchestrator | Pending | Resumable checkpoints + telemetry stream |
 | **M8** | Vite + React + TS dashboard & 6DOF viewer (flight path line, forward/reverse/speed follow camera, foveated HUD) | Pending | Complete interactive product |
@@ -32,8 +31,8 @@ Read these before writing code:
 * `docs/MILESTONE_PLAYBOOK.md` — Phases → Sub-Phases → Agenda → 5-Layer Tests → Exit Gates
 * `docs/BASELINE_DIAGNOSIS.md` — legacy `drone360` numbers & `.OSV` protobuf schema
 * `docs/ARCHITECTURE_SPEC.md` & `docs/BLINDSPOTS_AND_TRAINING.md`
-* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`
-* Active plan: **`docs/milestones/M4_PLAN.md`** (resume at **`M4.P2`**)
+* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`, `M4_REPORT.md`
+* Next milestone: **`M5`** (ready to plan `docs/milestones/M5_PLAN.md`)
 * Workspace skills: `.agents/skills/{milestone-planner,osv-ingestion-and-telemetry,temporal-360-gs-and-warping,foveated-cuda-and-benchmarking}/SKILL.md`
 
 ---
@@ -60,6 +59,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1
 & "C:\d2m_cache\venv\Scripts\osv-extract.exe" extract "..\data\DJI_20261125163318_0005_D.OSV" --out "C:\d2m_cache\extracted\m1_slice_30s" --start 10 --end 40
 & "C:\d2m_cache\venv\Scripts\d2m-warp.exe" depth "C:\d2m_cache\extracted\m1_slice_30s\manifest.json" --out "C:\d2m_cache\depth\m2_slice_30s" --work-res 512
 & "C:\d2m_cache\venv\Scripts\d2m-pose.exe" solve "C:\d2m_cache\extracted\m1_slice_30s\manifest.json" --depth "C:\d2m_cache\depth\m2_slice_30s\depth_manifest.json" --out "C:\d2m_cache\poses\m3_slice_30s" --work-res 512
+& "C:\d2m_cache\venv\Scripts\d2m-train.exe" run "C:\d2m_cache\extracted\m1_slice_30s\manifest.json" --depth "C:\d2m_cache\depth\m2_slice_30s\depth_manifest.json" --poses "C:\d2m_cache\poses\m3_slice_30s\poses.json" --out "C:\d2m_cache\runs\m4_slice_30s" --work-res 512 --max-gaussians 150000
 ```
 
 ### Adapting for a Lesser RTX GPU (e.g., 4 GB–6 GB VRAM)

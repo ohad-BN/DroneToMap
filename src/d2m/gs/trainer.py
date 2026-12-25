@@ -210,9 +210,11 @@ class TemporalFisheyeGSTrainer:
                         params["opacities"].data[too_close] = -10.0
             saved_grow_2d = strategy.grow_grad2d
             saved_grow_3d = strategy.grow_scale3d
+            saved_grow_s2d = strategy.grow_scale2d
             if max_gaussians is not None and params["means"].shape[0] >= max_gaussians:
                 strategy.grow_grad2d = 1e9
                 strategy.grow_scale3d = 1e9
+                strategy.grow_scale2d = 1e9
             try:
                 strategy.step_post_backward(
                     params=params,
@@ -225,6 +227,7 @@ class TemporalFisheyeGSTrainer:
             finally:
                 strategy.grow_grad2d = saved_grow_2d
                 strategy.grow_scale3d = saved_grow_3d
+                strategy.grow_scale2d = saved_grow_s2d
 
         loss_val = float(photo_loss.detach().item())
         psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
