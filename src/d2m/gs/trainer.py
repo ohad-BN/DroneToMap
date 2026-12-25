@@ -13,6 +13,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from gsplat.strategy import DefaultStrategy
 
+from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel, init_gaussians_hybrid
 from d2m.gs.rasterizer import masked_photometric_loss, psnr_metric, render_fisheye
 from d2m.gs.temporal import seed_gaussians_from_frame
@@ -30,20 +31,22 @@ class _DatasetLike(Protocol):
 
 @dataclass
 class TrainConfig:
-    total_iters: int = 6000
-    stage1_iters: int = 1200
+    total_iters: int = 9000
+    stage1_iters: int = 1000
     sh_degree: int = 3
-    sh_ramp_every: int = 1000
+    sh_ramp_every: int = 1500
     max_gaussians: int = 300_000
-    max_init_gaussians: int = 45_000
-    seed_stride: int = 6
-    max_new_per_frame: int = 6000
+    max_init_gaussians: int = 25_000
+    seed_stride: int = 10
+    max_new_per_frame: int = 2500
+    min_seed_depth_m: float = 1.2
+    min_cam_clearance_m: float = 0.7
     lambda_ssim: float = 0.2
-    lambda_scale_reg: float = 0.005
+    lambda_scale_reg: float = 0.01
     refine_start_iter: int = 300
     refine_stop_iter: int | None = None
     refine_every: int = 100
-    reset_every: int = 1500
+    reset_every: int = 2500
     grow_grad2d: float = 0.0002
     prune_opa: float = 0.005
     vram_limit_mb: float = 7200.0
@@ -72,9 +75,9 @@ def build_optimizers(
     scene_scale: float = 1.0,
 ) -> dict[str, torch.optim.Optimizer]:
     """Create one Adam optimizer per Gaussian parameter key (required by ``DefaultStrategy``)."""
-    scale = max(float(scene_scale), 1.0)
+    eff_scale = min(max(float(scene_scale), 1.0), 15.0)
     lrs = {
-        "means": 1.6e-4 * scale,
+        "means": 1.6e-4 * eff_scale,
         "quats": 1.0e-3,
         "scales": 5.0e-3,
         "opacities": 5.0e-2,
@@ -150,6 +153,8 @@ class TemporalFisheyeGSTrainer:
         state: dict[str, Any] | None = None,
         step: int = 0,
         max_gaussians: int | None = None,
+        cam_centers_t: torch.Tensor | None = None,
+        refine_stop: int = 0,
     ) -> tuple[float, float]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
@@ -180,7 +185,7 @@ class TemporalFisheyeGSTrainer:
             sample.mask,
             lambda_ssim=self.config.lambda_ssim,
         )
-        scale_reg = self.config.lambda_scale_reg * F.relu(scales_lin - 0.5).mean()
+        scale_reg = self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         loss = photo_loss + scale_reg
         if not bool(torch.isfinite(loss).item()):
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
@@ -191,9 +196,23 @@ class TemporalFisheyeGSTrainer:
             opt.zero_grad(set_to_none=True)
 
         if strategy is not None and state is not None:
-            saved_grow = strategy.grow_grad2d
-            if max_gaussians is not None and params["means"].shape[0] > max_gaussians:
+            if (
+                cam_centers_t is not None
+                and self.config.min_cam_clearance_m > 0.0
+                and step > self.config.refine_start_iter
+                and step % self.config.refine_every == 0
+                and step < refine_stop
+            ):
+                with torch.no_grad():
+                    min_dist = torch.cdist(params["means"].detach(), cam_centers_t).min(dim=1).values
+                    too_close = min_dist < float(self.config.min_cam_clearance_m)
+                    if bool(too_close.any()):
+                        params["opacities"].data[too_close] = -10.0
+            saved_grow_2d = strategy.grow_grad2d
+            saved_grow_3d = strategy.grow_scale3d
+            if max_gaussians is not None and params["means"].shape[0] >= max_gaussians:
                 strategy.grow_grad2d = 1e9
+                strategy.grow_scale3d = 1e9
             try:
                 strategy.step_post_backward(
                     params=params,
@@ -204,7 +223,8 @@ class TemporalFisheyeGSTrainer:
                     packed=True,
                 )
             finally:
-                strategy.grow_grad2d = saved_grow
+                strategy.grow_grad2d = saved_grow_2d
+                strategy.grow_scale3d = saved_grow_3d
 
         loss_val = float(photo_loss.detach().item())
         psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
@@ -229,6 +249,13 @@ class TemporalFisheyeGSTrainer:
         )
         scene_scale = max(float(getattr(dataset, "scene_scale_m", 10.0)), 1.0)
         dev_idx = self.device.index if (self.device.type == "cuda" and self.device.index is not None) else 0
+        cam_centers_t: torch.Tensor | None = None
+        if hasattr(dataset, "cameras") and hasattr(dataset.cameras, "w2c_bot"):
+            w2c_train = dataset.cameras.w2c_bot[dataset.train_kf_positions]
+            R_w2c = w2c_train[:, :3, :3]
+            t_w2c = w2c_train[:, :3, 3]
+            centers_np = -np.einsum("nji,nj->ni", R_w2c, t_w2c).astype(np.float32)
+            cam_centers_t = torch.from_numpy(centers_np).to(device=self.device, dtype=torch.float32)
 
         t0 = time.perf_counter()
         losses_all: list[float] = []
@@ -266,8 +293,10 @@ class TemporalFisheyeGSTrainer:
                     },
                 ],
                 sh_degree=cfg.sh_degree,
+                init_opacity=0.25,
                 max_init_gaussians=cfg.max_init_gaussians,
                 stride=cfg.seed_stride,
+                min_depth_m=cfg.min_seed_depth_m,
                 device=self.device,
             )
             initial_gaussians = model.num_gaussians
@@ -304,6 +333,8 @@ class TemporalFisheyeGSTrainer:
                                 max_new_per_frame=cfg.max_new_per_frame,
                                 max_gaussians=cfg.max_gaussians,
                                 active_sh_degree=0,
+                                init_opacity=0.25,
+                                min_depth_m=cfg.min_seed_depth_m,
                                 append=True,
                                 seed=cfg.seed + kf_pos * 10 + lens_id,
                             )
@@ -334,15 +365,24 @@ class TemporalFisheyeGSTrainer:
                         break
 
                 model.sync_from_param_dict(params)
+                print(
+                    f"[M4] Stage 1 complete ({time.perf_counter() - t0:.1f}s): "
+                    f"GS={model.num_gaussians} (+{temporal_seeded} temporal seeded)",
+                    flush=True,
+                )
                 del optimizers
                 release_cuda_cache()
 
             # --- Stage 2: Global Polish + TrackedDefaultStrategy ---
             params = model.to_param_dict()
             optimizers = build_optimizers(params, scene_scale=scene_scale)
+            lr_means_init = float(optimizers["means"].param_groups[0]["lr"])
+            lr_means_final = lr_means_init * 0.01
+            strategy_scale = min(scene_scale, 10.0)
             strategy = TrackedDefaultStrategy(
                 prune_opa=cfg.prune_opa,
                 grow_grad2d=cfg.grow_grad2d,
+                refine_scale2d_stop_iter=refine_stop,
                 refine_start_iter=cfg.refine_start_iter,
                 refine_stop_iter=refine_stop,
                 refine_every=cfg.refine_every,
@@ -351,14 +391,22 @@ class TemporalFisheyeGSTrainer:
                 verbose=False,
             )
             strategy.check_sanity(params, optimizers)
-            state = strategy.initialize_state(scene_scale=scene_scale)
+            state = strategy.initialize_state(scene_scale=strategy_scale)
 
             train_views = dataset.train_views
+            is_streaming = isinstance(dataset, StreamingFisheyeDataset)
             tail_window = max(10, min(50, stage2_iters // 5))
+            denom = max(1, stage2_iters - 1)
             for step in range(stage2_iters):
                 active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
+                lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
+                optimizers["means"].param_groups[0]["lr"] = lr_t
                 v_kf, v_lens = rng.choice(train_views)
-                sample = dataset.get_view(v_kf, v_lens, device=self.device)
+                sample = (
+                    dataset.get_view(v_kf, v_lens, device=self.device, need_depth=False)
+                    if is_streaming
+                    else dataset.get_view(v_kf, v_lens, device=self.device)
+                )
                 loss_v, psnr_v = self._run_step(
                     params,
                     optimizers,
@@ -369,10 +417,21 @@ class TemporalFisheyeGSTrainer:
                     state=state,
                     step=step,
                     max_gaussians=cfg.max_gaussians,
+                    cam_centers_t=cam_centers_t,
+                    refine_stop=refine_stop,
                 )
                 losses_all.append(loss_v)
                 if step >= stage2_iters - tail_window:
                     psnrs_tail.append(psnr_v)
+                if (step + 1) % 1000 == 0 or (step + 1) == stage2_iters:
+                    print(
+                        f"[M4] Stage 2 step {step + 1}/{stage2_iters} | "
+                        f"GS={params['means'].shape[0]} | SH={active_sh} | "
+                        f"loss={loss_v:.4f} | psnr={psnr_v:.2f} dB | "
+                        f"resets={strategy.opacity_resets_fired} | "
+                        f"elapsed={time.perf_counter() - t0:.1f}s",
+                        flush=True,
+                    )
 
             model.sync_from_param_dict(params)
             _assert_finite_model(model)

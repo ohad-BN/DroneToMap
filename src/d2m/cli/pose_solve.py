@@ -131,9 +131,13 @@ def cmd_solve(args: argparse.Namespace) -> int:
         [np.array(k.enu_pos_m, dtype=np.float64) - enu_origin if k.enu_pos_m else np.zeros(3) for k in kfs],
         dtype=np.float64,
     )
+    # DJI att_wxyz is R_ned_from_body; convert world frame NED -> ENU to match enu_pos_m.
+    C_enu_from_ned = np.array(
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64
+    )
     R_wb_init = np.stack(
         [
-            quat_wxyz_to_rotmat(torch.tensor(k.att_wxyz, dtype=torch.float64)).numpy()
+            C_enu_from_ned @ quat_wxyz_to_rotmat(torch.tensor(k.att_wxyz, dtype=torch.float64)).numpy()
             if k.att_wxyz
             else np.eye(3, dtype=np.float64)
             for k in kfs

@@ -36,6 +36,7 @@ pose = [
 osv-extract = "d2m.cli.osv_extract:main"
 d2m-warp = "d2m.cli.warp_demo:main"
 d2m-pose = "d2m.cli.pose_solve:main"
+d2m-train = "d2m.cli.train_gs:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

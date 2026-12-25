@@ -209,7 +209,7 @@ def unproject_frame_to_world(
         R_cw = vm[:3, :3]
         t_cw = vm[:3, 3]
         pts_w = (pts_c - t_cw.unsqueeze(0)) @ R_cw  # R_cw^T @ (X_c - t_cw)
-        s_iso = torch.clamp(d_sel * (step / max(f, 1.0)), min=1e-3, max=0.5)
+        s_iso = torch.clamp(d_sel * (step / max(f, 1.0)) * 0.35, min=2e-3, max=0.20)
         scales_lin = s_iso.unsqueeze(-1).expand(-1, 3).contiguous()
 
     return pts_w.contiguous(), rgb_sel.contiguous(), scales_lin

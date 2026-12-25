@@ -60,7 +60,7 @@ class StreamingFisheyeDataset:
         poses_json: Path | str,
         *,
         work_res: int | None = None,
-        max_cache_items: int = 32,
+        max_cache_items: int = 256,
         holdout_mod: int = 10,
         holdout_rem: int = 5,
         default_median_depth_m: float = 10.0,
@@ -109,7 +109,9 @@ class StreamingFisheyeDataset:
         self.min_depth_m = float(min_depth_m)
         self.max_depth_m = float(max_depth_m)
         self.max_cache_items = max(1, int(max_cache_items))
-        self._cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = OrderedDict()
+        self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        self._max_depth_cache_items = min(self.max_cache_items, 32)
+        self._depth_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
 
         # Align depth manifest entries to camera keyframe order by frame_idx.
         depth_by_idx = {int(e.frame_idx): e for e in self.depth_manifest.entries}
@@ -233,7 +235,7 @@ class StreamingFisheyeDataset:
     def cache_size(self) -> int:
         return len(self._cache)
 
-    def _load_cpu_pair(self, kf_pos: int, lens_id: int) -> tuple[np.ndarray, np.ndarray]:
+    def _load_cpu_rgb(self, kf_pos: int, lens_id: int) -> np.ndarray:
         key = (int(kf_pos), int(lens_id))
         if key in self._cache:
             self._cache.move_to_end(key)
@@ -246,38 +248,63 @@ class StreamingFisheyeDataset:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         if rgb.shape[1] != self.width or rgb.shape[0] != self.height:
             rgb = cv2.resize(rgb, (self.width, self.height), interpolation=cv2.INTER_AREA)
-        rgb_f32 = (rgb.astype(np.float32) / 255.0).clip(0.0, 1.0)
+        rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
+
+        self._cache[key] = rgb_u8
+        self._cache.move_to_end(key)
+        while len(self._cache) > self.max_cache_items:
+            self._cache.popitem(last=False)
+        return rgb_u8
+
+    def _load_cpu_depth(self, kf_pos: int, lens_id: int) -> np.ndarray:
+        key = (int(kf_pos), int(lens_id))
+        if key in self._depth_cache:
+            self._depth_cache.move_to_end(key)
+            return self._depth_cache[key]
 
         depth_path = self._depth_paths[kf_pos][lens_id]
         depth_rel = load_depth_npz(depth_path)
         if depth_rel.shape[1] != self.width or depth_rel.shape[0] != self.height:
             depth_rel = cv2.resize(depth_rel, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
-        depth_m = np.nan_to_num(depth_rel * self.depth_scale, nan=self.max_depth_m, posinf=self.max_depth_m, neginf=self.min_depth_m)
+        depth_m = np.nan_to_num(
+            depth_rel * self.depth_scale,
+            nan=self.max_depth_m,
+            posinf=self.max_depth_m,
+            neginf=self.min_depth_m,
+        )
         depth_m = np.clip(depth_m, self.min_depth_m, self.max_depth_m).astype(np.float32)
 
-        self._cache[key] = (rgb_f32, depth_m)
-        self._cache.move_to_end(key)
-        while len(self._cache) > self.max_cache_items:
-            self._cache.popitem(last=False)
-        return rgb_f32, depth_m
+        self._depth_cache[key] = depth_m
+        self._depth_cache.move_to_end(key)
+        while len(self._depth_cache) > self._max_depth_cache_items:
+            self._depth_cache.popitem(last=False)
+        return depth_m
 
     def get_view(
         self,
         kf_pos: int,
         lens_id: int,
         device: str | torch.device = "cuda:0",
+        *,
+        need_depth: bool = True,
     ) -> FisheyeFrameSample:
         """Load one view from CPU LRU cache and transfer only that view to *device*."""
         dev = torch.device(device)
-        rgb_np, depth_np = self._load_cpu_pair(kf_pos, lens_id)
+        rgb_u8 = self._load_cpu_rgb(kf_pos, lens_id)
+        rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).div_(255.0)
+        if need_depth:
+            depth_np = self._load_cpu_depth(kf_pos, lens_id)
+            depth_t = torch.from_numpy(depth_np).to(device=dev, dtype=torch.float32)
+        else:
+            depth_t = torch.empty((0, 0), device=dev, dtype=torch.float32)
         w2c = self.cameras.w2c_top[kf_pos] if lens_id == 0 else self.cameras.w2c_bot[kf_pos]
 
         return FisheyeFrameSample(
             kf_pos=int(kf_pos),
             frame_idx=int(self._frame_indices[kf_pos]),
             lens_id=int(lens_id),
-            rgb=torch.from_numpy(rgb_np).to(device=dev, dtype=torch.float32),
-            depth_m=torch.from_numpy(depth_np).to(device=dev, dtype=torch.float32),
+            rgb=rgb_t,
+            depth_m=depth_t,
             viewmat=torch.from_numpy(w2c).to(device=dev, dtype=torch.float32).unsqueeze(0),
             K=torch.from_numpy(self.K).to(device=dev, dtype=torch.float32).unsqueeze(0),
             radial=torch.from_numpy(self.cameras.radial_coeffs).to(device=dev, dtype=torch.float32).unsqueeze(0),

@@ -9,6 +9,7 @@ import cv2  # type: ignore
 import numpy as np
 import torch
 
+from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel
 from d2m.gs.rasterizer import psnr_metric, render_fisheye, ssim_score
 
@@ -127,8 +128,13 @@ def evaluate_heldout(
         opacities = model.activated_opacities().to(dev)
         colors = model.colors_sh(active_sh_degree=sh_deg).to(dev)
 
+        is_streaming = isinstance(dataset, StreamingFisheyeDataset)
         for kf_pos, lens_id in eval_views:
-            sample = dataset.get_view(kf_pos, lens_id, device=dev)
+            sample = (
+                dataset.get_view(kf_pos, lens_id, device=dev, need_depth=False)
+                if is_streaming
+                else dataset.get_view(kf_pos, lens_id, device=dev)
+            )
             h, w = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
             pred_rgb, _alpha, _depth, _meta = render_fisheye(
                 means=means,
