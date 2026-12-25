@@ -9,14 +9,19 @@ from d2m.foveated.camera import (
     look_at_w2c,
     slerp_wxyz,
 )
+from d2m.foveated.renderer import FoveatedConfig, FoveatedMode, FoveatedRenderer, pinhole_K
 from d2m.foveated.scene import GPUSceneBuffer
 
 __all__ = [
     "CameraPose",
+    "FoveatedConfig",
+    "FoveatedMode",
+    "FoveatedRenderer",
     "GPUSceneBuffer",
     "TrajectoryPlayer",
     "build_foveal_blend_mask",
     "compute_eccentricity_rad",
     "look_at_w2c",
+    "pinhole_K",
     "slerp_wxyz",
 ]
