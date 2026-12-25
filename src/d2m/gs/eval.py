@@ -1,0 +1,199 @@
+"""Held-out dual-fisheye evaluator and best/median/worst comparison grid (M4.P4.1)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import cv2  # type: ignore
+import numpy as np
+import torch
+
+from d2m.gs.init_points import GaussianModel
+from d2m.gs.rasterizer import psnr_metric, render_fisheye, ssim_score
+
+
+@dataclass
+class EvalViewResult:
+    kf_pos: int
+    frame_idx: int
+    lens_id: int
+    psnr_db: float
+    ssim: float
+
+
+@dataclass
+class EvalSummary:
+    num_views: int
+    mean_psnr_db: float
+    mean_ssim: float
+    min_psnr_db: float
+    max_psnr_db: float
+    per_view: list[EvalViewResult]
+    comparison_image_path: str | None = None
+
+
+def _to_u8_rgb(img: np.ndarray | torch.Tensor) -> np.ndarray:
+    if isinstance(img, torch.Tensor):
+        arr = img.detach().cpu().float().clamp(0.0, 1.0).numpy()
+        return np.round(arr * 255.0).astype(np.uint8)
+    arr = np.asarray(img)
+    if arr.dtype != np.uint8:
+        arr = np.round(np.clip(arr.astype(np.float32), 0.0, 1.0) * 255.0).astype(np.uint8)
+    return arr
+
+
+def build_eval_comparison_grid(
+    panels: list[tuple[str, np.ndarray, np.ndarray]],
+    out_path: Path | str,
+    *,
+    header_h: int = 28,
+    jpeg_quality: int = 92,
+) -> Path:
+    """Stack ``(label, gt_rgb_u8, pred_rgb_u8)`` side-by-side rows into a comparison JPEG."""
+    if not panels:
+        raise ValueError("Cannot build eval comparison grid from empty panels list.")
+
+    rows: list[np.ndarray] = []
+    target_h = int(panels[0][1].shape[0])
+    target_w = int(panels[0][1].shape[1])
+
+    for label, gt_raw, pred_raw in panels:
+        gt = _to_u8_rgb(gt_raw)
+        pred = _to_u8_rgb(pred_raw)
+        if gt.shape[:2] != (target_h, target_w):
+            gt = cv2.resize(gt, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        if pred.shape[:2] != (target_h, target_w):
+            pred = cv2.resize(pred, (target_w, target_h), interpolation=cv2.INTER_AREA)
+
+        pair = np.concatenate([gt, pred], axis=1)
+        header = np.full((header_h, target_w * 2, 3), 24, dtype=np.uint8)
+        cv2.putText(
+            header,
+            f"{label}  |  REAL",
+            (10, header_h - 9),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (240, 240, 240),
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            header,
+            "RENDERED",
+            (target_w + 10, header_h - 9),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (120, 230, 140),
+            1,
+            cv2.LINE_AA,
+        )
+        rows.append(np.concatenate([header, pair], axis=0))
+
+    grid_rgb = np.concatenate(rows, axis=0)
+    grid_bgr = cv2.cvtColor(grid_rgb, cv2.COLOR_RGB2BGR)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ok = cv2.imwrite(str(out), grid_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)])
+    if not ok:
+        raise IOError(f"Failed to write comparison grid JPEG to {out}")
+    return out
+
+
+def evaluate_heldout(
+    model: GaussianModel,
+    dataset: Any,
+    *,
+    out_comparison_path: Path | str | None = None,
+    active_sh_degree: int | None = None,
+    device: str | torch.device = "cuda:0",
+) -> EvalSummary:
+    """Evaluate all held-out views strictly inside the active fisheye circle mask."""
+    eval_views = list(dataset.eval_views)
+    if not eval_views:
+        raise ValueError("Dataset contains zero held-out eval views.")
+
+    dev = torch.device(device)
+    sh_deg = model.sh_degree if active_sh_degree is None else min(int(active_sh_degree), model.sh_degree)
+
+    results: list[EvalViewResult] = []
+    # Keep tiny CPU snapshots only if we need to write the best/median/worst grid.
+    rendered_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+
+    with torch.no_grad():
+        means = model.means.to(dev)
+        quats = model.activated_quats().to(dev)
+        scales = model.activated_scales().to(dev)
+        opacities = model.activated_opacities().to(dev)
+        colors = model.colors_sh(active_sh_degree=sh_deg).to(dev)
+
+        for kf_pos, lens_id in eval_views:
+            sample = dataset.get_view(kf_pos, lens_id, device=dev)
+            h, w = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+            pred_rgb, _alpha, _depth, _meta = render_fisheye(
+                means=means,
+                quats=quats,
+                scales=scales,
+                opacities=opacities,
+                colors=colors,
+                viewmat=sample.viewmat,
+                K=sample.K,
+                width=w,
+                height=h,
+                sh_degree=sh_deg,
+                radial_coeffs=sample.radial,
+                with_ut=False,
+                render_mode="RGB+ED",
+            )
+            pred_clamped = pred_rgb.clamp(0.0, 1.0)
+            psnr_v = psnr_metric(pred_clamped, sample.rgb, mask=sample.mask)
+            ssim_v = float(ssim_score(pred_clamped, sample.rgb.clamp(0.0, 1.0), mask=sample.mask).item())
+            results.append(
+                EvalViewResult(
+                    kf_pos=int(kf_pos),
+                    frame_idx=int(sample.frame_idx),
+                    lens_id=int(lens_id),
+                    psnr_db=round(psnr_v, 4),
+                    ssim=round(ssim_v, 5),
+                )
+            )
+            if out_comparison_path is not None:
+                rendered_pairs.append((_to_u8_rgb(sample.rgb), _to_u8_rgb(pred_clamped)))
+
+    psnrs = [r.psnr_db for r in results]
+    ssims = [r.ssim for r in results]
+    comp_path_str: str | None = None
+
+    if out_comparison_path is not None:
+        order = sorted(range(len(results)), key=lambda idx: results[idx].psnr_db)
+        worst_idx = order[0]
+        med_idx = order[len(order) // 2]
+        best_idx = order[-1]
+
+        chosen: list[tuple[str, int]] = []
+        seen: set[int] = set()
+        for tag, idx in (("BEST", best_idx), ("MEDIAN", med_idx), ("WORST", worst_idx)):
+            if idx not in seen:
+                seen.add(idx)
+                chosen.append((tag, idx))
+
+        panels: list[tuple[str, np.ndarray, np.ndarray]] = []
+        for tag, idx in chosen:
+            r = results[idx]
+            lens_name = "front" if r.lens_id == 0 else "rear"
+            label = f"{tag} kf={r.frame_idx} ({lens_name}) PSNR={r.psnr_db:.2f}dB SSIM={r.ssim:.3f}"
+            gt_u8, pred_u8 = rendered_pairs[idx]
+            panels.append((label, gt_u8, pred_u8))
+
+        written = build_eval_comparison_grid(panels, out_comparison_path)
+        comp_path_str = str(written)
+
+    return EvalSummary(
+        num_views=len(results),
+        mean_psnr_db=round(float(sum(psnrs) / len(psnrs)), 4),
+        mean_ssim=round(float(sum(ssims) / len(ssims)), 5),
+        min_psnr_db=round(float(min(psnrs)), 4),
+        max_psnr_db=round(float(max(psnrs)), 4),
+        per_view=results,
+        comparison_image_path=comp_path_str,
+    )
