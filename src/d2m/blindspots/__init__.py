@@ -14,6 +14,14 @@ from d2m.blindspots.regularizers import (
     edge_aware_normal_smoothness_loss,
     masked_depth_loss,
 )
+from d2m.blindspots.repair import (
+    DifixRepairBackend,
+    RepairBackend,
+    TeleaDepthRepairBackend,
+    Tier2RepairResult,
+    run_decoupled_tier2_repair,
+    select_repair_backend,
+)
 from d2m.blindspots.visdom import (
     VisDomReport,
     apply_visdom_mask_to_model,
@@ -23,7 +31,11 @@ from d2m.blindspots.visdom import (
 )
 
 __all__ = [
+    "DifixRepairBackend",
     "OffPathProbe",
+    "RepairBackend",
+    "TeleaDepthRepairBackend",
+    "Tier2RepairResult",
     "VisDomReport",
     "anisotropy_scale_loss",
     "apply_visdom_mask_to_model",
@@ -37,4 +49,6 @@ __all__ = [
     "load_ply_to_gaussian_model",
     "masked_depth_loss",
     "prune_visdom_floaters",
+    "run_decoupled_tier2_repair",
+    "select_repair_backend",
 ]
