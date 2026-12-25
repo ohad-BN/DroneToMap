@@ -1,6 +1,7 @@
 """CUDA foveated ("tunnel vision") renderer, TrajectoryPlayer & streaming session (M6)."""
 from __future__ import annotations
 
+from d2m.foveated.benchmark import run_flythrough_benchmark
 from d2m.foveated.camera import (
     CameraPose,
     TrajectoryPlayer,
@@ -25,5 +26,6 @@ __all__ = [
     "compute_eccentricity_rad",
     "look_at_w2c",
     "pinhole_K",
+    "run_flythrough_benchmark",
     "slerp_wxyz",
 ]
