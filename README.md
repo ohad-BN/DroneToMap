@@ -1,6 +1,6 @@
 # DroneToMap (`360MoreBetter`) — Temporary Status README
 
-> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | `M4 ✅` | **`M5 ✅` → Next: `M6`** | `M6–M9 ⏳`  
+> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | `M4 ✅` | `M5 ✅` | **`M6 ✅` → Next: `M7`** | `M7–M9 ⏳`  
 > **Architecture:** Direct raw DJI `.OSV` dual-fisheye ingestion → frozen `fp16` Depth Anything V2 → IMU-seeded Joint Visual-Inertial Dual-Fisheye BA → native `gsplat 1.5.3` temporal 3DGS → two-tier blindspot repair → CUDA foveated ("tunnel vision") renderer → FastAPI + React 6DOF viewer.  
 > **Non-Negotiable Pivot Rules:** No manual DJI Studio export, no 8-crop pinhole splitting, no batch COLMAP mapper, no deep-model training from scratch.
 
@@ -16,8 +16,8 @@
 | **M3** | IMU-seeded Joint Pose & Dual-Fisheye Calibration Solver (`d2m-pose`, zero COLMAP) | **PASS** | **`72.55 s` (`52.93×` faster than COLMAP!)**, **`0.6589 px`** reproj, `3,749` landmarks, `31` loops, **`42.85 MB`** VRAM (fixed NED→ENU rotation!) |
 | **M4** | Native `gsplat 1.5.3` dual-fisheye temporal 3DGS (`d2m-train`, evaluator, `.ply`/`.splat`/`path.json`) | **PASS** | **`22.52 dB` PSNR / `0.6928` SSIM** (20 held-out), **`274.37 s`** train (`8.54×` total speedup vs `e6` SfM), **`1,034.88 MB`** VRAM, `80/80` tests |
 | **M5** | Two-tier blindspot engine (`VisDom` + depth/normal/aniso reg + decoupled Tier-2 repair + `d2m-blindspots`) | **PASS** | **`22.47 dB` PSNR (`-0.05 dB`)**, holes **`1.13% → 0.50%` (`-55.8%`)**, `low_vis: 5 → 0`, **`425k` GS (`-26.6%`)**, **`893.85 MB`** VRAM, `94/94` tests |
-| **M6** | CUDA foveated ("tunnel vision") renderer (`VRSplat` / `VR-HTGS` patterns + live A/B toggle) | **NEXT** | Plan `docs/milestones/M6_PLAN.md`; `60–120+ FPS` target |
-| **M7** | FastAPI REST + WebSocket/SSE backend & single-GPU VRAM-locked job orchestrator | Pending | Resumable checkpoints + telemetry stream |
+| **M6** | CUDA foveated ("tunnel vision") renderer (`d2m-render`, `TrajectoryPlayer`, `FoveatedRenderSession`) | **PASS** | **`1080p`: `278.2 FPS` (`38.79 dB` foveal) / `331.2 FPS` (`1.54×`)**, **`323.3 MB`** VRAM, `103/103` tests |
+| **M7** | FastAPI REST + WebSocket/SSE backend & single-GPU VRAM-locked job orchestrator | **NEXT** | Plan `docs/milestones/M7_PLAN.md`; resumable checkpoints + live stream |
 | **M8** | Vite + React + TS dashboard & 6DOF viewer (flight path line, forward/reverse/speed follow camera, foveated HUD) | Pending | Complete interactive product |
 | **M9** | End-to-end validation across all 3 real `.OSV` files (`6.02–8.59 GB`), regression suite & launcher | Pending | Final benchmark report & release |
 
@@ -31,8 +31,8 @@ Read these before writing code:
 * `docs/MILESTONE_PLAYBOOK.md` — Phases → Sub-Phases → Agenda → 5-Layer Tests → Exit Gates
 * `docs/BASELINE_DIAGNOSIS.md` — legacy `drone360` numbers & `.OSV` protobuf schema
 * `docs/ARCHITECTURE_SPEC.md` & `docs/BLINDSPOTS_AND_TRAINING.md`
-* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`, `M4_REPORT.md`, `M5_REPORT.md`
-* Next milestone: **`M6`** (ready to plan `docs/milestones/M6_PLAN.md`)
+* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`, `M4_REPORT.md`, `M5_REPORT.md`, `M6_REPORT.md`
+* Next milestone: **`M7`** (ready to plan `docs/milestones/M7_PLAN.md`)
 * Workspace skills: `.agents/skills/{milestone-planner,osv-ingestion-and-telemetry,temporal-360-gs-and-warping,foveated-cuda-and-benchmarking}/SKILL.md`
 
 ---
