@@ -1,0 +1,159 @@
+"""Frame-streaming session API for M7 WS /api/viewer/{id}/render & M8 6DOF viewer (M6.P3)."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+import cv2  # type: ignore
+import numpy as np
+import torch
+
+from d2m.foveated.camera import CameraMode, TrajectoryPlayer
+from d2m.foveated.renderer import FoveatedMode, FoveatedRenderer
+from d2m.foveated.scene import GPUSceneBuffer
+from d2m.vram import vram_snapshot
+
+EncodeFormat = Literal["jpeg", "webp"]
+
+
+class FoveatedRenderSession:
+    """Reusable GPU rendering session decoupling exact ``gpu_ms`` from CPU encode time."""
+
+    def __init__(
+        self,
+        scene: GPUSceneBuffer,
+        *,
+        trajectory: TrajectoryPlayer | None = None,
+        mode: FoveatedMode = "balanced",
+    ) -> None:
+        self.scene = scene
+        self.trajectory = trajectory
+        self.renderer = FoveatedRenderer(scene, mode=mode)
+
+    @classmethod
+    def from_paths(
+        cls,
+        scene_path: Path | str,
+        path_json: Path | str | None = None,
+        *,
+        mode: FoveatedMode = "balanced",
+        device: str = "cuda:0",
+    ) -> "FoveatedRenderSession":
+        p = Path(scene_path).resolve()
+        if p.suffix.lower() == ".splat":
+            scene = GPUSceneBuffer.from_splat(p, device=device)
+        elif p.suffix.lower() == ".ply":
+            scene = GPUSceneBuffer.from_ply(p, device=device)
+        else:
+            raise ValueError(f"Unsupported scene file format: {p.suffix!r} (expected .ply or .splat)")
+        traj = TrajectoryPlayer.from_path_json(path_json) if path_json is not None else None
+        return cls(scene, trajectory=traj, mode=mode)
+
+    def __enter__(self) -> "FoveatedRenderSession":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+    def set_mode(self, mode: FoveatedMode) -> None:
+        self.renderer.set_mode(mode)
+
+    def render_frame(
+        self,
+        viewmat: np.ndarray | torch.Tensor,
+        width: int = 1280,
+        height: int = 720,
+        *,
+        fov_deg: float = 70.0,
+        mode: FoveatedMode | None = None,
+        gaze_xy: tuple[float, float] = (0.5, 0.5),
+        show_debug_ring: bool = False,
+        fmt: EncodeFormat = "jpeg",
+        quality: int = 85,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Render one view and return ``(encoded_bytes, telemetry_dict)``."""
+        if mode is not None and mode != self.renderer.mode:
+            self.renderer.set_mode(mode)
+
+        rgb_t, info = self.renderer.render(
+            viewmat=viewmat,
+            width=int(width),
+            height=int(height),
+            fov_deg=float(fov_deg),
+            gaze_xy=gaze_xy,
+            show_debug_ring=show_debug_ring,
+            measure_gpu_ms=True,
+        )
+
+        t_enc0 = time.perf_counter()
+        rgb_u8 = (rgb_t * 255.0).round().clamp(0.0, 255.0).to(dtype=torch.uint8).cpu().numpy()
+        bgr_u8 = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR)
+        fmt_l = str(fmt).lower()
+        if fmt_l in ("jpeg", "jpg"):
+            ok, buf = cv2.imencode(".jpg", bgr_u8, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        elif fmt_l == "webp":
+            ok, buf = cv2.imencode(".webp", bgr_u8, [int(cv2.IMWRITE_WEBP_QUALITY), int(quality)])
+        else:
+            raise ValueError(f"Unsupported image format: {fmt!r} (expected jpeg|webp)")
+        if not ok:
+            raise RuntimeError(f"Failed to encode rendered frame as {fmt_l}")
+        payload = buf.tobytes()
+        encode_ms = (time.perf_counter() - t_enc0) * 1000.0
+
+        gpu_ms = float(info["gpu_ms"]) if info["gpu_ms"] is not None else 0.0
+        total_ms = gpu_ms + encode_ms
+        fps_gpu_est = round(1000.0 / max(gpu_ms, 1e-3), 1) if gpu_ms > 0.0 else 0.0
+        dev_idx = self.scene.device.index if (self.scene.device.type == "cuda" and self.scene.device.index is not None) else 0
+        vram_mb = float(vram_snapshot(dev_idx)["allocated_mb"])
+
+        telemetry: dict[str, Any] = {
+            "mode": info["mode"],
+            "width": int(width),
+            "height": int(height),
+            "fmt": "jpeg" if fmt_l in ("jpeg", "jpg") else "webp",
+            "bytes_len": len(payload),
+            "gpu_ms": round(gpu_ms, 3),
+            "encode_ms": round(encode_ms, 3),
+            "total_ms": round(total_ms, 3),
+            "fps_gpu_est": fps_gpu_est,
+            "vram_mb": round(vram_mb, 2),
+        }
+        return payload, telemetry
+
+    def render_at_time(
+        self,
+        t_s: float,
+        *,
+        camera_mode: CameraMode = "fpv",
+        width: int = 1280,
+        height: int = 720,
+        fov_deg: float = 70.0,
+        mode: FoveatedMode | None = None,
+        gaze_xy: tuple[float, float] = (0.5, 0.5),
+        show_debug_ring: bool = False,
+        fmt: EncodeFormat = "jpeg",
+        quality: int = 85,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Render at interpolated flight timestamp *t_s* (forward/reverse playback hook)."""
+        if self.trajectory is None:
+            raise RuntimeError("TrajectoryPlayer not attached to FoveatedRenderSession.")
+        pose = self.trajectory.pose_at(t_s, mode=camera_mode)
+        payload, telemetry = self.render_frame(
+            pose.viewmat,
+            width=width,
+            height=height,
+            fov_deg=fov_deg,
+            mode=mode,
+            gaze_xy=gaze_xy,
+            show_debug_ring=show_debug_ring,
+            fmt=fmt,
+            quality=quality,
+        )
+        telemetry["t_s"] = round(pose.t_s, 4)
+        telemetry["camera_mode"] = camera_mode
+        telemetry["camera_pos"] = [round(float(v), 3) for v in pose.pos.tolist()]
+        return payload, telemetry
+
+    def close(self) -> None:
+        self.scene.release()

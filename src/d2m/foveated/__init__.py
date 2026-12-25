@@ -11,11 +11,13 @@ from d2m.foveated.camera import (
 )
 from d2m.foveated.renderer import FoveatedConfig, FoveatedMode, FoveatedRenderer, pinhole_K
 from d2m.foveated.scene import GPUSceneBuffer
+from d2m.foveated.stream import FoveatedRenderSession
 
 __all__ = [
     "CameraPose",
     "FoveatedConfig",
     "FoveatedMode",
+    "FoveatedRenderSession",
     "FoveatedRenderer",
     "GPUSceneBuffer",
     "TrajectoryPlayer",
