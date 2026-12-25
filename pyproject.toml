@@ -29,6 +29,11 @@ depth = [
 pose = [
     "opencv-python-headless",
 ]
+api = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+]
 # GPU dependencies (PyTorch cu128, gsplat) are installed via scripts/setup_env.ps1
 # into an ASCII-safe venv (default: C:\d2m_cache\venv).
 
@@ -39,6 +44,7 @@ d2m-pose = "d2m.cli.pose_solve:main"
 d2m-train = "d2m.cli.train_gs:main"
 d2m-blindspots = "d2m.cli.blindspots:main"
 d2m-render = "d2m.cli.render_foveated:main"
+d2m-api = "d2m.cli.serve_api:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,0 +1,165 @@
+"""Pydantic v2 request/response schemas for the DroneToMap FastAPI backend (M7)."""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+StageName = Literal["extract", "depth", "pose", "train", "blindspots", "render_bench"]
+StageStatus = Literal["pending", "running", "completed", "failed", "skipped"]
+RepairBackend = Literal["telea_depth", "none", "auto"]
+FoveatedMode = Literal["off", "balanced", "aggressive"]
+CameraMode = Literal["fpv", "chase", "overview", "free"]
+ImageFormat = Literal["jpeg", "webp"]
+
+
+class StageCheckpoint(BaseModel):
+    """Execution state for a single pipeline stage inside a job."""
+
+    name: StageName
+    status: StageStatus = "pending"
+    started_ts: float | None = None
+    finished_ts: float | None = None
+    elapsed_s: float | None = None
+    exit_code: int | None = None
+    peak_vram_mb: float | None = None
+    error: str | None = None
+    output_dir: str | None = None
+
+
+class JobCreateRequest(BaseModel):
+    """Request payload to enqueue a new M1->M6 pipeline job."""
+
+    dataset_name: str = Field(..., min_length=1, max_length=200)
+    slice_start_s: float = Field(default=10.0, ge=0.0)
+    slice_end_s: float = Field(default=40.0, gt=0.0)
+    work_res: int = Field(default=768, ge=256, le=2048)
+    max_gaussians: int = Field(default=600_000, ge=1_000, le=5_000_000)
+    repair_blindspots: bool = True
+    repair_backend: RepairBackend = "telea_depth"
+    mock_mode: bool = False
+
+    @model_validator(mode="after")
+    def _validate_slice_window(self) -> "JobCreateRequest":
+        if self.slice_end_s <= self.slice_start_s:
+            raise ValueError("slice_end_s must be strictly greater than slice_start_s.")
+        return self
+
+
+class JobRecord(BaseModel):
+    """Persistent job record stored atomically under ``<jobs_dir>/<job_id>/job.json``."""
+
+    job_id: str
+    dataset_name: str
+    status: JobStatus = "queued"
+    current_stage: StageName | None = None
+    progress_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    created_ts: float
+    updated_ts: float
+    started_ts: float | None = None
+    finished_ts: float | None = None
+    peak_vram_mb: float = 0.0
+    error: str | None = None
+    read_only: bool = False
+    source_run_dir: str | None = None
+    mock_mode: bool = False
+    request: JobCreateRequest | None = None
+    stages: list[StageCheckpoint] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class HealthResponse(BaseModel):
+    """System, CUDA VRAM, gsplat patch, cache, and GPU mutex status."""
+
+    status: Literal["ok"] = "ok"
+    cuda_available: bool
+    gpu_name: str | None
+    vram_total_mb: float
+    vram_allocated_mb: float
+    vram_reserved_mb: float
+    vram_free_mb: float
+    vram_hard_limit_mb: float
+    gsplat_opacity_reset_status: str
+    gsplat_version: str | None
+    cache_dir: str
+    cache_ascii_clean: bool
+    active_gpu_owner: str | None
+
+
+class DatasetItem(BaseModel):
+    """Metadata for a discovered raw DJI ``.OSV`` clip."""
+
+    name: str
+    source: Literal["uploads", "data_dir"]
+    size_bytes: int
+    size_mb: float
+    modified_ts: float
+
+
+class UploadResponse(BaseModel):
+    """Result of a streamed ``.OSV`` upload."""
+
+    name: str
+    source: Literal["uploads"] = "uploads"
+    path: str
+    size_bytes: int
+    size_mb: float
+
+
+class OSVInspectRequest(BaseModel):
+    """Request body for ``POST /api/osv/inspect``."""
+
+    dataset_name: str = Field(..., min_length=1, max_length=200)
+
+
+class OSVStreamSummary(BaseModel):
+    """Normalized summary for a single container stream reported by ``ffprobe``."""
+
+    index: int
+    codec_type: str
+    codec_name: str
+    codec_tag: str
+    handler_name: str
+    width: int | None = None
+    height: int | None = None
+    r_frame_rate: str | None = None
+    nb_frames: int | None = None
+
+
+class OSVInspectResponse(BaseModel):
+    """Summary returned by ``POST /api/osv/inspect`` wrapping M1 ``probe_osv_file``."""
+
+    dataset_name: str
+    source: Literal["uploads", "data_dir"]
+    file_name: str
+    size_bytes: int
+    size_mb: float
+    duration_s: float | None = None
+    format_name: str | None = None
+    stream_count: int
+    video_fisheye_indices: list[int]
+    cam_meta_indices: list[int]
+    cam_dbgi_indices: list[int]
+    cam_camd_indices: list[int]
+    thumbnail_indices: list[int]
+    has_gps_or_meta: bool
+    streams: list[OSVStreamSummary]
+    anomalies: list[str]
+
+
+class ViewerRenderRequest(BaseModel):
+    """Frozen frame-render request schema for M7.P4 REST and WebSocket viewer endpoints."""
+
+    model_config = ConfigDict(frozen=True)
+
+    t_s: float | None = Field(default=None, ge=0.0)
+    viewmat: list[list[float]] | None = None
+    camera_mode: CameraMode = "fpv"
+    width: int = Field(default=1280, ge=64, le=3840)
+    height: int = Field(default=720, ge=64, le=2160)
+    mode: FoveatedMode = "balanced"
+    gaze_xy: tuple[float, float] = (0.5, 0.5)
+    debug_ring: bool = False
+    fmt: ImageFormat = "jpeg"
+    quality: int = Field(default=85, ge=10, le=100)
