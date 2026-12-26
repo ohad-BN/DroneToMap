@@ -146,9 +146,10 @@ def cmd_solve(args: argparse.Namespace) -> int:
     )
     times_s = np.array([k.t_s for k in kfs], dtype=np.float64)
 
-    # 1. Extract RootSIFT features for bottom (1) and top (0) lenses
+    # 1. Extract RootSIFT features & sample exact RGB colors for bottom (1) and top (0) lenses
     print(f"[M3] Extracting RootSIFT on {n_cams} keyframes @ {work_res}x{work_res}...")
     feats: dict[int, list[FrameFeatures]] = {0: [], 1: []}
+    uv_rgb_map: dict[tuple[int, int], dict[tuple[float, float], np.ndarray]] = {}
     for kf_pos, k in enumerate(kfs):
         for lid, rel_path in ((1, k.rear_path), (0, k.front_path)):
             if rel_path is None or not (src_root / rel_path).exists():
@@ -163,6 +164,15 @@ def cmd_solve(args: argparse.Namespace) -> int:
                 f=intr_init["f"], cx=intr_init["cx"], cy=intr_init["cy"],
             )
             feats[lid].append(FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc))
+            if len(uv) > 0:
+                ui = np.clip(np.rint(uv[:, 0]).astype(np.int32), 0, work_res - 1)
+                vi = np.clip(np.rint(uv[:, 1]).astype(np.int32), 0, work_res - 1)
+                # BGR uint8 -> RGB float32 in [0, 1]
+                rgb_pts = im[vi, ui, ::-1].astype(np.float32) * (1.0 / 255.0)
+                uv_rgb_map[(kf_pos, lid)] = {
+                    (round(float(uv[idx, 0]), 2), round(float(uv[idx, 1]), 2)): rgb_pts[idx]
+                    for idx in range(len(uv))
+                }
 
     # 2. Sequential matching + unit-sphere Essential RANSAC
     print("[M3] Matching sequential pairs + spherical Essential RANSAC...")
@@ -225,12 +235,11 @@ def cmd_solve(args: argparse.Namespace) -> int:
     except ValueError:
         R_cb_top_init = default_top_zenith_R_cam_from_body()
 
-    # 5. Build multi-view tracks & triangulate initial 3D landmarks
-    raw_tracks = build_multiview_tracks(edges, min_track_len=2)
-    if len(raw_tracks) > args.max_tracks:
-        # Prefer longest tracks (most multi-view constraints)
-        raw_tracks.sort(key=len, reverse=True)
-        raw_tracks = raw_tracks[: args.max_tracks]
+    # 5. Build multi-view tracks & triangulate initial 3D landmarks for BA
+    all_raw_tracks = build_multiview_tracks(edges, min_track_len=2)
+    # Prefer longest tracks (most multi-view constraints)
+    all_raw_tracks.sort(key=len, reverse=True)
+    ba_tracks = all_raw_tracks[: args.max_tracks]
 
     rig_init = DualFisheyeRig(
         torch.tensor(R_cb_top_init, dtype=torch.float64),
@@ -248,14 +257,14 @@ def cmd_solve(args: argparse.Namespace) -> int:
     ).numpy()
 
     tri = triangulate_tracks_midpoint(
-        raw_tracks,
+        ba_tracks,
         {0: w2c_top_init, 1: w2c_bot_init},
         {0: intr_init, 1: intr_init},
         min_depth_m=0.3,
         max_depth_m=120.0,
         max_reproj_px=20.0,
     )
-    print(f"[M3] Triangulated {len(tri['xyz'])} landmarks from {len(raw_tracks)} tracks.")
+    print(f"[M3] Triangulated {len(tri['xyz'])} BA landmarks from {len(ba_tracks)} tracks ({len(all_raw_tracks)} total).")
 
     # 6. Two-stage Joint Visual-Inertial BA on CUDA
     print(f"[M3] Running two-stage Joint BA on {args.device} (soft lambda_z={args.soft_height_weight})...")
@@ -371,9 +380,45 @@ def cmd_solve(args: argparse.Namespace) -> int:
         enu_origin_m=enu_origin,
         intrinsics=np.array([intr["f"], intr["cx"], intr["cy"], intr["k1"], intr["k2"]], dtype=np.float64),
     )
+    # Post-BA dense colored triangulation using refined poses & intrinsics (Phase Q2)
+    def _median_rgb_for_tracks(track_list: list[list[tuple[int, int, float, float]]]) -> np.ndarray:
+        if not track_list:
+            return np.zeros((0, 3), dtype=np.float32)
+        out = np.empty((len(track_list), 3), dtype=np.float32)
+        fallback = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+        for t_idx, tr in enumerate(track_list):
+            samples: list[np.ndarray] = []
+            for kf_pos, lid, u, v in tr:
+                m = uv_rgb_map.get((int(kf_pos), int(lid)))
+                if m is not None:
+                    c = m.get((round(float(u), 2), round(float(v), 2)))
+                    if c is not None:
+                        samples.append(c)
+            if samples:
+                out[t_idx] = np.median(np.stack(samples, axis=0), axis=0)
+            else:
+                out[t_idx] = fallback
+        return out
+
+    dense_xyz = np.asarray(ba_res["landmarks_xyz"], dtype=np.float32)
+    dense_rgb = _median_rgb_for_tracks(ba_res.get("tracks", tri["tracks"][: len(dense_xyz)]))
+    if int(args.dense_landmarks_cap) > 0 and len(all_raw_tracks) > 0:
+        dense_tri = triangulate_tracks_midpoint(
+            all_raw_tracks[: int(args.dense_landmarks_cap)],
+            {0: w2c_top_out, 1: w2c_bot_out},
+            {0: intr, 1: intr},
+            min_depth_m=0.3,
+            max_depth_m=120.0,
+            max_reproj_px=1.5,
+        )
+        if len(dense_tri["xyz"]) > len(dense_xyz):
+            dense_xyz = dense_tri["xyz"].astype(np.float32)
+            dense_rgb = _median_rgb_for_tracks(dense_tri["tracks"])
+
     np.savez_compressed(
         out_dir / "sparse_points.npz",
-        xyz=ba_res["landmarks_xyz"],
+        xyz=dense_xyz.astype(np.float32),
+        rgb=dense_rgb.astype(np.float32),
     )
     _save_diagnostics_plot(times_s, t_wb_init, ba_res["t_wb"], out_dir / "pose_diagnostics.png")
 
@@ -397,6 +442,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
 
     print("=== d2m-pose solve complete ===")
     print(f"Keyframes   : {n_cams} | Landmarks: {st['landmark_count']} | Loops: {len(loop_edges)}")
+    print(f"Dense RGB   : {len(dense_xyz)} colored landmarks")
     print(f"Reproj err  : mean={st['mean_reproj_px']} px | p95={st['p95_reproj_px']} px")
     print(f"Rot consist : {st['rot_consistency_deg']} deg")
     print(f"Intrinsics  : f={intr['f']:.2f} cx={intr['cx']:.2f} cy={intr['cy']:.2f} k1={intr['k1']:.5f} k2={intr['k2']:.5f}")
@@ -415,8 +461,9 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--depth", type=Path, default=None)
     ps.add_argument("--out", required=True, type=Path)
     ps.add_argument("--work-res", type=int, default=768)
-    ps.add_argument("--max-features", type=int, default=1500)
-    ps.add_argument("--max-tracks", type=int, default=4000)
+    ps.add_argument("--max-features", type=int, default=3000)
+    ps.add_argument("--max-tracks", type=int, default=6000)
+    ps.add_argument("--dense-landmarks-cap", type=int, default=30000)
     ps.add_argument("--match-window", type=int, default=3)
     ps.add_argument("--loop-radius", type=float, default=5.0)
     ps.add_argument("--soft-height-weight", type=float, default=0.1)

@@ -93,6 +93,7 @@ class StreamingCubemapDataset:
 
         self.cameras: FisheyeCameraSet = self.fisheye_ds.cameras
         self.sparse_xyz: np.ndarray | None = self.fisheye_ds.sparse_xyz
+        self.sparse_rgb: np.ndarray | None = self.fisheye_ds.sparse_rgb
         self.depth_scale: float = float(self.fisheye_ds.depth_scale)
         self.scene_scale_m: float = float(self.fisheye_ds.scene_scale_m)
         self.train_kf_positions: list[int] = list(self.fisheye_ds.train_kf_positions)

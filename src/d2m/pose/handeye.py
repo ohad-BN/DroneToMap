@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from d2m.depth.warp import warp_frame
-from d2m.pose.rig import project_kb, so3_log, unproject_kb
+from d2m.pose.rig import so3_log
 
 
 def _kabsch_so3(vecs_body: np.ndarray, vecs_cam: np.ndarray) -> np.ndarray:
@@ -103,6 +103,67 @@ def solve_handeye_rotation(
     }
 
 
+def _unproject_kb_np(
+    u: float,
+    v: float,
+    f: float,
+    cx: float,
+    cy: float,
+    k1: float,
+    k2: float,
+    n_iters: int = 8,
+) -> np.ndarray:
+    dx = (u - cx) / f
+    dy = (v - cy) / f
+    theta_d = math.hypot(dx, dy)
+    if theta_d < 1e-12:
+        return np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    theta = theta_d
+    for _ in range(n_iters):
+        t2 = theta * theta
+        t4 = t2 * t2
+        poly = theta * (1.0 + k1 * t2 + k2 * t4) - theta_d
+        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4
+        theta -= poly / (dpoly if abs(dpoly) > 1e-6 else 1.0)
+    dir_x = dx / theta_d
+    dir_y = dy / theta_d
+    sin_t = math.sin(theta)
+    cos_t = math.cos(theta)
+    rx, ry, rz = sin_t * dir_x, sin_t * dir_y, cos_t
+    inv_n = 1.0 / max(math.sqrt(rx * rx + ry * ry + rz * rz), 1e-12)
+    return np.array([rx * inv_n, ry * inv_n, rz * inv_n], dtype=np.float64)
+
+
+def _project_kb_np(
+    p_c: np.ndarray,
+    f: float,
+    cx: float,
+    cy: float,
+    k1: float,
+    k2: float,
+    max_theta_rad: float = math.radians(105.0),
+) -> tuple[float, float, bool]:
+    x = float(p_c[0])
+    y = float(p_c[1])
+    z = float(p_c[2])
+    r_xy = math.hypot(x, y)
+    radial = math.sqrt(x * x + y * y + z * z)
+    if not math.isfinite(radial) or radial <= 1e-4:
+        return 0.0, 0.0, False
+    theta = math.atan2(r_xy, z)
+    if theta > max_theta_rad:
+        return 0.0, 0.0, False
+    t2 = theta * theta
+    theta_d = theta * (1.0 + k1 * t2 + k2 * t2 * t2)
+    if r_xy < 1e-12:
+        ux = uy = 0.0
+    else:
+        ux = x / r_xy
+        uy = y / r_xy
+    rad_px = f * theta_d
+    return cx + rad_px * ux, cy + rad_px * uy, True
+
+
 def triangulate_tracks_midpoint(
     tracks: list[list[tuple[int, int, float, float]]],
     w2c_by_lens: dict[int, np.ndarray],
@@ -131,11 +192,11 @@ def triangulate_tracks_midpoint(
             t_cw = T_cw[:3, 3]
             intr = intrinsics_by_lens[lens_id]
 
-            with torch.no_grad():
-                ray_c = unproject_kb(
-                    torch.tensor([u, v], dtype=torch.float64),
-                    intr["f"], intr["cx"], intr["cy"], intr.get("k1", 0.0), intr.get("k2", 0.0),
-                ).numpy()
+            ray_c = _unproject_kb_np(
+                float(u), float(v),
+                float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
+                float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
+            )
 
             o_w = -(R_cw.T @ t_cw)
             d_w = R_cw.T @ ray_c
@@ -143,7 +204,7 @@ def triangulate_tracks_midpoint(
             P = eye3 - np.outer(d_w, d_w)
             A += P
             b += P @ o_w
-            obs_cams.append((R_cw, t_cw, intr, u, v))
+            obs_cams.append((R_cw, t_cw, intr, float(u), float(v)))
 
         cond = float(np.linalg.cond(A))
         if not math.isfinite(cond) or cond > 1e6:
@@ -163,15 +224,15 @@ def triangulate_tracks_midpoint(
             if dist < min_depth_m or dist > max_depth_m:
                 valid = False
                 break
-            with torch.no_grad():
-                uv_p, _, p_ok = project_kb(
-                    torch.from_numpy(p_c),
-                    intr["f"], intr["cx"], intr["cy"], intr.get("k1", 0.0), intr.get("k2", 0.0),
-                )
-            if not bool(p_ok.item()):
+            up, vp, p_ok = _project_kb_np(
+                p_c,
+                float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
+                float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
+            )
+            if not p_ok:
                 valid = False
                 break
-            err = float(np.hypot(uv_p[0].item() - u, uv_p[1].item() - v))
+            err = math.hypot(up - u, vp - v)
             if err > max_reproj_px:
                 valid = False
                 break

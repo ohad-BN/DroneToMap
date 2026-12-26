@@ -5,7 +5,13 @@ import numpy as np
 import pytest
 import torch
 
-from d2m.gs.init_points import GaussianModel, init_gaussians_hybrid, rgb_to_sh0, sh0_to_rgb
+from d2m.gs.init_points import (
+    GaussianModel,
+    init_gaussians_from_landmarks,
+    init_gaussians_hybrid,
+    rgb_to_sh0,
+    sh0_to_rgb,
+)
 from d2m.gs.temporal import seed_gaussians_from_frame
 from d2m.vram import VRAMTracker
 
@@ -75,3 +81,35 @@ def test_temporal_seeder_spawns_on_unobserved_view_and_respects_cap() -> None:
         assert model.num_gaussians == start_n + 50
         assert bool(torch.isfinite(model.means).all())
     assert tracker.peak_allocated_mb < 1500.0
+
+
+@pytest.mark.unit
+def test_init_gaussians_from_landmarks_knn_scales_rgb_and_sky_shell() -> None:
+    rng = np.random.default_rng(7)
+    # Tightly packed cluster around origin vs sparse cluster far away
+    dense_pts = rng.normal(0.0, 0.05, size=(100, 3)).astype(np.float32)
+    sparse_pts = rng.uniform(10.0, 20.0, size=(50, 3)).astype(np.float32)
+    xyz = np.concatenate([dense_pts, sparse_pts], axis=0)
+    rgb = rng.uniform(0.0, 1.0, size=(150, 3)).astype(np.float32)
+    sky_n = 200
+
+    model = init_gaussians_from_landmarks(
+        xyz,
+        rgb,
+        sh_degree=3,
+        init_opacity=0.1,
+        sky_shell_points=sky_n,
+        device="cpu",
+    )
+    assert model.num_gaussians == 150 + sky_n
+    scales = model.activated_scales().detach().numpy()
+    assert np.median(scales[:100]) < np.median(scales[100:150]) * 0.25
+
+    rec_rgb = sh0_to_rgb(model.sh0[:150]).detach().numpy()
+    assert np.allclose(rec_rgb, rgb, atol=1e-4)
+
+    opa_mean = float(model.activated_opacities().mean().item())
+    assert abs(opa_mean - 0.1) < 1e-3
+
+    for p in model.to_param_dict().values():
+        assert bool(torch.isfinite(p).all().item())

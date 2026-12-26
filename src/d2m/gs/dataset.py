@@ -76,15 +76,19 @@ class StreamingFisheyeDataset:
         self.cameras: FisheyeCameraSet = load_fisheye_cameras(self.poses_path)
         self.depth_manifest = load_depth_manifest(self.depth_manifest_path)
 
-        # Optional sibling M3 sparse landmarks for hybrid init and depth-scale anchoring.
+        # Optional sibling M3 sparse landmarks for hybrid/landmark init and depth-scale anchoring.
         sparse_path = self.poses_path.parent / "sparse_points.npz"
         if sparse_path.exists():
             sp = np.load(sparse_path)
             self.sparse_xyz: np.ndarray | None = (
                 sp["xyz"].astype(np.float32) if "xyz" in sp else None
             )
+            self.sparse_rgb: np.ndarray | None = (
+                sp["rgb"].astype(np.float32) if "rgb" in sp else None
+            )
         else:
             self.sparse_xyz = None
+            self.sparse_rgb = None
 
         # Target working resolution (default matches calibrated camera intrinsics).
         if work_res is None:

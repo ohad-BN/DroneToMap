@@ -230,10 +230,129 @@ def _deterministic_subsample(
     return xyz[idx], rgb[idx], scales[idx]
 
 
+def _knn_isotropic_scales(
+    xyz_np: np.ndarray,
+    *,
+    min_scale_m: float = 0.005,
+    max_scale_m: float = 1.5,
+) -> np.ndarray:
+    """Compute per-point initial isotropic scale as 0.5 * mean(3 nearest neighbors)."""
+    from scipy.spatial import cKDTree
+
+    n = len(xyz_np)
+    if n <= 1:
+        return np.full((n, 3), min(max(0.05, min_scale_m), max_scale_m), dtype=np.float32)
+    k_q = min(4, n)
+    tree = cKDTree(xyz_np)
+    dists, _ = tree.query(xyz_np, k=k_q)
+    # Exclude self distance at column 0.
+    nn_dists = dists[:, 1:]
+    mean_d = np.mean(nn_dists, axis=1)
+    s = np.clip(mean_d * 0.5, float(min_scale_m), float(max_scale_m)).astype(np.float32)
+    return np.repeat(s[:, None], 3, axis=1)
+
+
+def _fibonacci_sphere(n: int) -> np.ndarray:
+    if n <= 0:
+        return np.zeros((0, 3), dtype=np.float32)
+    idx = np.arange(n, dtype=np.float64) + 0.5
+    phi = np.arccos(1.0 - 2.0 * idx / float(n))
+    theta = math.pi * (1.0 + math.sqrt(5.0)) * idx
+    x = np.sin(phi) * np.cos(theta)
+    y = np.sin(phi) * np.sin(theta)
+    z = np.cos(phi)
+    return np.stack([x, y, z], axis=1).astype(np.float32)
+
+
+def init_gaussians_from_landmarks(
+    sparse_xyz: np.ndarray | torch.Tensor,
+    sparse_rgb: np.ndarray | torch.Tensor | None = None,
+    *,
+    sh_degree: int = 3,
+    init_opacity: float = 0.1,
+    max_init_gaussians: int = 100_000,
+    min_scale_m: float = 0.005,
+    max_scale_m: float = 1.5,
+    sky_shell_points: int = 2_000,
+    scene_scale_m: float | None = None,
+    sky_rgb: tuple[float, float, float] = (0.55, 0.70, 0.90),
+    device: str | torch.device = "cuda:0",
+    seed: int = 0,
+) -> GaussianModel:
+    """Initialize a ``GaussianModel`` cleanly from multi-view colored landmarks + 3-NN scales.
+
+    Avoids noisy monocular-depth floaters at step 0 (mirrors ``splatfacto`` SfM initialization)
+    while optionally adding a sparse far-field Fibonacci sky shell to absorb infinite sky.
+    """
+    dev = torch.device(device)
+    xyz_np = (
+        sparse_xyz.detach().cpu().numpy().astype(np.float32)
+        if isinstance(sparse_xyz, torch.Tensor)
+        else np.asarray(sparse_xyz, dtype=np.float32)
+    )
+    if xyz_np.ndim != 2 or xyz_np.shape[1] != 3 or len(xyz_np) == 0:
+        raise ValueError("init_gaussians_from_landmarks requires non-empty [M, 3] sparse_xyz.")
+
+    fin = np.isfinite(xyz_np).all(axis=1)
+    xyz_np = xyz_np[fin]
+
+    rgb_np: np.ndarray
+    if sparse_rgb is not None:
+        raw_rgb = (
+            sparse_rgb.detach().cpu().numpy().astype(np.float32)
+            if isinstance(sparse_rgb, torch.Tensor)
+            else np.asarray(sparse_rgb, dtype=np.float32)
+        )
+        if raw_rgb.shape == (len(fin), 3):
+            rgb_np = np.clip(raw_rgb[fin], 0.0, 1.0)
+        else:
+            rgb_np = np.full((len(xyz_np), 3), 0.5, dtype=np.float32)
+    else:
+        rgb_np = np.full((len(xyz_np), 3), 0.5, dtype=np.float32)
+
+    if len(xyz_np) == 0:
+        raise ValueError("No finite landmarks remain after filtering.")
+
+    if len(xyz_np) > int(max_init_gaussians):
+        rng = np.random.default_rng(seed)
+        idx = rng.choice(len(xyz_np), size=int(max_init_gaussians), replace=False)
+        xyz_np = xyz_np[idx]
+        rgb_np = rgb_np[idx]
+
+    scales_np = _knn_isotropic_scales(xyz_np, min_scale_m=min_scale_m, max_scale_m=max_scale_m)
+
+    if int(sky_shell_points) > 0:
+        med = np.median(xyz_np, axis=0)
+        if scene_scale_m is not None and float(scene_scale_m) > 0.0:
+            r_scene = float(scene_scale_m)
+        else:
+            r_scene = max(10.0, float(np.percentile(np.linalg.norm(xyz_np - med, axis=1), 90)))
+        sky_xyz = med[None, :] + _fibonacci_sphere(int(sky_shell_points)) * (3.0 * r_scene)
+        sky_s = float(np.clip(0.15 * r_scene, 0.5, 10.0))
+        sky_scales = np.full((len(sky_xyz), 3), sky_s, dtype=np.float32)
+        sky_colors = np.broadcast_to(np.asarray(sky_rgb, dtype=np.float32), (len(sky_xyz), 3)).copy()
+        xyz_np = np.concatenate([xyz_np, sky_xyz], axis=0)
+        rgb_np = np.concatenate([rgb_np, sky_colors], axis=0)
+        scales_np = np.concatenate([scales_np, sky_scales], axis=0)
+
+    n = len(xyz_np)
+    xyz_t = torch.from_numpy(xyz_np).to(device=dev, dtype=torch.float32)
+    rgb_t = torch.from_numpy(rgb_np).to(device=dev, dtype=torch.float32)
+    scales_log = torch.log(torch.clamp(torch.from_numpy(scales_np).to(device=dev, dtype=torch.float32), min=1e-4, max=20.0))
+    quats = torch.zeros((n, 4), device=dev, dtype=torch.float32)
+    quats[:, 0] = 1.0
+    opacities_logit = torch.full((n,), _logit(init_opacity), device=dev, dtype=torch.float32)
+    sh0 = rgb_to_sh0(rgb_t)
+    k_rest = (int(sh_degree) + 1) ** 2 - 1
+    shN = torch.zeros((n, k_rest, 3), device=dev, dtype=torch.float32)
+    return GaussianModel(xyz_t, quats, scales_log, opacities_logit, sh0, shN, sh_degree=sh_degree)
+
+
 def init_gaussians_hybrid(
     sparse_xyz: np.ndarray | torch.Tensor | None,
     frame_samples: list[dict],
     *,
+    sparse_rgb: np.ndarray | torch.Tensor | None = None,
     sh_degree: int = 3,
     init_opacity: float = 0.5,
     max_init_gaussians: int = 60_000,
@@ -260,7 +379,14 @@ def init_gaussians_hybrid(
             lm = lm[fin]
             if len(lm) > 0:
                 xyz_parts.append(lm)
-                rgb_parts.append(torch.full((len(lm), 3), 0.5, device=dev, dtype=torch.float32))
+                if sparse_rgb is not None:
+                    sr = _to_tensor(sparse_rgb, dev, torch.float32)
+                    if sr.shape == (len(fin), 3):
+                        rgb_parts.append(sr[fin].clamp(0.0, 1.0))
+                    else:
+                        rgb_parts.append(torch.full((len(lm), 3), 0.5, device=dev, dtype=torch.float32))
+                else:
+                    rgb_parts.append(torch.full((len(lm), 3), 0.5, device=dev, dtype=torch.float32))
                 scale_parts.append(torch.full((len(lm), 3), float(landmark_scale_m), device=dev, dtype=torch.float32))
 
     for sample in frame_samples:
