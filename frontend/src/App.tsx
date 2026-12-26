@@ -2,6 +2,7 @@ import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { ToastProvider } from "./components/ToastProvider";
+import { DatasetsPage } from "./pages/DatasetsPage";
 
 function PlaceholderView({ title, subtitle }: { title: string; subtitle: string }) {
   return (
@@ -51,15 +52,7 @@ function AnimatedRoutes() {
   const content = (
     <AnimatePresence mode="wait">
       <Routes location={location} key={location.pathname}>
-        <Route
-          path="/"
-          element={
-            <PlaceholderView
-              title="Datasets & Upload"
-              subtitle="Ready-to-fly hero cards, drag-and-drop .OSV upload, inspector & launcher arrive in Phase M8.P2."
-            />
-          }
-        />
+        <Route path="/" element={<DatasetsPage />} />
         <Route
           path="/jobs"
           element={
