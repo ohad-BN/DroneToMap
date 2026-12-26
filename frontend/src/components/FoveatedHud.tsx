@@ -1,0 +1,276 @@
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  ArrowLeft,
+  Camera,
+  Crosshair,
+  Eye,
+  HelpCircle,
+  Home,
+  X,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import type { FoveatedMode, ViewerFrameMeta } from "../api/types";
+
+const FOVEA_MODES: Array<{ key: FoveatedMode; label: string }> = [
+  { key: "off", label: "OFF" },
+  { key: "balanced", label: "BAL" },
+  { key: "aggressive", label: "AGG" },
+];
+
+export interface FoveatedHudProps {
+  jobId: string;
+  datasetName?: string;
+  connected: boolean;
+  fallbackActive: boolean;
+  meta: ViewerFrameMeta | null;
+  gaussianCount?: number;
+  foveatedMode: FoveatedMode;
+  debugRing: boolean;
+  gazeFollow: boolean;
+  resPreset: "720p" | "1080p";
+  showHelp: boolean;
+  onFoveatedModeChange: (mode: FoveatedMode) => void;
+  onToggleDebugRing: () => void;
+  onToggleGazeFollow: () => void;
+  onToggleResPreset: () => void;
+  onSnapshot: () => void;
+  onToggleHelp: () => void;
+}
+
+const SHORTCUTS: Array<[string, string]> = [
+  ["WASD / Q E", "Fly free 6DOF (Shift to sprint)"],
+  ["Drag / Wheel", "Look around / dolly forward-back"],
+  ["Space", "Play / Pause flight recording"],
+  ["C / O / R", "Chase / Overview / Reset to flight path"],
+  ["L / M", "Toggle 3D route line / Three.js 3D Map"],
+  ["F / G", "Cycle Foveation mode / toggle debug ring"],
+  ["Esc / ?", "Close modal / toggle this help"],
+];
+
+export function FoveatedHud({
+  jobId,
+  datasetName,
+  connected,
+  fallbackActive,
+  meta,
+  gaussianCount,
+  foveatedMode,
+  debugRing,
+  gazeFollow,
+  resPreset,
+  showHelp,
+  onFoveatedModeChange,
+  onToggleDebugRing,
+  onToggleGazeFollow,
+  onToggleResPreset,
+  onSnapshot,
+  onToggleHelp,
+}: FoveatedHudProps) {
+  return (
+    <>
+      {/* Top-left scene & back bar */}
+      <div className="pointer-events-auto fixed left-4 top-4 z-30 flex items-center gap-2">
+        <Link
+          to={`/jobs/${encodeURIComponent(jobId)}`}
+          className="glass-pill inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#f1efe9] transition hover:border-white/25"
+          title="Back to job report"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span className="hidden sm:inline">Report</span>
+        </Link>
+        <Link
+          to="/"
+          className="glass-pill inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#9aa0a8] transition hover:border-white/25 hover:text-white"
+          title="Home / Datasets"
+          aria-label="Home"
+        >
+          <Home className="h-4 w-4" />
+        </Link>
+        <div className="glass-pill flex h-10 items-center gap-2.5 rounded-xl px-3.5">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              fallbackActive
+                ? "bg-amber-400"
+                : connected
+                  ? "animate-pulse bg-emerald-400"
+                  : "bg-rose-400"
+            }`}
+          />
+          <div className="min-w-0 leading-tight">
+            <p className="mono-num truncate text-xs font-semibold text-[#f1efe9]">{jobId}</p>
+            {datasetName && (
+              <p className="hidden max-w-[180px] truncate text-[10px] text-[#9aa0a8] md:block">
+                {datasetName}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Top-right Foveation & Telemetry HUD */}
+      <div className="pointer-events-auto fixed right-4 top-4 z-30 flex flex-col items-end gap-2">
+        <div className="glass-pill flex flex-wrap items-center justify-end gap-2 rounded-2xl px-3 py-2">
+          {/* Foveated segmented toggle */}
+          <div
+            className="flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0e1014]/75 p-0.5"
+            role="group"
+            aria-label="Foveated rendering mode"
+          >
+            {FOVEA_MODES.map((m) => {
+              const active = foveatedMode === m.key;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => onFoveatedModeChange(m.key)}
+                  aria-pressed={active}
+                  className={`relative rounded-md px-2 py-1 text-[10px] font-bold tracking-wider transition-colors ${
+                    active ? "text-[#14120c]" : "text-[#9aa0a8] hover:text-white"
+                  }`}
+                  title={`Foveated mode: ${m.key} (F)`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="fovea-pill"
+                      transition={{ type: "spring", stiffness: 460, damping: 32 }}
+                      className="absolute inset-0 rounded-md bg-[#f2c230]"
+                    />
+                  )}
+                  <span className="relative z-10">{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleDebugRing}
+            aria-pressed={debugRing}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+              debugRing
+                ? "border-[#f2c230]/60 bg-[#f2c230]/20 text-[#f2c230]"
+                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+            }`}
+            title="Toggle foveal debug ring (G)"
+            aria-label="Toggle debug ring"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleGazeFollow}
+            aria-pressed={gazeFollow}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+              gazeFollow
+                ? "border-sky-400/60 bg-sky-400/20 text-sky-300"
+                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+            }`}
+            title="Follow cursor gaze with fovea"
+            aria-label="Toggle cursor gaze tracking"
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleResPreset}
+            className="mono-num h-7 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-[10px] font-semibold text-[#e2e8f0] transition hover:border-white/25"
+            title="Toggle render resolution"
+          >
+            {resPreset}
+          </button>
+
+          <button
+            type="button"
+            onClick={onSnapshot}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-[#cbd5e1] transition hover:border-[#f2c230]/50 hover:text-[#f2c230]"
+            title="Download JPEG snapshot"
+            aria-label="Capture snapshot"
+          >
+            <Camera className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleHelp}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-[#9aa0a8] transition hover:text-white"
+            title="Keyboard shortcuts (?)"
+            aria-label="Show keyboard shortcuts"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Live telemetry strip */}
+        {meta && !fallbackActive && (
+          <div className="glass-pill mono-num flex items-center gap-3 rounded-xl px-3 py-1.5 text-[11px]">
+            <span className="font-semibold text-emerald-300">
+              {meta.fps_gpu_est.toFixed(0)} FPS
+            </span>
+            <span className="text-[#9aa0a8]">
+              GPU {meta.gpu_ms.toFixed(1)} ms
+            </span>
+            <span className="hidden text-[#9aa0a8] sm:inline">
+              ENC {meta.encode_ms.toFixed(1)} ms
+            </span>
+            <span className="text-[#f2c230]">{meta.vram_mb.toFixed(0)} MB</span>
+            {typeof gaussianCount === "number" && (
+              <span className="hidden text-[#cbd5e1] md:inline">
+                {(gaussianCount / 1000).toFixed(0)}k GS
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Keyboard shortcuts modal */}
+      <AnimatePresence>
+        {showHelp && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onToggleHelp}
+            className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+          >
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="glass-panel w-full max-w-md rounded-2xl p-6"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <h2 className="font-display text-lg font-bold text-[#f1efe9]">
+                  Viewer Shortcuts
+                </h2>
+                <button
+                  type="button"
+                  onClick={onToggleHelp}
+                  className="rounded-lg p-1 text-[#9aa0a8] hover:bg-white/10 hover:text-white"
+                  aria-label="Close shortcuts"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <dl className="mt-4 space-y-2.5 text-xs">
+                {SHORTCUTS.map(([keys, desc]) => (
+                  <div key={keys} className="flex items-center justify-between gap-4">
+                    <dt className="mono-num rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] font-semibold text-[#f2c230]">
+                      {keys}
+                    </dt>
+                    <dd className="text-right text-[#cbd5e1]">{desc}</dd>
+                  </div>
+                ))}
+              </dl>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
