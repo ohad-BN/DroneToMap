@@ -159,10 +159,19 @@ class ViewerRenderRequest(BaseModel):
     width: int = Field(default=1280, ge=64, le=3840)
     height: int = Field(default=720, ge=64, le=2160)
     mode: FoveatedMode = "balanced"
+    fov_deg: float = Field(default=70.0, gt=10.0, lt=160.0)
     gaze_xy: tuple[float, float] = (0.5, 0.5)
     debug_ring: bool = False
     fmt: ImageFormat = "jpeg"
     quality: int = Field(default=85, ge=10, le=100)
+
+
+class ViewerReleaseResponse(BaseModel):
+    """Result of explicitly releasing an active viewer GPU session."""
+
+    released: bool
+    job_id: str
+    vram_allocated_mb: float
 
 
 class ArtifactItem(BaseModel):

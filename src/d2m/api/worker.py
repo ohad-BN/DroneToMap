@@ -60,13 +60,15 @@ def _write_scene_artifacts(target: pathlib.Path, bench_name: str, fps_val):
     (target / "scene.splat").write_bytes(b"D2MSPLAT" * 64)
     path_payload = {
         "schema_version": "1.0",
+        "enu_origin_m": [0.0, 0.0, 0.0],
+        "frame_count": 10,
         "duration_s": 9.0,
         "total_length_m": 9.0,
         "frames": [
             {
                 "frame_idx": idx,
                 "t_s": float(idx),
-                "pos_enu_m": [float(idx), 0.0, 1.5],
+                "pos": [float(idx), 0.0, 1.5],
                 "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
             }
             for idx in range(10)

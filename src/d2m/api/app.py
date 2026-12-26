@@ -12,6 +12,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from d2m.api.routes_jobs import router as jobs_router
+from d2m.api.routes_viewer import ViewerSessionManager
+from d2m.api.routes_viewer import router as viewer_router
 from d2m.api.schemas import (
     DatasetItem,
     HealthResponse,
@@ -125,11 +127,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         orch: JobOrchestrator = app_instance.state.orchestrator
+        vm: ViewerSessionManager = app_instance.state.viewer_manager
         orch.start()
         try:
             yield
         finally:
             orch.stop()
+            vm.shutdown()
 
     app = FastAPI(
         title="DroneToMap 360MoreBetter API",
@@ -142,20 +146,35 @@ def create_app(
         lifespan=lifespan,
     )
 
-    def _set_gpu_owner(owner: str | None) -> None:
+    def _set_job_gpu_owner(owner: str | None) -> None:
         app.state.active_gpu_owner = owner
+
+    def _is_job_gpu_busy() -> bool:
+        owner = app.state.active_gpu_owner
+        return isinstance(owner, str) and owner.startswith("job:")
+
+    def _set_viewer_gpu_owner(owner: str | None) -> None:
+        if not _is_job_gpu_busy():
+            app.state.active_gpu_owner = owner
+
+    viewer_manager = ViewerSessionManager(
+        is_job_gpu_busy=_is_job_gpu_busy,
+        on_gpu_owner_change=_set_viewer_gpu_owner,
+    )
+    before_gpu_acquire_hooks.append(viewer_manager.release_all)
 
     orchestrator = JobOrchestrator(
         store,
         cfg,
         before_gpu_acquire=_run_before_gpu_acquire,
-        on_gpu_owner_change=_set_gpu_owner,
+        on_gpu_owner_change=_set_job_gpu_owner,
         mock_stage_delay_s=mock_stage_delay_s,
     )
 
     app.state.settings = cfg
     app.state.store = store
     app.state.orchestrator = orchestrator
+    app.state.viewer_manager = viewer_manager
     app.state.before_gpu_acquire_hooks = before_gpu_acquire_hooks
     app.state.active_gpu_owner = None
 
@@ -319,5 +338,6 @@ def create_app(
         )
 
     app.include_router(jobs_router)
+    app.include_router(viewer_router)
 
     return app
