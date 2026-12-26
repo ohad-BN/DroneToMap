@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import os
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import AsyncIterator, Callable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from d2m.api.routes_jobs import router as jobs_router
 from d2m.api.schemas import (
     DatasetItem,
     HealthResponse,
@@ -25,6 +27,8 @@ from d2m.api.security import (
     validate_osv_extension,
 )
 from d2m.api.settings import APISettings
+from d2m.api.store import JobStore
+from d2m.api.worker import JobOrchestrator
 from d2m.bench.probe_osv import probe_osv_file
 from d2m.check_env import check_gsplat_opacity_reset
 from d2m.config import is_ascii_path
@@ -100,10 +104,32 @@ def resolve_dataset_path(settings: APISettings, dataset_name: str) -> tuple[Data
     raise FileNotFoundError(f"Dataset '{clean_name}' not found in uploads or data directory.")
 
 
-def create_app(settings: APISettings | None = None) -> FastAPI:
+def create_app(
+    settings: APISettings | None = None,
+    *,
+    mock_stage_delay_s: float = 0.05,
+) -> FastAPI:
     """Create and configure the DroneToMap FastAPI application."""
     cfg = settings if settings is not None else APISettings.from_env()
     cfg.ensure_dirs()
+    assert cfg.jobs_dir is not None and cfg.runs_dir is not None
+
+    store = JobStore(cfg.jobs_dir)
+    store.import_existing_runs(cfg.runs_dir)
+    before_gpu_acquire_hooks: list[Callable[[], None]] = []
+
+    def _run_before_gpu_acquire() -> None:
+        for hook in list(before_gpu_acquire_hooks):
+            hook()
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        orch: JobOrchestrator = app_instance.state.orchestrator
+        orch.start()
+        try:
+            yield
+        finally:
+            orch.stop()
 
     app = FastAPI(
         title="DroneToMap 360MoreBetter API",
@@ -113,9 +139,24 @@ def create_app(settings: APISettings | None = None) -> FastAPI:
             "single-GPU VRAM-locked 3DGS job orchestration, and live CUDA foveated rendering."
         ),
         default_response_class=StrictJSONResponse,
+        lifespan=lifespan,
+    )
+
+    def _set_gpu_owner(owner: str | None) -> None:
+        app.state.active_gpu_owner = owner
+
+    orchestrator = JobOrchestrator(
+        store,
+        cfg,
+        before_gpu_acquire=_run_before_gpu_acquire,
+        on_gpu_owner_change=_set_gpu_owner,
+        mock_stage_delay_s=mock_stage_delay_s,
     )
 
     app.state.settings = cfg
+    app.state.store = store
+    app.state.orchestrator = orchestrator
+    app.state.before_gpu_acquire_hooks = before_gpu_acquire_hooks
     app.state.active_gpu_owner = None
 
     app.add_middleware(
@@ -276,5 +317,7 @@ def create_app(settings: APISettings | None = None) -> FastAPI:
             streams=[OSVStreamSummary(**stream) for stream in (probe.get("streams") or [])],
             anomalies=list(probe.get("anomalies") or []),
         )
+
+    app.include_router(jobs_router)
 
     return app

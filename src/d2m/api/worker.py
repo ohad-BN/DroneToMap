@@ -12,7 +12,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from d2m.api.app import resolve_dataset_path
 from d2m.api.schemas import JobCreateRequest, JobRecord, StageCheckpoint, StageName
 from d2m.api.settings import APISettings
 from d2m.api.store import JobStore
@@ -648,6 +647,8 @@ class JobOrchestrator:
             dataset_path = self._dataset_paths.get(job_id)
         if not job.mock_mode and dataset_path is None:
             try:
+                from d2m.api.app import resolve_dataset_path
+
                 _src, dataset_path = resolve_dataset_path(self.settings, job.dataset_name)
                 with self._state_lock:
                     self._dataset_paths[job_id] = dataset_path

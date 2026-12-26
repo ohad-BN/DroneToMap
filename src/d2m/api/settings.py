@@ -38,6 +38,7 @@ class APISettings:
     upload_chunk_bytes: int = 1024 * 1024  # 1 MiB
     max_upload_bytes: int = 30 * 1024 ** 3  # 30 GiB
     ffprobe_bin: str = "ffprobe"
+    ws_poll_interval_s: float = 0.25
 
     def __post_init__(self) -> None:
         self.repo_root = Path(self.repo_root)

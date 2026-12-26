@@ -163,3 +163,18 @@ class ViewerRenderRequest(BaseModel):
     debug_ring: bool = False
     fmt: ImageFormat = "jpeg"
     quality: int = Field(default=85, ge=10, le=100)
+
+
+class ArtifactItem(BaseModel):
+    """Allowlisted downloadable artifact belonging to a job or imported run."""
+
+    name: str
+    size_bytes: int
+    content_type: str
+
+
+class JobLogsResponse(BaseModel):
+    """Tail of worker stdout/stderr log lines for a job."""
+
+    job_id: str
+    lines: list[str]
