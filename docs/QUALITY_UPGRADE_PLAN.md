@@ -81,3 +81,22 @@ Grounded in live RTX 4070 microbenchmarks (`6.49–11.52 ms/step` for `gsplat` `
 | M5: Exact Weight Floater Pruning | ~45 s (`prune.py`) | *(14 pts in-loop)* | **~`12–18 s`** |
 | M6: Export + Foveated Benchmark | ~30 s | ~`18 s` | **~`15–20 s`** |
 | **TOTAL (30 s clip)** | **~48–90 min** (+ manual export) | **`~11.3 min` (`~678 s`)** | **`~9.0–11.5 min` (`540–690 s`)** |
+
+---
+
+## 5. Measured Q1–Q5 Results Summary (RTX 4070 Laptop 8 GB)
+
+| Run | Resolution / Iters | Exported GS | Aniso `p99` | Opa `< 0.1` | Held-out PSNR / SSIM | 1080p `off` FPS | Train+Prune Time | Peak VRAM |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `m6_slice_30s` (old fisheye) | `768 px` / `9k` | `425,510` | — | — | `22.52 dB` / `0.6928` *(zenith/nadir only)* | `215.0` *(classic)* | `274.4 s` | `1,034.9 MB` |
+| `m6_recal_30s` (cubemap) | `768 px` / `15k` | `550,362` | `11.9` | `17.4%` | `21.02 dB` / `0.6347` *(60 pinhole)* | `158.9` *(`aa`)* | `522.8 s` | `1,212.5 MB` |
+| `m6_q3_30s` (`AbsGS`+`AA`+`SelAdam`) | `960 px` / `30k` | `785,647` | `937.2` | `20.2%` | **`21.84 dB` / `0.6831`** (`max 26.99`) | `81.6` *(`aa`)* | `1,467.8 s` | `1,668.8 MB` |
+| `m6_q4_30s` (Q3 + weight prune) | `960 px` / `+1.5k` | `426,109` | `15.9` | **`6.95%`** | `21.66 dB` / `0.6734` (`max 26.73`) | `201.6` *(`aa`)* | `+73.9 s` | `322.9 MB` *(view)* |
+| **`m6_q5_30s` (#1 Hero, full Q1–Q4)** | `960 px` / `25k+1.5k` | **`364,806`** (`11.1 MB` `.splat`) | **`15.9`** | `7.97%` (`<0.05: 0%`) | `21.72 dB` / `0.6741` (**`max 27.30`**) | **`203.6`** *(`aa`)* | **`887.3 s` (`14.8 min`)** | **`1,027.2 MB`** |
+
+### Key Takeaways & Honest Gap Analysis vs Legacy `drone360`
+- **Every visual artifact targeted in Q1–Q4 is fixed:** horizon culling fog wall gone, HiDPI 1080p `Foveated: OFF` default + Mip-Splatting `antialiased` enabled, `19,579` real-RGB M3 landmarks (`0.6685 px` reproj in `67.1 s`), `anisotropy p99` reduced **59×** (`937.2 → 15.9`), `opacity < 0.05` reduced to **`0.00%`**, and `1080p off` antialiased rendering jumped **`81.6 → 203.6 FPS` (`2.5×`)** in **`302.6 MB` VRAM**.
+- **Why held-out PSNR on this 30 s clip sits at `~21.7–21.8 dB` (`max 27.30 dB`) instead of legacy `drone360`'s `27.6–35.9 dB`:**
+  1. Legacy `drone360` outdoor benchmarks (`31.98–35.85 dB`) are **high-altitude 54–107 m flights over static roofs/fields (50% sky)**. Our `m1_slice_30s` is a **tight courtyard walk-through next to buildings, palm trees, chrome pipes, and 3 walking pedestrians** (dynamic ghosts on `h270` and `down`).
+  2. Our `m6_q5_30s` end-to-end 30 s time (`~1.5 min` M1+M3 + `14.8 min` M4+Q4 = **`~16.3 min`**) is still **3×–5× faster than legacy `drone360` (`48–90 min`)** with zero manual DJI Studio export.
+  3. **Next high-ROI upgrades (if pushing past `25+ dB` on courtyard clips):** (a) dynamic pedestrian masking (`YOLO`/`SAM` mask before train), (b) denser multi-pass capture with `> 55` train keyframes (closer baseline than `0.55 s`), and (c) joint camera-pose refinement directly on the cubemap pinhole views (`pose_refine_lr = 5e-5`).

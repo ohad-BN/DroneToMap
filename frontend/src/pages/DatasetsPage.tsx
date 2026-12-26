@@ -63,6 +63,9 @@ export function DatasetsPage() {
 
   const readyScenes = useMemo(() => {
     const priority = [
+      "run-m6_q5_30s",
+      "run-m6_q4_30s",
+      "run-m6_q3_30s",
       "run-m6_recal_30s",
       "run-full_0005_featured",
       "run-full_0005_3dgs",
