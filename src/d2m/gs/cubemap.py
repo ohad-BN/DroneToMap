@@ -73,6 +73,7 @@ class StreamingCubemapDataset:
         work_res: int = 768,
         fov_deg: float = 96.0,
         max_cache_items: int = 768,
+        max_train_kfs: int | None = None,
         holdout_mod: int = 10,
         holdout_rem: int = 5,
     ) -> None:
@@ -97,7 +98,19 @@ class StreamingCubemapDataset:
         self.depth_scale: float = float(self.fisheye_ds.depth_scale)
         self.scene_scale_m: float = float(self.fisheye_ds.scene_scale_m)
         self.train_kf_positions: list[int] = list(self.fisheye_ds.train_kf_positions)
+        if max_train_kfs is not None and 0 < int(max_train_kfs) < len(self.train_kf_positions):
+            sel_idx = np.linspace(0, len(self.train_kf_positions) - 1, int(max_train_kfs), dtype=int)
+            self.train_kf_positions = sorted({self.train_kf_positions[int(i)] for i in sel_idx})
         self.eval_kf_positions: list[int] = list(self.fisheye_ds.eval_kf_positions)
+        # True camera bounding-sphere radius (splatfacto scene_scale convention).
+        r_bot = self.cameras.w2c_bot[:, :3, :3]
+        t_bot = self.cameras.w2c_bot[:, :3, 3]
+        centers = -np.einsum("nji,nj->ni", r_bot, t_bot)
+        if len(centers) >= 2:
+            centroid = centers.mean(axis=0)
+            self.camera_radius_m = max(float(np.linalg.norm(centers - centroid, axis=1).max()) * 1.1, 1.0)
+        else:
+            self.camera_radius_m = max(float(self.scene_scale_m), 1.0)
         self._frame_indices: list[int] = list(self.fisheye_ds._frame_indices)
         self._rgb_paths: list[tuple[Path, Path]] = list(self.fisheye_ds._rgb_paths)
 
@@ -182,6 +195,8 @@ class StreamingCubemapDataset:
 
         self.max_cache_items = max(6, int(max_cache_items))
         self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        self._w2c_faces: dict[tuple[int, int], np.ndarray] = {}
+        self._dev_static: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
     @property
     def cache_size(self) -> int:
@@ -290,37 +305,62 @@ class StreamingCubemapDataset:
             raise IndexError(f"Cubemap face_id out of range [0, 5]: {fid}")
 
         rgb_u8 = self._load_face_rgb(kf_pos, fid)
-        rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).div_(255.0)
-
-        w2c_top = self.cameras.w2c_top[kf_pos]
-        w2c_bot = self.cameras.w2c_bot[kf_pos]
-        r_w2top = w2c_top[:3, :3]
-        c_top = -(r_w2top.T @ w2c_top[:3, 3])
-        r_w2bot = w2c_bot[:3, :3]
-        c_bot = -(r_w2bot.T @ w2c_bot[:3, 3])
-
-        if fid == 4:
-            c_face = c_top
-        elif fid == 5:
-            c_face = c_bot
+        if dev.type == "cuda":
+            rgb_t = (
+                torch.from_numpy(rgb_u8)
+                .pin_memory()
+                .to(device=dev, non_blocking=True)
+                .float()
+                .mul_(1.0 / 255.0)
+            )
         else:
-            c_face = 0.5 * (c_top + c_bot)
+            rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).mul_(1.0 / 255.0)
 
-        r_w2face = R_FACE_FROM_TOP[fid] @ r_w2top
-        t_w2face = -(r_w2face @ c_face)
-        w2c_face = np.eye(4, dtype=np.float32)
-        w2c_face[:3, :3] = r_w2face
-        w2c_face[:3, 3] = t_w2face
+        wkey = (int(kf_pos), fid)
+        w2c_face = self._w2c_faces.get(wkey)
+        if w2c_face is None:
+            w2c_top = self.cameras.w2c_top[kf_pos]
+            w2c_bot = self.cameras.w2c_bot[kf_pos]
+            r_w2top = w2c_top[:3, :3]
+            c_top = -(r_w2top.T @ w2c_top[:3, 3])
+            r_w2bot = w2c_bot[:3, :3]
+            c_bot = -(r_w2bot.T @ w2c_bot[:3, 3])
+
+            if fid == 4:
+                c_face = c_top
+            elif fid == 5:
+                c_face = c_bot
+            else:
+                c_face = 0.5 * (c_top + c_bot)
+
+            r_w2face = R_FACE_FROM_TOP[fid] @ r_w2top
+            t_w2face = -(r_w2face @ c_face)
+            w2c_face = np.eye(4, dtype=np.float32)
+            w2c_face[:3, :3] = r_w2face
+            w2c_face[:3, 3] = t_w2face
+            self._w2c_faces[wkey] = w2c_face
+
+        dkey = str(dev)
+        static = self._dev_static.get(dkey)
+        if static is None:
+            static = (
+                torch.from_numpy(self.K).to(device=dev, dtype=torch.float32).unsqueeze(0),
+                torch.from_numpy(self._radial_zero).to(device=dev, dtype=torch.float32),
+                torch.from_numpy(self.mask_np).to(device=dev, dtype=torch.bool),
+                torch.empty((0, 0), device=dev, dtype=torch.float32),
+            )
+            self._dev_static[dkey] = static
+        k_t, rad_t, mask_t, empty_d = static
 
         return FisheyeFrameSample(
             kf_pos=int(kf_pos),
             frame_idx=int(self._frame_indices[kf_pos]),
             lens_id=fid,
             rgb=rgb_t,
-            depth_m=torch.empty((0, 0), device=dev, dtype=torch.float32),
+            depth_m=empty_d,
             viewmat=torch.from_numpy(w2c_face).to(device=dev, dtype=torch.float32).unsqueeze(0),
-            K=torch.from_numpy(self.K).to(device=dev, dtype=torch.float32).unsqueeze(0),
-            radial=torch.from_numpy(self._radial_zero).to(device=dev, dtype=torch.float32),
-            mask=torch.from_numpy(self.mask_np).to(device=dev, dtype=torch.bool),
+            K=k_t,
+            radial=rad_t,
+            mask=mask_t,
             camera_model="pinhole",
         )

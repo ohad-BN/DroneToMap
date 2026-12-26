@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from gsplat.optimizers import SelectiveAdam
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
 from d2m.blindspots.regularizers import (
@@ -21,7 +22,7 @@ from d2m.blindspots.regularizers import (
 )
 from d2m.blindspots.visdom import compute_gaussian_visibility, prune_visdom_floaters
 from d2m.gs.dataset import StreamingFisheyeDataset
-from d2m.gs.init_points import GaussianModel, init_gaussians_hybrid
+from d2m.gs.init_points import GaussianModel, init_gaussians_from_landmarks, init_gaussians_hybrid
 from d2m.gs.rasterizer import masked_photometric_loss, psnr_metric, render_fisheye
 from d2m.gs.temporal import seed_gaussians_from_frame
 from d2m.vram import VRAMTracker, release_cuda_cache
@@ -63,6 +64,15 @@ class TrainConfig:
     visdom_prune_at_frac: float = 0.5
     pose_refine_lr: float = 0.0
     with_ut: bool = False
+    init_mode: str = "hybrid"
+    sky_shell_points: int = 2_000
+    absgrad: bool = False
+    revised_opacity: bool = False
+    pause_refine_after_reset: int = 0
+    refine_scale2d_stop_iter: int | None = None
+    rasterize_mode: str = "classic"
+    use_selective_adam: bool = False
+    consistent_scene_scale: bool = False
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -100,9 +110,12 @@ class TrainResult:
 def build_optimizers(
     params: dict[str, nn.Parameter],
     scene_scale: float = 1.0,
+    *,
+    use_selective_adam: bool = False,
+    consistent_scale: bool = False,
 ) -> dict[str, torch.optim.Optimizer]:
-    """Create one Adam optimizer per Gaussian parameter key (required by ``DefaultStrategy``)."""
-    eff_scale = min(max(float(scene_scale), 1.0), 15.0)
+    """Create one optimizer per Gaussian parameter key (``SelectiveAdam`` or fused ``Adam``)."""
+    eff_scale = max(float(scene_scale), 1.0) if consistent_scale else min(max(float(scene_scale), 1.0), 15.0)
     lrs = {
         "means": 1.6e-4 * eff_scale,
         "quats": 1.0e-3,
@@ -111,6 +124,17 @@ def build_optimizers(
         "sh0": 2.5e-3,
         "shN": 2.5e-3 / 20.0,
     }
+    is_cuda = bool(params["means"].is_cuda)
+    if use_selective_adam and is_cuda:
+        return {
+            name: SelectiveAdam([{"params": [param], "lr": lrs[name]}], eps=1e-15, betas=(0.9, 0.999))
+            for name, param in params.items()
+        }
+    if is_cuda:
+        return {
+            name: torch.optim.Adam([param], lr=lrs[name], eps=1e-15, fused=True)
+            for name, param in params.items()
+        }
     return {
         name: torch.optim.Adam([param], lr=lrs[name], eps=1e-15)
         for name, param in params.items()
@@ -222,6 +246,11 @@ class TemporalFisheyeGSTrainer:
         colors = _colors_from_params(params, active_sh, sh_degree)
         eff_viewmat = _apply_se3_delta(sample.viewmat, pose_delta) if pose_delta is not None else sample.viewmat
         cam_model = str(getattr(sample, "camera_model", "fisheye"))
+        need_depth_render = bool(
+            apply_tier1_reg and (self.config.lambda_depth > 0.0 or self.config.lambda_normal > 0.0)
+        )
+        r_mode = "RGB+ED" if need_depth_render else "RGB"
+        use_absgrad = bool(self.config.absgrad and not isinstance(strategy, MCMCStrategy))
 
         pred_rgb, pred_alpha, pred_depth, meta = render_fisheye(
             means=params["means"],
@@ -237,7 +266,9 @@ class TemporalFisheyeGSTrainer:
             radial_coeffs=sample.radial,
             with_ut=self.config.with_ut if cam_model == "fisheye" else False,
             camera_model=cam_model,
-            render_mode="RGB+ED",
+            render_mode=r_mode,
+            absgrad=use_absgrad,
+            rasterize_mode=self.config.rasterize_mode,
         )
         if strategy is not None and state is not None:
             strategy.step_pre_backward(params, optimizers, state, step, meta)
@@ -247,9 +278,11 @@ class TemporalFisheyeGSTrainer:
             sample.rgb,
             sample.mask,
             lambda_ssim=self.config.lambda_ssim,
+            all_valid=(cam_model == "pinhole"),
         )
-        scale_reg = self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
-        loss = photo_loss + scale_reg
+        loss = photo_loss
+        if self.config.lambda_scale_reg > 0.0:
+            loss = loss + self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         if isinstance(strategy, MCMCStrategy):
             loss = loss + 0.005 * opacities.mean() + 0.005 * scales_lin.mean()
         if apply_tier1_reg:
@@ -277,8 +310,22 @@ class TemporalFisheyeGSTrainer:
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
 
         loss.backward()
+        vis_mask: torch.Tensor | None = None
+        if any(isinstance(opt, SelectiveAdam) for opt in optimizers.values()):
+            n_gs = params["means"].shape[0]
+            if "gaussian_ids" in meta:
+                vis_mask = torch.zeros(n_gs, dtype=torch.bool, device=params["means"].device)
+                vis_mask[meta["gaussian_ids"]] = True
+            else:
+                radii = meta["radii"]
+                vis_mask = (radii > 0).all(dim=-1)
+                if vis_mask.ndim > 1:
+                    vis_mask = vis_mask.any(dim=0)
         for opt in optimizers.values():
-            opt.step()
+            if isinstance(opt, SelectiveAdam):
+                opt.step(visibility=vis_mask)
+            else:
+                opt.step()
             opt.zero_grad(set_to_none=True)
         if pose_opt is not None:
             pose_opt.step()
@@ -317,6 +364,11 @@ class TemporalFisheyeGSTrainer:
                 and step > self.config.refine_start_iter
                 and step % self.config.refine_every == 0
                 and step < refine_stop
+                and (
+                    self.config.pause_refine_after_reset <= 0
+                    or self.config.reset_every <= 0
+                    or (step % self.config.reset_every) >= self.config.pause_refine_after_reset
+                )
             ):
                 with torch.no_grad():
                     min_dist = torch.cdist(params["means"].detach(), cam_centers_t).min(dim=1).values
@@ -373,7 +425,12 @@ class TemporalFisheyeGSTrainer:
         if self.device.type == "cuda":
             torch.cuda.manual_seed_all(cfg.seed)
 
-        stage1_iters = max(0, min(int(cfg.stage1_iters), int(cfg.total_iters)))
+        use_landmarks_init = (
+            cfg.init_mode == "landmarks"
+            and dataset.sparse_xyz is not None
+            and len(dataset.sparse_xyz) > 0
+        )
+        stage1_iters = 0 if use_landmarks_init else max(0, min(int(cfg.stage1_iters), int(cfg.total_iters)))
         stage2_iters = max(1, int(cfg.total_iters) - stage1_iters)
         refine_stop = (
             int(cfg.refine_stop_iter)
@@ -381,6 +438,11 @@ class TemporalFisheyeGSTrainer:
             else int(0.8 * stage2_iters)
         )
         scene_scale = max(float(getattr(dataset, "scene_scale_m", 10.0)), 1.0)
+        r_scene = (
+            max(float(getattr(dataset, "camera_radius_m", scene_scale)), 1.0)
+            if cfg.consistent_scene_scale
+            else scene_scale
+        )
         dev_idx = self.device.index if (self.device.type == "cuda" and self.device.index is not None) else 0
         cam_centers_t: torch.Tensor | None = None
         if hasattr(dataset, "cameras") and hasattr(dataset.cameras, "w2c_bot"):
@@ -402,47 +464,62 @@ class TemporalFisheyeGSTrainer:
             enforce=(self.device.type == "cuda"),
             label="gs_train",
         ) as tracker:
-            # --- Stage 1: Initialization + Temporal Sequential Growth ---
+            # --- Stage 1: Initialization + Temporal Sequential Growth (or clean landmarks init) ---
             has_fisheye_init = hasattr(dataset, "get_fisheye_view")
             is_cubemap = getattr(dataset, "camera_model", "fisheye") == "pinhole"
             first_kf = dataset.train_kf_positions[0]
-            s0_front = (
-                dataset.get_fisheye_view(first_kf, 0, device=self.device)
-                if has_fisheye_init
-                else dataset.get_view(first_kf, 0, device=self.device)
-            )
-            s0_rear = (
-                dataset.get_fisheye_view(first_kf, 1, device=self.device)
-                if has_fisheye_init
-                else dataset.get_view(first_kf, 1, device=self.device)
-            )
-            model = init_gaussians_hybrid(
-                dataset.sparse_xyz,
-                [
-                    {
-                        "rgb": s0_front.rgb,
-                        "depth_m": s0_front.depth_m,
-                        "viewmat": s0_front.viewmat,
-                        "K": s0_front.K,
-                        "radial": s0_front.radial,
-                        "mask": s0_front.mask,
-                    },
-                    {
-                        "rgb": s0_rear.rgb,
-                        "depth_m": s0_rear.depth_m,
-                        "viewmat": s0_rear.viewmat,
-                        "K": s0_rear.K,
-                        "radial": s0_rear.radial,
-                        "mask": s0_rear.mask,
-                    },
-                ],
-                sh_degree=cfg.sh_degree,
-                init_opacity=0.25,
-                max_init_gaussians=cfg.max_init_gaussians,
-                stride=cfg.seed_stride,
-                min_depth_m=cfg.min_seed_depth_m,
-                device=self.device,
-            )
+            if use_landmarks_init:
+                assert dataset.sparse_xyz is not None
+                model = init_gaussians_from_landmarks(
+                    dataset.sparse_xyz,
+                    getattr(dataset, "sparse_rgb", None),
+                    sh_degree=cfg.sh_degree,
+                    init_opacity=0.1,
+                    max_init_gaussians=max(cfg.max_init_gaussians, 100_000),
+                    sky_shell_points=cfg.sky_shell_points,
+                    scene_scale_m=r_scene,
+                    device=self.device,
+                    seed=cfg.seed,
+                )
+            else:
+                s0_front = (
+                    dataset.get_fisheye_view(first_kf, 0, device=self.device)
+                    if has_fisheye_init
+                    else dataset.get_view(first_kf, 0, device=self.device)
+                )
+                s0_rear = (
+                    dataset.get_fisheye_view(first_kf, 1, device=self.device)
+                    if has_fisheye_init
+                    else dataset.get_view(first_kf, 1, device=self.device)
+                )
+                model = init_gaussians_hybrid(
+                    dataset.sparse_xyz,
+                    [
+                        {
+                            "rgb": s0_front.rgb,
+                            "depth_m": s0_front.depth_m,
+                            "viewmat": s0_front.viewmat,
+                            "K": s0_front.K,
+                            "radial": s0_front.radial,
+                            "mask": s0_front.mask,
+                        },
+                        {
+                            "rgb": s0_rear.rgb,
+                            "depth_m": s0_rear.depth_m,
+                            "viewmat": s0_rear.viewmat,
+                            "K": s0_rear.K,
+                            "radial": s0_rear.radial,
+                            "mask": s0_rear.mask,
+                        },
+                    ],
+                    sparse_rgb=getattr(dataset, "sparse_rgb", None),
+                    sh_degree=cfg.sh_degree,
+                    init_opacity=0.25,
+                    max_init_gaussians=cfg.max_init_gaussians,
+                    stride=cfg.seed_stride,
+                    min_depth_m=cfg.min_seed_depth_m,
+                    device=self.device,
+                )
             initial_gaussians = model.num_gaussians
 
             if stage1_iters > 0:
@@ -529,12 +606,17 @@ class TemporalFisheyeGSTrainer:
                 del optimizers
                 release_cuda_cache()
 
-            # --- Stage 2: Global Polish + Dual Strategy (MCMC for 3DGUT, Default for EWA) ---
+            # --- Stage 2: Global Polish + Dual Strategy (MCMC for 3DGUT, Default for EWA/Pinhole) ---
             params = model.to_param_dict()
-            optimizers = build_optimizers(params, scene_scale=scene_scale)
+            optimizers = build_optimizers(
+                params,
+                scene_scale=r_scene,
+                use_selective_adam=cfg.use_selective_adam,
+                consistent_scale=cfg.consistent_scene_scale,
+            )
             lr_means_init = float(optimizers["means"].param_groups[0]["lr"])
             lr_means_final = lr_means_init * 0.01
-            strategy_scale = min(scene_scale, 10.0)
+            strategy_scale = r_scene if cfg.consistent_scene_scale else min(scene_scale, 10.0)
             strategy: TrackedDefaultStrategy | MCMCStrategy
             if cfg.with_ut:
                 strategy = MCMCStrategy(
@@ -549,15 +631,22 @@ class TemporalFisheyeGSTrainer:
                 strategy.check_sanity(params, optimizers)
                 state = strategy.initialize_state()
             else:
+                r2d_stop = (
+                    refine_stop
+                    if cfg.refine_scale2d_stop_iter is None
+                    else int(cfg.refine_scale2d_stop_iter)
+                )
                 strategy = TrackedDefaultStrategy(
                     prune_opa=cfg.prune_opa,
                     grow_grad2d=cfg.grow_grad2d,
-                    refine_scale2d_stop_iter=refine_stop,
+                    refine_scale2d_stop_iter=r2d_stop,
                     refine_start_iter=cfg.refine_start_iter,
                     refine_stop_iter=refine_stop,
                     refine_every=cfg.refine_every,
                     reset_every=cfg.reset_every,
-                    absgrad=False,
+                    pause_refine_after_reset=cfg.pause_refine_after_reset,
+                    absgrad=cfg.absgrad,
+                    revised_opacity=cfg.revised_opacity,
                     verbose=False,
                 )
                 strategy.check_sanity(params, optimizers)

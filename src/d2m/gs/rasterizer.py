@@ -25,6 +25,8 @@ def render_fisheye(
     with_ut: bool = False,
     camera_model: str = "fisheye",
     render_mode: str = "RGB+ED",
+    absgrad: bool = False,
+    rasterize_mode: str = "classic",
     background: torch.Tensor | None = None,
     near_plane: float = 0.1,
     far_plane: float = 200.0,
@@ -64,6 +66,8 @@ def render_fisheye(
         sh_degree=sh_degree,
         packed=packed,
         render_mode=render_mode,
+        absgrad=absgrad,
+        rasterize_mode=rasterize_mode,
         backgrounds=bg,
         camera_model=camera_model,
         with_ut=eff_ut,
@@ -84,6 +88,29 @@ def _gaussian_window(window_size: int, sigma: float, channels: int, device: torc
     return w2d.expand(channels, 1, window_size, window_size).contiguous()
 
 
+_SEP_KERNEL_CACHE: dict[tuple[int, float, int, str, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _get_separable_gaussian_kernels(
+    window_size: int,
+    sigma: float,
+    channels: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    key = (int(window_size), float(sigma), int(channels), str(device), dtype)
+    cached = _SEP_KERNEL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    coords = torch.arange(window_size, device=device, dtype=dtype) - window_size // 2
+    g = torch.exp(-(coords ** 2) / (2.0 * sigma * sigma))
+    g = g / g.sum()
+    w_h = g.view(1, 1, 1, window_size).expand(channels, 1, 1, window_size).contiguous()
+    w_v = g.view(1, 1, window_size, 1).expand(channels, 1, window_size, 1).contiguous()
+    _SEP_KERNEL_CACHE[key] = (w_h, w_v)
+    return w_h, w_v
+
+
 def ssim_score(
     img1: torch.Tensor,   # [H, W, 3] in [0, 1]
     img2: torch.Tensor,   # [H, W, 3] in [0, 1]
@@ -91,22 +118,25 @@ def ssim_score(
     mask: torch.Tensor | None = None,
     window_size: int = 11,
 ) -> torch.Tensor:
-    """Differentiable pure-PyTorch SSIM score (optionally masked to active fisheye circle)."""
+    """Differentiable SSIM using cached separable 1D Gaussian filters (~4-5x faster than 2D conv)."""
     x = img1.permute(2, 0, 1).unsqueeze(0)  # [1, 3, H, W]
     y = img2.permute(2, 0, 1).unsqueeze(0)
     c = x.shape[1]
-    win = _gaussian_window(window_size, 1.5, c, x.device, x.dtype)
+    w_h, w_v = _get_separable_gaussian_kernels(window_size, 1.5, c, x.device, x.dtype)
     pad = window_size // 2
 
-    mu1 = F.conv2d(x, win, padding=pad, groups=c)
-    mu2 = F.conv2d(y, win, padding=pad, groups=c)
+    stacked = torch.cat([x, y, x * x, y * y, x * y], dim=0)  # [5, C, H, W]
+    tmp = F.conv2d(stacked, w_h, padding=(0, pad), groups=c)
+    blurred = F.conv2d(tmp, w_v, padding=(pad, 0), groups=c)
+    mu1, mu2, xx_b, yy_b, xy_b = blurred[0:1], blurred[1:2], blurred[2:3], blurred[3:4], blurred[4:5]
+
     mu1_sq = mu1 * mu1
     mu2_sq = mu2 * mu2
     mu1_mu2 = mu1 * mu2
 
-    sigma1_sq = F.conv2d(x * x, win, padding=pad, groups=c) - mu1_sq
-    sigma2_sq = F.conv2d(y * y, win, padding=pad, groups=c) - mu2_sq
-    sigma12 = F.conv2d(x * y, win, padding=pad, groups=c) - mu1_mu2
+    sigma1_sq = xx_b - mu1_sq
+    sigma2_sq = yy_b - mu2_sq
+    sigma12 = xy_b - mu1_mu2
 
     C1 = 0.01 ** 2
     C2 = 0.03 ** 2
@@ -122,15 +152,20 @@ def ssim_score(
 def masked_photometric_loss(
     pred_rgb: torch.Tensor,   # [H, W, 3]
     gt_rgb: torch.Tensor,     # [H, W, 3]
-    mask: torch.Tensor,       # [H, W] bool
+    mask: torch.Tensor | None,  # [H, W] bool
     *,
     lambda_ssim: float = 0.2,
+    all_valid: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return ``(total_loss, l1_loss, ssim_val)`` strictly inside active fisheye circle."""
-    m3 = mask.unsqueeze(-1).to(dtype=pred_rgb.dtype)
-    diff = torch.abs(pred_rgb - gt_rgb) * m3
-    l1 = diff.sum() / torch.clamp(m3.sum() * 3.0, min=1.0)
-    ssim_val = ssim_score(pred_rgb.clamp(0.0, 1.0), gt_rgb.clamp(0.0, 1.0), mask=mask)
+    """Return ``(total_loss, l1_loss, ssim_val)`` inside active mask (or fast full-frame path)."""
+    if all_valid or mask is None:
+        l1 = torch.abs(pred_rgb - gt_rgb).mean()
+        ssim_val = ssim_score(pred_rgb.clamp(0.0, 1.0), gt_rgb.clamp(0.0, 1.0), mask=None)
+    else:
+        m3 = mask.unsqueeze(-1).to(dtype=pred_rgb.dtype)
+        diff = torch.abs(pred_rgb - gt_rgb) * m3
+        l1 = diff.sum() / torch.clamp(m3.sum() * 3.0, min=1.0)
+        ssim_val = ssim_score(pred_rgb.clamp(0.0, 1.0), gt_rgb.clamp(0.0, 1.0), mask=mask)
     total = (1.0 - lambda_ssim) * l1 + lambda_ssim * (1.0 - ssim_val)
     return total, l1, ssim_val
 

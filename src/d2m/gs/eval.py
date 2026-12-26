@@ -110,6 +110,7 @@ def evaluate_heldout(
     out_comparison_path: Path | str | None = None,
     active_sh_degree: int | None = None,
     with_ut: bool = False,
+    rasterize_mode: str = "classic",
     device: str | torch.device = "cuda:0",
 ) -> EvalSummary:
     """Evaluate all held-out views strictly inside the active fisheye circle mask."""
@@ -154,7 +155,8 @@ def evaluate_heldout(
                 radial_coeffs=sample.radial,
                 with_ut=with_ut if cam_model == "fisheye" else False,
                 camera_model=cam_model,
-                render_mode="RGB+ED",
+                render_mode="RGB",
+                rasterize_mode=rasterize_mode,
             )
             pred_clamped = pred_rgb.clamp(0.0, 1.0)
             psnr_v = psnr_metric(pred_clamped, sample.rgb, mask=sample.mask)

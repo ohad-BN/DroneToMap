@@ -48,8 +48,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             manifest_path,
             depth_path,
             poses_path,
-            work_res=int(args.work_res) if args.work_res is not None else 768,
+            work_res=int(args.work_res) if args.work_res is not None else 960,
             max_cache_items=int(args.cache_items),
+            max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
         )
     else:
         dataset = StreamingFisheyeDataset(
@@ -60,11 +61,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             valid_frac=args.valid_frac,
             max_cache_items=int(args.cache_items),
         )
+    eff_init_mode = args.init_mode if args.init_mode is not None else (
+        "landmarks" if args.camera_mode == "cubemap" else "hybrid"
+    )
     print(
         f"[M4] Split: {len(dataset.train_views)} train views / {len(dataset.eval_views)} held-out views | "
-        f"mode={args.camera_mode} | res={dataset.width}x{dataset.height} | "
+        f"mode={args.camera_mode} | init={eff_init_mode} | res={dataset.width}x{dataset.height} | "
         f"depth_scale={dataset.depth_scale:.4f} | scene_scale={dataset.scene_scale_m:.2f} m | "
-        f"with_ut={args.with_ut} | pose_lr={args.pose_refine_lr} | valid_frac={args.valid_frac}",
+        f"r_scene={getattr(dataset, 'camera_radius_m', dataset.scene_scale_m):.2f} m | "
+        f"aa={args.rasterize_mode} | absgrad={args.absgrad} | sel_adam={args.selective_adam}",
         flush=True,
     )
 
@@ -72,15 +77,28 @@ def cmd_run(args: argparse.Namespace) -> int:
         total_iters=int(args.iters),
         stage1_iters=int(args.stage1_iters),
         sh_degree=int(args.sh_degree),
+        sh_ramp_every=int(args.sh_ramp_every),
         max_gaussians=int(args.max_gaussians),
+        lambda_scale_reg=float(args.lambda_scale_reg),
+        refine_start_iter=int(args.refine_start_iter),
         refine_stop_iter=int(args.refine_stop_iter) if args.refine_stop_iter is not None else None,
         reset_every=int(args.reset_every),
+        grow_grad2d=float(args.grow_grad2d),
         lambda_depth=float(args.lambda_depth),
         lambda_normal=float(args.lambda_normal),
         lambda_aniso=float(args.lambda_aniso),
         visdom_min_views=int(args.visdom_min_views),
         pose_refine_lr=float(args.pose_refine_lr),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
+        init_mode=eff_init_mode,
+        sky_shell_points=int(args.sky_shell_points),
+        absgrad=bool(args.absgrad),
+        revised_opacity=bool(args.revised_opacity),
+        pause_refine_after_reset=int(args.pause_refine_after_reset),
+        refine_scale2d_stop_iter=int(args.refine_scale2d_stop_iter) if args.refine_scale2d_stop_iter is not None else None,
+        rasterize_mode=str(args.rasterize_mode),
+        use_selective_adam=bool(args.selective_adam),
+        consistent_scene_scale=(args.camera_mode == "cubemap"),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -101,7 +119,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         dataset,
         out_comparison_path=comp_path,
         active_sh_degree=int(args.sh_degree),
-        with_ut=bool(args.with_ut),
+        with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
+        rasterize_mode=str(args.rasterize_mode),
         device=args.device,
     )
     print(
@@ -225,7 +244,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--iters", type=int, default=9000, help="Total training iterations (default: 9000)")
     p_run.add_argument("--stage1-iters", type=int, default=1000, help="Stage 1 temporal growth iters (default: 1000)")
     p_run.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
+    p_run.add_argument("--init-mode", choices=["landmarks", "hybrid"], default=None, help="Gaussian init mode (default: landmarks for cubemap, hybrid for fisheye)")
+    p_run.add_argument("--max-train-kfs", type=int, default=None, help="Optional cap on evenly spaced training keyframes (eval untouched)")
+    p_run.add_argument("--sky-shell-points", type=int, default=2000, help="Fibonacci sky shell points for landmark init (default: 2000)")
+    p_run.add_argument("--sh-ramp-every", type=int, default=1000, help="Iterations per SH degree ramp (default: 1000)")
+    p_run.add_argument("--refine-start-iter", type=int, default=500, help="Stage-2 densification start iter (default: 500)")
     p_run.add_argument("--refine-stop-iter", type=int, default=None, help="Optional Stage-2 densification stop iter")
+    p_run.add_argument("--pause-refine-after-reset", type=int, default=500, help="Pause densification after opacity reset (default: 500)")
+    p_run.add_argument("--refine-scale2d-stop-iter", type=int, default=0, help="Stop 2D-radius splitting iter (0 disables like splatfacto)")
+    p_run.add_argument("--grow-grad2d", type=float, default=0.0008, help="Densification gradient threshold (default: 0.0008 for absgrad)")
+    p_run.add_argument("--absgrad", action=argparse.BooleanOptionalAction, default=True, help="Enable AbsGS absgrad densification (default: True)")
+    p_run.add_argument("--revised-opacity", action=argparse.BooleanOptionalAction, default=True, help="Enable revised opacity splitting heuristic (default: True)")
+    p_run.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default="antialiased", help="Mip-Splatting antialiased rasterization (default: antialiased)")
+    p_run.add_argument("--selective-adam", action=argparse.BooleanOptionalAction, default=True, help="Use gsplat SelectiveAdam on CUDA (default: True)")
+    p_run.add_argument("--lambda-scale-reg", type=float, default=0.0, help="Optional >0.25m scale penalty weight (default: 0.0)")
     p_run.add_argument("--work-res", type=int, default=None, help="Optional override working resolution")
     p_run.add_argument("--valid-frac", type=float, default=0.975, help="Active fisheye circle radius fraction (default: 0.975)")
     p_run.add_argument("--with-ut", action=argparse.BooleanOptionalAction, default=False, help="Enable 3DGUT eval3d fisheye + radial distortion; requires --pose-refine-lr 0 (default: False)")
