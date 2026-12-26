@@ -419,7 +419,7 @@ class JobOrchestrator:
             rec = self.store.get(job_id)
             if rec is None:
                 raise KeyError(f"Unknown job_id: '{job_id}'")
-            if rec.status in TERMINAL_STATUSES:
+            if rec.status in TERMINAL_STATUSES and self.active_gpu_owner != f"job:{job_id}":
                 return rec
             time.sleep(0.02)
         raise TimeoutError(f"Timed out waiting for job '{job_id}' after {timeout:.1f}s.")

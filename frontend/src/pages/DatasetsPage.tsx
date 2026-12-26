@@ -26,7 +26,7 @@ function formatSize(mb: number): string {
 }
 
 function formatDate(unixS: number): string {
-  return new Date(unixS * 1000).toLocaleDateString(undefined, {
+  return new Date(unixS * 1000).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",

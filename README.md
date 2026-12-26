@@ -1,6 +1,6 @@
 # DroneToMap (`360MoreBetter`) — Temporary Status README
 
-> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | `M4 ✅` | `M5 ✅` | `M6 ✅` | **`M7 ✅` → Next: `M8`** | `M8–M9 ⏳`  
+> **Status Snapshot:** `M0 ✅` | `M1 ✅` | `M2 ✅` | `M3 ✅` | `M4 ✅` | `M5 ✅` | `M6 ✅` | `M7 ✅` | **`M8 ✅` → Next: `M9`** | `M9 ⏳`  
 > **Architecture:** Direct raw DJI `.OSV` dual-fisheye ingestion → frozen `fp16` Depth Anything V2 → IMU-seeded Joint Visual-Inertial Dual-Fisheye BA → native `gsplat 1.5.3` temporal 3DGS → two-tier blindspot repair → CUDA foveated ("tunnel vision") renderer → FastAPI + React 6DOF viewer.  
 > **Non-Negotiable Pivot Rules:** No manual DJI Studio export, no 8-crop pinhole splitting, no batch COLMAP mapper, no deep-model training from scratch.
 
@@ -18,8 +18,8 @@
 | **M5** | Two-tier blindspot engine (`VisDom` + depth/normal/aniso reg + decoupled Tier-2 repair + `d2m-blindspots`) | **PASS** | **`22.47 dB` PSNR (`-0.05 dB`)**, holes **`1.13% → 0.50%` (`-55.8%`)**, `low_vis: 5 → 0`, **`425k` GS (`-26.6%`)**, **`893.85 MB`** VRAM, `94/94` tests |
 | **M6** | CUDA foveated ("tunnel vision") renderer (`d2m-render`, `TrajectoryPlayer`, `FoveatedRenderSession`) | **PASS** | **`1080p`: `278.2 FPS` (`38.79 dB` foveal) / `331.2 FPS` (`1.54×`)**, **`323.3 MB`** VRAM, `103/103` tests |
 | **M7** | FastAPI REST + WebSocket backend & single-GPU VRAM-locked job orchestrator (`d2m-api`) | **PASS** | `15` REST + `2` WS endpoints, streamed `.OSV` upload, HTTP `206` Range, live `720p` foveated WS, `docs/api/openapi.json`, `135/135` tests |
-| **M8** | Vite + React + TS dashboard & 6DOF viewer (flight path line, forward/reverse/speed follow camera, foveated HUD) | **NEXT** | Plan `docs/milestones/M8_PLAN.md`; consumes frozen `docs/api/openapi.json` |
-| **M9** | End-to-end validation across all 3 real `.OSV` files (`6.02–8.59 GB`), regression suite & launcher | Pending | Final benchmark report & release |
+| **M8** | Vite + React + TS dashboard & 6DOF viewer (flight path line, forward/reverse/speed follow camera, foveated HUD) | **PASS** | Glassmorphism UI, streamed `.OSV` upload, live WS monitor, verbatim `e6` compare, 6DOF viewer (`0` console errors, `122→9 MB` release), `13/13` Vitest |
+| **M9** | End-to-end validation across all 3 real `.OSV` files (`6.02–8.59 GB`), regression suite & one-click launcher | **NEXT** | Final benchmark report & release |
 
 ---
 
@@ -31,9 +31,9 @@ Read these before writing code:
 * `docs/MILESTONE_PLAYBOOK.md` — Phases → Sub-Phases → Agenda → 5-Layer Tests → Exit Gates
 * `docs/BASELINE_DIAGNOSIS.md` — legacy `drone360` numbers & `.OSV` protobuf schema
 * `docs/ARCHITECTURE_SPEC.md` & `docs/BLINDSPOTS_AND_TRAINING.md`
-* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`, `M4_REPORT.md`, `M5_REPORT.md`, `M6_REPORT.md`, `M7_REPORT.md`
+* Completed reports: `docs/milestones/M0_REPORT.md`, `M1_REPORT.md`, `M2_REPORT.md`, `M3_REPORT.md`, `M4_REPORT.md`, `M5_REPORT.md`, `M6_REPORT.md`, `M7_REPORT.md`, `M8_REPORT.md`
 * Frozen API contract: `docs/api/openapi.json` (OpenAPI `3.1.0`, `15` REST paths, `16` schemas)
-* Next milestone: **`M8`** (ready to plan `docs/milestones/M8_PLAN.md`)
+* Next milestone: **`M9`** (ready to plan `docs/milestones/M9_PLAN.md`)
 * Workspace skills: `.agents/skills/{milestone-planner,osv-ingestion-and-telemetry,temporal-360-gs-and-warping,foveated-cuda-and-benchmarking}/SKILL.md`
 
 ---
@@ -62,8 +62,12 @@ powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1
 & "C:\d2m_cache\venv\Scripts\d2m-pose.exe" solve "C:\d2m_cache\extracted\m1_slice_30s\manifest.json" --depth "C:\d2m_cache\depth\m2_slice_30s\depth_manifest.json" --out "C:\d2m_cache\poses\m3_slice_30s" --work-res 512
 & "C:\d2m_cache\venv\Scripts\d2m-train.exe" run "C:\d2m_cache\extracted\m1_slice_30s\manifest.json" --depth "C:\d2m_cache\depth\m2_slice_30s\depth_manifest.json" --poses "C:\d2m_cache\poses\m3_slice_30s\poses.json" --out "C:\d2m_cache\runs\m4_slice_30s" --work-res 512 --max-gaussians 150000
 
-# 6. Launch the FastAPI backend & Swagger UI (http://localhost:8000/docs)
+# 6. Launch the FastAPI backend & Swagger UI (http://127.0.0.1:8000/docs)
 & "C:\d2m_cache\venv\Scripts\d2m-api.exe" serve
+
+# 7. Launch the React 6DOF Studio UI (in a second terminal -> http://127.0.0.1:5173)
+Set-Location "frontend"
+npm run dev
 ```
 
 ### Adapting for a Lesser RTX GPU (e.g., 4 GB–6 GB VRAM)
