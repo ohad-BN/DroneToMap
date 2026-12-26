@@ -1,0 +1,243 @@
+/**
+ * TypeScript contract mirroring frozen docs/api/openapi.json (OpenAPI 3.1.0).
+ * Do not diverge from backend Pydantic field names.
+ */
+
+export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type StageName =
+  | "extract"
+  | "depth"
+  | "pose"
+  | "train"
+  | "blindspots"
+  | "render_bench";
+export type StageStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+export type RepairBackend = "telea_depth" | "none" | "auto" | "difix";
+export type FoveatedMode = "off" | "balanced" | "aggressive";
+export type CameraMode = "fpv" | "chase" | "overview" | "free";
+export type ImageFormat = "jpeg" | "webp";
+export type DatasetSource = "uploads" | "data_dir";
+
+export interface HealthResponse {
+  status: "ok";
+  cuda_available: boolean;
+  gpu_name: string | null;
+  vram_total_mb: number;
+  vram_allocated_mb: number;
+  vram_reserved_mb: number;
+  vram_free_mb: number;
+  vram_hard_limit_mb: number;
+  gsplat_opacity_reset_status: string;
+  gsplat_version: string | null;
+  cache_dir: string;
+  cache_ascii_clean: boolean;
+  active_gpu_owner: string | null;
+}
+
+export interface DatasetItem {
+  name: string;
+  source: DatasetSource;
+  size_bytes: number;
+  size_mb: number;
+  modified_ts: number;
+}
+
+export interface UploadResponse {
+  name: string;
+  source: "uploads";
+  path: string;
+  size_bytes: number;
+  size_mb: number;
+}
+
+export interface OSVInspectRequest {
+  dataset_name: string;
+}
+
+export interface OSVStreamSummary {
+  index: number;
+  codec_type: string;
+  codec_name: string;
+  codec_tag: string;
+  handler_name: string;
+  width: number | null;
+  height: number | null;
+  r_frame_rate: string | null;
+  nb_frames: number | null;
+}
+
+export interface OSVInspectResponse {
+  dataset_name: string;
+  source: DatasetSource;
+  file_name: string;
+  size_bytes: number;
+  size_mb: number;
+  duration_s: number | null;
+  format_name: string | null;
+  stream_count: number;
+  video_fisheye_indices: number[];
+  cam_meta_indices: number[];
+  cam_dbgi_indices: number[];
+  cam_camd_indices: number[];
+  thumbnail_indices: number[];
+  has_gps_or_meta: boolean;
+  streams: OSVStreamSummary[];
+  anomalies: string[];
+}
+
+export interface StageCheckpoint {
+  name: StageName;
+  status: StageStatus;
+  started_ts: number | null;
+  finished_ts: number | null;
+  elapsed_s: number | null;
+  exit_code: number | null;
+  peak_vram_mb: number | null;
+  error: string | null;
+  output_dir: string | null;
+}
+
+export interface JobCreateRequest {
+  dataset_name: string;
+  slice_start_s?: number;
+  slice_end_s?: number;
+  work_res?: number;
+  max_gaussians?: number;
+  repair_blindspots?: boolean;
+  repair_backend?: RepairBackend;
+  mock_mode?: boolean;
+}
+
+export interface JobMetrics {
+  scene_path?: string;
+  splat_path?: string;
+  path_json?: string;
+  benchmark_json?: string;
+  gaussian_count?: number;
+  psnr_onpath_db?: number;
+  fps_median?: number;
+  total_s?: number;
+  [key: string]: unknown;
+}
+
+export interface JobRecord {
+  job_id: string;
+  dataset_name: string;
+  status: JobStatus;
+  current_stage: StageName | null;
+  progress_pct: number;
+  created_ts: number;
+  updated_ts: number;
+  started_ts: number | null;
+  finished_ts: number | null;
+  peak_vram_mb: number;
+  error: string | null;
+  read_only: boolean;
+  source_run_dir: string | null;
+  mock_mode: boolean;
+  request: JobCreateRequest | null;
+  stages: StageCheckpoint[];
+  metrics: JobMetrics;
+}
+
+export interface ArtifactItem {
+  name: string;
+  size_bytes: number;
+  content_type: string;
+}
+
+export interface JobLogsResponse {
+  job_id: string;
+  lines: string[];
+}
+
+export interface CompareE6Response {
+  candidate_run_id: string;
+  baseline_run_id: string;
+  dataset: string;
+  deltas: {
+    psnr_onpath_db: number | null;
+    ssim_onpath: number | null;
+    lpips_onpath: number | null;
+    psnr_offpath_1_4m_db: number | null;
+    path_closure_horiz_m: number | null;
+    path_closure_vert_m: number | null;
+  };
+  speedups: {
+    total_x: number | null;
+    pose_x: number | null;
+  };
+  vram: {
+    peak_vram_mb: number;
+    limit_mb: number;
+    pass: boolean;
+  };
+  warnings: string[];
+}
+
+export interface JobStreamMessage {
+  type: "snapshot" | "update" | "terminal" | "error";
+  job_id?: string;
+  status?: JobStatus;
+  current_stage?: StageName | null;
+  progress_pct?: number;
+  vram_mb?: number;
+  active_gpu_owner?: string | null;
+  stages?: StageCheckpoint[];
+  log_lines?: string[];
+  error?: string | null;
+  detail?: string;
+}
+
+export interface PathFrame {
+  frame_idx: number;
+  t_s: number;
+  pos: [number, number, number];
+  quat_wxyz: [number, number, number, number];
+}
+
+export interface PathJson {
+  schema_version?: string;
+  enu_origin_m?: [number, number, number];
+  frame_count?: number;
+  duration_s?: number;
+  total_length_m?: number;
+  frames: PathFrame[];
+}
+
+export interface ViewerRenderRequest {
+  t_s?: number | null;
+  viewmat?: number[][] | null;
+  camera_mode?: CameraMode;
+  width?: number;
+  height?: number;
+  mode?: FoveatedMode;
+  fov_deg?: number;
+  gaze_xy?: [number, number];
+  debug_ring?: boolean;
+  fmt?: ImageFormat;
+  quality?: number;
+}
+
+export interface ViewerFrameMeta {
+  type: "frame";
+  mode: FoveatedMode;
+  width: number;
+  height: number;
+  fmt: ImageFormat;
+  bytes_len: number;
+  gpu_ms: number;
+  encode_ms: number;
+  total_ms: number;
+  fps_gpu_est: number;
+  vram_mb: number;
+  t_s?: number;
+  camera_mode?: CameraMode;
+  camera_pos?: [number, number, number];
+}
+
+export interface ViewerReleaseResponse {
+  released: boolean;
+  job_id: string;
+  vram_allocated_mb: number;
+}
