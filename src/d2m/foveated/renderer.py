@@ -26,6 +26,7 @@ class FoveatedConfig:
     feather_frac: float = 0.32
     guard_margin_px: int = 48
     fovea_sh_degree: int = 3
+    rasterize_mode: Literal["classic", "antialiased"] = "antialiased"
     near_plane: float = 0.1
     far_plane: float = 200.0
 
@@ -41,6 +42,7 @@ class FoveatedConfig:
                 feather_frac=0.05,
                 guard_margin_px=0,
                 fovea_sh_degree=3,
+                rasterize_mode="antialiased",
             )
         if mode == "balanced":
             return cls(
@@ -52,6 +54,7 @@ class FoveatedConfig:
                 feather_frac=0.32,
                 guard_margin_px=48,
                 fovea_sh_degree=3,
+                rasterize_mode="antialiased",
             )
         if mode == "aggressive":
             return cls(
@@ -63,6 +66,7 @@ class FoveatedConfig:
                 feather_frac=0.28,
                 guard_margin_px=32,
                 fovea_sh_degree=2,
+                rasterize_mode="antialiased",
             )
         raise ValueError(f"Unknown foveated mode: {mode!r} (expected off|balanced|aggressive)")
 
@@ -163,6 +167,7 @@ class FoveatedRenderer:
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
                     sh_degree=sh_deg, packed=True, backgrounds=bg,
                     camera_model="pinhole", radius_clip=0.0,
+                    rasterize_mode=cfg.rasterize_mode,
                 )
                 out_rgb = renders[0, :, :, :3]
                 crop_box = (0, 0, w, h)
@@ -186,6 +191,7 @@ class FoveatedRenderer:
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
                     sh_degree=0, packed=True, backgrounds=bg,
                     camera_model="pinhole", radius_clip=cfg.periph_radius_clip,
+                    rasterize_mode=cfg.rasterize_mode,
                 )
                 canvas = F.interpolate(
                     rp.permute(0, 3, 1, 2), size=(h, w), mode="bilinear", align_corners=False
@@ -221,6 +227,7 @@ class FoveatedRenderer:
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
                     sh_degree=sh_deg, packed=True, backgrounds=bg,
                     camera_model="pinhole", radius_clip=0.0,
+                    rasterize_mode=cfg.rasterize_mode,
                 )
                 inner_x = x0 - gx0
                 inner_y = y0 - gy0

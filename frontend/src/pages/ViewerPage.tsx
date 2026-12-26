@@ -26,8 +26,9 @@ const FOVEA_CYCLE: FoveatedMode[] = ["off", "balanced", "aggressive"];
 function alignedRenderSize(preset: "720p" | "1080p"): { width: number; height: number } {
   const maxW = preset === "1080p" ? 1920 : 1280;
   const maxH = preset === "1080p" ? 1080 : 720;
-  const vw = Math.max(320, window.innerWidth);
-  const vh = Math.max(240, window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const vw = Math.max(320, Math.round(window.innerWidth * dpr));
+  const vh = Math.max(240, Math.round(window.innerHeight * dpr));
   const scale = Math.min(maxW / vw, maxH / vh, 1);
   const w = Math.max(256, Math.round((vw * scale) / 16) * 16);
   const h = Math.max(144, Math.round((vh * scale) / 16) * 16);
@@ -58,7 +59,7 @@ export function ViewerPage() {
   const [loop, setLoop] = useState(true);
   const [cameraMode, setCameraMode] = useState<CameraMode>("fpv");
   const [showRoute, setShowRoute] = useState(true);
-  const [foveatedMode, setFoveatedMode] = useState<FoveatedMode>("balanced");
+  const [foveatedMode, setFoveatedMode] = useState<FoveatedMode>("off");
   const [debugRing, setDebugRing] = useState(false);
   const [gazeFollow, setGazeFollow] = useState(false);
   const [resPreset, setResPreset] = useState<"720p" | "1080p">("1080p");
@@ -72,7 +73,7 @@ export function ViewerPage() {
   const speedRef = useRef(1);
   const loopRef = useRef(true);
   const camModeRef = useRef<CameraMode>("fpv");
-  const foveaRef = useRef<FoveatedMode>("balanced");
+  const foveaRef = useRef<FoveatedMode>("off");
   const ringRef = useRef(false);
   const gazeRef = useRef<[number, number]>([0.5, 0.5]);
   const resRef = useRef<"720p" | "1080p">("1080p");
@@ -109,7 +110,7 @@ export function ViewerPage() {
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
         fmt: "jpeg",
-        quality: 90,
+        quality: 95,
       };
     }
     return {
@@ -122,7 +123,7 @@ export function ViewerPage() {
       gaze_xy: gazeRef.current,
       debug_ring: ringRef.current,
       fmt: "jpeg",
-      quality: 90,
+      quality: 95,
     };
   }, []);
 
@@ -396,7 +397,7 @@ export function ViewerPage() {
     const req = buildRequest();
     if (!req) return;
     try {
-      const snap = await renderViewerSnapshot(jobId, { ...req, quality: 94 });
+      const snap = await renderViewerSnapshot(jobId, { ...req, quality: 97 });
       const url = URL.createObjectURL(snap.blob);
       const a = document.createElement("a");
       a.href = url;
