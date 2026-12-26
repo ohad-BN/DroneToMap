@@ -810,6 +810,7 @@ class JobOrchestrator:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["D2M_CACHE_DIR"] = str(self.settings.cache_dir)
+        env.setdefault("HF_HOME", str(self.settings.cache_dir / "hf_cache"))
 
         proc = subprocess.Popen(
             cmd,

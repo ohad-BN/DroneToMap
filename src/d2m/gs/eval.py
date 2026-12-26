@@ -109,6 +109,7 @@ def evaluate_heldout(
     *,
     out_comparison_path: Path | str | None = None,
     active_sh_degree: int | None = None,
+    with_ut: bool = False,
     device: str | torch.device = "cuda:0",
 ) -> EvalSummary:
     """Evaluate all held-out views strictly inside the active fisheye circle mask."""
@@ -138,6 +139,7 @@ def evaluate_heldout(
                 else dataset.get_view(kf_pos, lens_id, device=dev)
             )
             h, w = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+            cam_model = str(getattr(sample, "camera_model", "fisheye"))
             pred_rgb, _alpha, _depth, _meta = render_fisheye(
                 means=means,
                 quats=quats,
@@ -150,7 +152,8 @@ def evaluate_heldout(
                 height=h,
                 sh_degree=sh_deg,
                 radial_coeffs=sample.radial,
-                with_ut=False,
+                with_ut=with_ut if cam_model == "fisheye" else False,
+                camera_model=cam_model,
                 render_mode="RGB+ED",
             )
             pred_clamped = pred_rgb.clamp(0.0, 1.0)
@@ -185,10 +188,15 @@ def evaluate_heldout(
                 seen.add(idx)
                 chosen.append((tag, idx))
 
+        ds_cam_model = str(getattr(dataset, "camera_model", "fisheye"))
+        face_names = ("h0", "h90", "h180", "h270", "up", "down")
         panels: list[tuple[str, np.ndarray, np.ndarray]] = []
         for tag, idx in chosen:
             r = results[idx]
-            lens_name = "front" if r.lens_id == 0 else "rear"
+            if ds_cam_model == "pinhole":
+                lens_name = face_names[r.lens_id] if 0 <= r.lens_id < len(face_names) else f"f{r.lens_id}"
+            else:
+                lens_name = "front" if r.lens_id == 0 else "rear"
             label = f"{tag} kf={r.frame_idx} ({lens_name}) PSNR={r.psnr_db:.2f}dB SSIM={r.ssim:.3f}"
             gt_u8, pred_u8 = rendered_pairs[idx]
             panels.append((label, gt_u8, pred_u8))

@@ -16,6 +16,7 @@ from d2m.bench.schema import (
     save_benchmark,
 )
 from d2m.depth.model import load_depth_manifest
+from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
@@ -41,16 +42,29 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"max_gaussians={args.max_gaussians}, sh_degree={args.sh_degree}",
         flush=True,
     )
-    dataset = StreamingFisheyeDataset(
-        manifest_path,
-        depth_path,
-        poses_path,
-        work_res=args.work_res,
-    )
+    dataset: StreamingCubemapDataset | StreamingFisheyeDataset
+    if args.camera_mode == "cubemap":
+        dataset = StreamingCubemapDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=int(args.work_res) if args.work_res is not None else 768,
+            max_cache_items=int(args.cache_items),
+        )
+    else:
+        dataset = StreamingFisheyeDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=args.work_res,
+            valid_frac=args.valid_frac,
+            max_cache_items=int(args.cache_items),
+        )
     print(
         f"[M4] Split: {len(dataset.train_views)} train views / {len(dataset.eval_views)} held-out views | "
-        f"res={dataset.width}x{dataset.height} | depth_scale={dataset.depth_scale:.4f} | "
-        f"scene_scale={dataset.scene_scale_m:.2f} m",
+        f"mode={args.camera_mode} | res={dataset.width}x{dataset.height} | "
+        f"depth_scale={dataset.depth_scale:.4f} | scene_scale={dataset.scene_scale_m:.2f} m | "
+        f"with_ut={args.with_ut} | pose_lr={args.pose_refine_lr} | valid_frac={args.valid_frac}",
         flush=True,
     )
 
@@ -59,7 +73,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         stage1_iters=int(args.stage1_iters),
         sh_degree=int(args.sh_degree),
         max_gaussians=int(args.max_gaussians),
+        refine_stop_iter=int(args.refine_stop_iter) if args.refine_stop_iter is not None else None,
         reset_every=int(args.reset_every),
+        lambda_depth=float(args.lambda_depth),
+        lambda_normal=float(args.lambda_normal),
+        lambda_aniso=float(args.lambda_aniso),
+        visdom_min_views=int(args.visdom_min_views),
+        pose_refine_lr=float(args.pose_refine_lr),
+        with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -80,6 +101,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dataset,
         out_comparison_path=comp_path,
         active_sh_degree=int(args.sh_degree),
+        with_ut=bool(args.with_ut),
         device=args.device,
     )
     print(
@@ -202,10 +224,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--out", required=True, help="Output run directory")
     p_run.add_argument("--iters", type=int, default=9000, help="Total training iterations (default: 9000)")
     p_run.add_argument("--stage1-iters", type=int, default=1000, help="Stage 1 temporal growth iters (default: 1000)")
+    p_run.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
+    p_run.add_argument("--refine-stop-iter", type=int, default=None, help="Optional Stage-2 densification stop iter")
     p_run.add_argument("--work-res", type=int, default=None, help="Optional override working resolution")
+    p_run.add_argument("--valid-frac", type=float, default=0.975, help="Active fisheye circle radius fraction (default: 0.975)")
+    p_run.add_argument("--with-ut", action=argparse.BooleanOptionalAction, default=False, help="Enable 3DGUT eval3d fisheye + radial distortion; requires --pose-refine-lr 0 (default: False)")
+    p_run.add_argument("--pose-refine-lr", type=float, default=0.0, help="Live per-view SE(3) pose refinement LR (0 disables, default: 0.0)")
+    p_run.add_argument("--lambda-depth", type=float, default=0.0, help="Tier-1 depth prior weight (default: 0.0)")
+    p_run.add_argument("--lambda-normal", type=float, default=0.0, help="Tier-1 normal smoothness weight (default: 0.0)")
+    p_run.add_argument("--lambda-aniso", type=float, default=0.002, help="Tier-1 anisotropy scale reg weight (default: 0.002)")
+    p_run.add_argument("--visdom-min-views", type=int, default=2, help="VisDom min distinct views for floater pruning (default: 2)")
+    p_run.add_argument("--cache-items", type=int, default=384, help="Max CPU LRU cached images (default: 384)")
     p_run.add_argument("--max-gaussians", type=int, default=300_000, help="Maximum Gaussian cap (default: 300000)")
     p_run.add_argument("--sh-degree", type=int, default=3, help="Maximum SH degree (default: 3)")
-    p_run.add_argument("--reset-every", type=int, default=2500, help="Opacity reset interval in Stage 2 (default: 2500)")
+    p_run.add_argument("--reset-every", type=int, default=3000, help="Opacity reset interval in Stage 2 (default: 3000)")
     p_run.add_argument("--min-opacity", type=float, default=0.02, help="Min opacity for export filtering (default: 0.02)")
     p_run.add_argument("--vram-limit-mb", type=float, default=7200.0, help="Hard CUDA VRAM ceiling in MiB (default: 7200)")
     p_run.add_argument("--device", default="cuda:0", help="Compute device (default: cuda:0)")

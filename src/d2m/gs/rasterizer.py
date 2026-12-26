@@ -23,6 +23,7 @@ def render_fisheye(
     sh_degree: int | None = 0,
     radial_coeffs: torch.Tensor | None = None,
     with_ut: bool = False,
+    camera_model: str = "fisheye",
     render_mode: str = "RGB+ED",
     background: torch.Tensor | None = None,
     near_plane: float = 0.1,
@@ -31,13 +32,19 @@ def render_fisheye(
     """Render one raw fisheye view using native ``gsplat.rasterization(camera_model='fisheye')``.
 
     Returns ``(rgb [H,W,3], alpha [H,W], expected_depth [H,W] | None, meta)``.
-    Note: ``packed=True`` is used with ``with_ut=False`` (verified fast path on gsplat 1.5.3);
-    when ``with_ut=True`` (3DGUT), ``packed=False`` is automatically selected because gsplat 1.5.3
-    forbids packed mode with UT.
+    Note: ``packed=True`` is used with ``with_ut=False`` (verified fast path on gsplat 1.5.3
+    supporting full gradients including ``viewmat`` for live SE(3) pose refinement). When
+    ``with_ut=True`` (3DGUT), ``packed=False`` and ``with_eval3d=True`` are automatically
+    enabled because gsplat 1.5.3 requires non-packed mode for UT and only backpropagates to
+    ``means``/``quats``/``scales`` when ``with_eval3d=True`` (note: ``viewmat`` grads are
+    not implemented for ``eval3d`` in gsplat 1.5.3).
     """
     import gsplat  # type: ignore
 
-    packed = not with_ut
+    eff_ut = bool(with_ut) if camera_model == "fisheye" else False
+    eff_eval3d = eff_ut
+    packed = not eff_ut
+    eff_radial = radial_coeffs if eff_ut else None
     bg = background
     if bg is not None and bg.ndim == 1:
         bg = bg.unsqueeze(0)
@@ -58,9 +65,10 @@ def render_fisheye(
         packed=packed,
         render_mode=render_mode,
         backgrounds=bg,
-        camera_model="fisheye",
-        with_ut=with_ut,
-        radial_coeffs=radial_coeffs if with_ut else None,
+        camera_model=camera_model,
+        with_ut=eff_ut,
+        with_eval3d=eff_eval3d,
+        radial_coeffs=eff_radial,
     )
     rgb = renders[0, :, :, :3]
     alpha = alphas[0, :, :, 0]

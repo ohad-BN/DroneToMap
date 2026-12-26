@@ -61,7 +61,7 @@ export function ViewerPage() {
   const [foveatedMode, setFoveatedMode] = useState<FoveatedMode>("balanced");
   const [debugRing, setDebugRing] = useState(false);
   const [gazeFollow, setGazeFollow] = useState(false);
-  const [resPreset, setResPreset] = useState<"720p" | "1080p">("720p");
+  const [resPreset, setResPreset] = useState<"720p" | "1080p">("1080p");
   const [showHelp, setShowHelp] = useState(false);
   const [activeViewmat, setActiveViewmat] = useState<Mat4 | null>(null);
 
@@ -75,7 +75,7 @@ export function ViewerPage() {
   const foveaRef = useRef<FoveatedMode>("balanced");
   const ringRef = useRef(false);
   const gazeRef = useRef<[number, number]>([0.5, 0.5]);
-  const resRef = useRef<"720p" | "1080p">("720p");
+  const resRef = useRef<"720p" | "1080p">("1080p");
   const freeCamRef = useRef<FreeCameraState>({ pos: [0, 0, 1.5], yaw: 0, pitch: 0 });
   const keysRef = useRef<Set<string>>(new Set());
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
@@ -109,7 +109,7 @@ export function ViewerPage() {
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
         fmt: "jpeg",
-        quality: 84,
+        quality: 90,
       };
     }
     return {
@@ -122,7 +122,7 @@ export function ViewerPage() {
       gaze_xy: gazeRef.current,
       debug_ring: ringRef.current,
       fmt: "jpeg",
-      quality: 84,
+      quality: 90,
     };
   }, []);
 
@@ -446,7 +446,7 @@ export function ViewerPage() {
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onWheel={handleWheel}
-        className={`fixed inset-0 z-0 h-full w-full cursor-grab object-cover active:cursor-grabbing ${
+        className={`fixed inset-0 z-0 h-full w-full cursor-grab object-fill active:cursor-grabbing ${
           showMap3D ? "invisible" : "visible"
         }`}
       />

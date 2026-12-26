@@ -11,7 +11,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from gsplat.strategy import DefaultStrategy
+from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
 from d2m.blindspots.regularizers import (
     anisotropy_scale_loss,
@@ -62,6 +62,7 @@ class TrainConfig:
     visdom_min_views: int = 0
     visdom_prune_at_frac: float = 0.5
     pose_refine_lr: float = 0.0
+    with_ut: bool = False
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -160,6 +161,34 @@ def _assert_finite_model(model: GaussianModel) -> None:
             raise RuntimeError(f"Non-finite values detected in GaussianModel.{name}")
 
 
+def _apply_se3_delta(viewmat: torch.Tensor, delta6: torch.Tensor) -> torch.Tensor:
+    """Left-multiply a ``[1, 4, 4]`` w2c viewmat by a small float32 SE(3) tangent delta ``[6]``."""
+    omega = delta6[:3]
+    trans = delta6[3:]
+    theta_sq = torch.dot(omega, omega)
+    theta = torch.sqrt(theta_sq + 1e-12)
+    zero = torch.zeros((), device=omega.device, dtype=omega.dtype)
+    wx, wy, wz = omega[0], omega[1], omega[2]
+    K = torch.stack(
+        [
+            torch.stack([zero, -wz, wy]),
+            torch.stack([wz, zero, -wx]),
+            torch.stack([-wy, wx, zero]),
+        ]
+    )
+    eye = torch.eye(3, device=omega.device, dtype=omega.dtype)
+    sin_c = torch.where(theta < 1e-4, 1.0 - theta_sq / 6.0, torch.sin(theta) / theta)
+    cos_c = torch.where(theta < 1e-4, 0.5 - theta_sq / 24.0, (1.0 - torch.cos(theta)) / (theta_sq + 1e-12))
+    R_d = eye + sin_c * K + cos_c * (K @ K)
+
+    R_new = R_d @ viewmat[0, :3, :3]
+    t_new = R_d @ viewmat[0, :3, 3] + trans
+    out = viewmat.clone()
+    out[0, :3, :3] = R_new
+    out[0, :3, 3] = t_new
+    return out
+
+
 class TemporalFisheyeGSTrainer:
     """Two-stage trainer: Stage 1 temporal growth, Stage 2 global polish with opacity-reset guard."""
 
@@ -175,19 +204,24 @@ class TemporalFisheyeGSTrainer:
         *,
         active_sh: int,
         sh_degree: int,
-        strategy: TrackedDefaultStrategy | None = None,
+        strategy: TrackedDefaultStrategy | MCMCStrategy | None = None,
         state: dict[str, Any] | None = None,
         step: int = 0,
+        lr_means: float = 1.6e-4,
         max_gaussians: int | None = None,
         cam_centers_t: torch.Tensor | None = None,
         refine_stop: int = 0,
         apply_tier1_reg: bool = False,
         visdom_prune_ctx: dict[str, Any] | None = None,
+        pose_delta: torch.Tensor | None = None,
+        pose_opt: torch.optim.Optimizer | None = None,
     ) -> tuple[float, float, int]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
         opacities = torch.sigmoid(params["opacities"])
         colors = _colors_from_params(params, active_sh, sh_degree)
+        eff_viewmat = _apply_se3_delta(sample.viewmat, pose_delta) if pose_delta is not None else sample.viewmat
+        cam_model = str(getattr(sample, "camera_model", "fisheye"))
 
         pred_rgb, pred_alpha, pred_depth, meta = render_fisheye(
             means=params["means"],
@@ -195,13 +229,14 @@ class TemporalFisheyeGSTrainer:
             scales=scales_lin,
             opacities=opacities,
             colors=colors,
-            viewmat=sample.viewmat,
+            viewmat=eff_viewmat,
             K=sample.K,
             width=int(sample.rgb.shape[1]),
             height=int(sample.rgb.shape[0]),
             sh_degree=active_sh,
             radial_coeffs=sample.radial,
-            with_ut=False,
+            with_ut=self.config.with_ut if cam_model == "fisheye" else False,
+            camera_model=cam_model,
             render_mode="RGB+ED",
         )
         if strategy is not None and state is not None:
@@ -215,6 +250,8 @@ class TemporalFisheyeGSTrainer:
         )
         scale_reg = self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         loss = photo_loss + scale_reg
+        if isinstance(strategy, MCMCStrategy):
+            loss = loss + 0.005 * opacities.mean() + 0.005 * scales_lin.mean()
         if apply_tier1_reg:
             if (
                 self.config.lambda_depth > 0.0
@@ -243,6 +280,9 @@ class TemporalFisheyeGSTrainer:
         for opt in optimizers.values():
             opt.step()
             opt.zero_grad(set_to_none=True)
+        if pose_opt is not None:
+            pose_opt.step()
+            pose_opt.zero_grad(set_to_none=True)
 
         visdom_pruned_step = 0
         if strategy is not None and state is not None:
@@ -252,6 +292,7 @@ class TemporalFisheyeGSTrainer:
                         params["means"].detach(),
                         visdom_prune_ctx["cameras"],
                         visdom_prune_ctx["train_views"],
+                        active_mask_frac=0.98,
                         device=self.device,
                     )
                     keep_mask, v_report = prune_visdom_floaters(
@@ -282,26 +323,36 @@ class TemporalFisheyeGSTrainer:
                     too_close = min_dist < float(self.config.min_cam_clearance_m)
                     if bool(too_close.any()):
                         params["opacities"].data[too_close] = -10.0
-            saved_grow_2d = strategy.grow_grad2d
-            saved_grow_3d = strategy.grow_scale3d
-            saved_grow_s2d = strategy.grow_scale2d
-            if max_gaussians is not None and params["means"].shape[0] >= max_gaussians:
-                strategy.grow_grad2d = 1e9
-                strategy.grow_scale3d = 1e9
-                strategy.grow_scale2d = 1e9
-            try:
+            if isinstance(strategy, MCMCStrategy):
                 strategy.step_post_backward(
                     params=params,
                     optimizers=optimizers,
                     state=state,
                     step=step,
                     info=meta,
-                    packed=True,
+                    lr=lr_means,
                 )
-            finally:
-                strategy.grow_grad2d = saved_grow_2d
-                strategy.grow_scale3d = saved_grow_3d
-                strategy.grow_scale2d = saved_grow_s2d
+            else:
+                saved_grow_2d = strategy.grow_grad2d
+                saved_grow_3d = strategy.grow_scale3d
+                saved_grow_s2d = strategy.grow_scale2d
+                if max_gaussians is not None and params["means"].shape[0] >= max_gaussians:
+                    strategy.grow_grad2d = 1e9
+                    strategy.grow_scale3d = 1e9
+                    strategy.grow_scale2d = 1e9
+                try:
+                    strategy.step_post_backward(
+                        params=params,
+                        optimizers=optimizers,
+                        state=state,
+                        step=step,
+                        info=meta,
+                        packed=True if cam_model != "fisheye" else (not self.config.with_ut),
+                    )
+                finally:
+                    strategy.grow_grad2d = saved_grow_2d
+                    strategy.grow_scale3d = saved_grow_3d
+                    strategy.grow_scale2d = saved_grow_s2d
 
         loss_val = float(photo_loss.detach().item())
         psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
@@ -311,6 +362,11 @@ class TemporalFisheyeGSTrainer:
         cfg = self.config
         if not dataset.train_kf_positions or not dataset.train_views:
             raise ValueError("Dataset contains zero training keyframes/views.")
+        if cfg.with_ut and float(cfg.pose_refine_lr) > 0.0:
+            raise ValueError(
+                "gsplat 1.5.3 eval3d backward does not support viewmat gradients; "
+                "use with_ut=False for live SE(3) pose refinement or set pose_refine_lr=0.0."
+            )
 
         rng = random.Random(cfg.seed)
         torch.manual_seed(cfg.seed)
@@ -347,9 +403,19 @@ class TemporalFisheyeGSTrainer:
             label="gs_train",
         ) as tracker:
             # --- Stage 1: Initialization + Temporal Sequential Growth ---
+            has_fisheye_init = hasattr(dataset, "get_fisheye_view")
+            is_cubemap = getattr(dataset, "camera_model", "fisheye") == "pinhole"
             first_kf = dataset.train_kf_positions[0]
-            s0_front = dataset.get_view(first_kf, 0, device=self.device)
-            s0_rear = dataset.get_view(first_kf, 1, device=self.device)
+            s0_front = (
+                dataset.get_fisheye_view(first_kf, 0, device=self.device)
+                if has_fisheye_init
+                else dataset.get_view(first_kf, 0, device=self.device)
+            )
+            s0_rear = (
+                dataset.get_fisheye_view(first_kf, 1, device=self.device)
+                if has_fisheye_init
+                else dataset.get_view(first_kf, 1, device=self.device)
+            )
             model = init_gaussians_hybrid(
                 dataset.sparse_xyz,
                 [
@@ -390,7 +456,12 @@ class TemporalFisheyeGSTrainer:
 
                 params = model.to_param_dict()
                 optimizers = build_optimizers(params, scene_scale=scene_scale)
-                recent_views: list[tuple[int, int]] = [(first_kf, 0), (first_kf, 1)]
+                recent_views: list[tuple[int, int]] = (
+                    [(first_kf, fid) for fid in range(6)]
+                    if is_cubemap
+                    else [(first_kf, 0), (first_kf, 1)]
+                )
+                max_recent = 36 if is_cubemap else 12
                 s1_done = 0
 
                 for burst_idx in range(bursts):
@@ -398,7 +469,11 @@ class TemporalFisheyeGSTrainer:
                         kf_pos = seed_positions[burst_idx - 1]
                         added_kf = 0
                         for lens_id in (0, 1):
-                            sample = dataset.get_view(kf_pos, lens_id, device=self.device)
+                            sample = (
+                                dataset.get_fisheye_view(kf_pos, lens_id, device=self.device)
+                                if has_fisheye_init
+                                else dataset.get_view(kf_pos, lens_id, device=self.device)
+                            )
                             stats = seed_gaussians_from_frame(
                                 model=model,
                                 rgb=sample.rgb,
@@ -417,9 +492,12 @@ class TemporalFisheyeGSTrainer:
                                 seed=cfg.seed + kf_pos * 10 + lens_id,
                             )
                             added_kf += int(stats["added_gaussians"])
-                            recent_views.append((kf_pos, lens_id))
-                        if len(recent_views) > 12:
-                            recent_views = recent_views[-12:]
+                            if not is_cubemap:
+                                recent_views.append((kf_pos, lens_id))
+                        if is_cubemap:
+                            recent_views.extend((kf_pos, fid) for fid in range(6))
+                        if len(recent_views) > max_recent:
+                            recent_views = recent_views[-max_recent:]
                         if added_kf > 0:
                             temporal_seeded += added_kf
                             params = model.to_param_dict()
@@ -451,27 +529,42 @@ class TemporalFisheyeGSTrainer:
                 del optimizers
                 release_cuda_cache()
 
-            # --- Stage 2: Global Polish + TrackedDefaultStrategy ---
+            # --- Stage 2: Global Polish + Dual Strategy (MCMC for 3DGUT, Default for EWA) ---
             params = model.to_param_dict()
             optimizers = build_optimizers(params, scene_scale=scene_scale)
             lr_means_init = float(optimizers["means"].param_groups[0]["lr"])
             lr_means_final = lr_means_init * 0.01
             strategy_scale = min(scene_scale, 10.0)
-            strategy = TrackedDefaultStrategy(
-                prune_opa=cfg.prune_opa,
-                grow_grad2d=cfg.grow_grad2d,
-                refine_scale2d_stop_iter=refine_stop,
-                refine_start_iter=cfg.refine_start_iter,
-                refine_stop_iter=refine_stop,
-                refine_every=cfg.refine_every,
-                reset_every=cfg.reset_every,
-                absgrad=False,
-                verbose=False,
-            )
-            strategy.check_sanity(params, optimizers)
-            state = strategy.initialize_state(scene_scale=strategy_scale)
+            strategy: TrackedDefaultStrategy | MCMCStrategy
+            if cfg.with_ut:
+                strategy = MCMCStrategy(
+                    cap_max=cfg.max_gaussians,
+                    noise_lr=5e5 / max(strategy_scale, 1.0),
+                    refine_start_iter=cfg.refine_start_iter,
+                    refine_stop_iter=refine_stop,
+                    refine_every=cfg.refine_every,
+                    min_opacity=cfg.prune_opa,
+                    verbose=False,
+                )
+                strategy.check_sanity(params, optimizers)
+                state = strategy.initialize_state()
+            else:
+                strategy = TrackedDefaultStrategy(
+                    prune_opa=cfg.prune_opa,
+                    grow_grad2d=cfg.grow_grad2d,
+                    refine_scale2d_stop_iter=refine_stop,
+                    refine_start_iter=cfg.refine_start_iter,
+                    refine_stop_iter=refine_stop,
+                    refine_every=cfg.refine_every,
+                    reset_every=cfg.reset_every,
+                    absgrad=False,
+                    verbose=False,
+                )
+                strategy.check_sanity(params, optimizers)
+                state = strategy.initialize_state(scene_scale=strategy_scale)
 
             train_views = dataset.train_views
+            visdom_views = [(p, l) for p in dataset.train_kf_positions for l in (0, 1)]
             is_streaming = isinstance(dataset, StreamingFisheyeDataset)
             need_depth_s2 = bool(cfg.lambda_depth > 0.0)
             apply_tier1 = bool(
@@ -487,10 +580,23 @@ class TemporalFisheyeGSTrainer:
                     visdom_step = -1
             tail_window = max(10, min(50, stage2_iters // 5))
             denom = max(1, stage2_iters - 1)
+            pose_deltas_param: nn.Parameter | None = None
+            pose_opt: torch.optim.Optimizer | None = None
+            pose_lr_init = float(cfg.pose_refine_lr)
+            pose_view_idx: dict[tuple[int, int], int] = {}
+            if pose_lr_init > 0.0:
+                pose_view_idx = {v: i for i, v in enumerate(train_views)}
+                pose_deltas_param = nn.Parameter(
+                    torch.zeros(len(train_views), 6, device=self.device, dtype=torch.float32)
+                )
+                pose_opt = torch.optim.Adam([pose_deltas_param], lr=pose_lr_init, eps=1e-15)
             for step in range(stage2_iters):
                 active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
                 lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
                 optimizers["means"].param_groups[0]["lr"] = lr_t
+                if pose_opt is not None:
+                    p_lr = pose_lr_init * (0.1 ** (step / denom))
+                    pose_opt.param_groups[0]["lr"] = p_lr
                 v_kf, v_lens = rng.choice(train_views)
                 sample = (
                     dataset.get_view(v_kf, v_lens, device=self.device, need_depth=need_depth_s2)
@@ -500,11 +606,16 @@ class TemporalFisheyeGSTrainer:
                 v_ctx = (
                     {
                         "cameras": dataset.cameras,
-                        "train_views": train_views,
+                        "train_views": visdom_views,
                         "min_views": cfg.visdom_min_views,
                         "path_centers": cam_centers_t,
                     }
                     if step == visdom_step
+                    else None
+                )
+                p_delta = (
+                    pose_deltas_param[pose_view_idx[(v_kf, v_lens)]]
+                    if (pose_deltas_param is not None and step >= cfg.refine_start_iter)
                     else None
                 )
                 loss_v, psnr_v, vp_step = self._run_step(
@@ -516,29 +627,33 @@ class TemporalFisheyeGSTrainer:
                     strategy=strategy,
                     state=state,
                     step=step,
+                    lr_means=lr_t,
                     max_gaussians=cfg.max_gaussians,
                     cam_centers_t=cam_centers_t,
                     refine_stop=refine_stop,
                     apply_tier1_reg=apply_tier1,
                     visdom_prune_ctx=v_ctx,
+                    pose_delta=p_delta,
+                    pose_opt=pose_opt if p_delta is not None else None,
                 )
                 visdom_pruned_total += vp_step
                 losses_all.append(loss_v)
                 if step >= stage2_iters - tail_window:
                     psnrs_tail.append(psnr_v)
                 if (step + 1) % 1000 == 0 or (step + 1) == stage2_iters:
+                    resets_now = int(getattr(strategy, "opacity_resets_fired", 0))
                     print(
                         f"[M4] Stage 2 step {step + 1}/{stage2_iters} | "
                         f"GS={params['means'].shape[0]} | SH={active_sh} | "
                         f"loss={loss_v:.4f} | psnr={psnr_v:.2f} dB | "
-                        f"resets={strategy.opacity_resets_fired} | "
+                        f"resets={resets_now} | "
                         f"elapsed={time.perf_counter() - t0:.1f}s",
                         flush=True,
                     )
 
             model.sync_from_param_dict(params)
             _assert_finite_model(model)
-            opacity_resets_fired = int(strategy.opacity_resets_fired)
+            opacity_resets_fired = int(getattr(strategy, "opacity_resets_fired", 0))
             del optimizers, state
             release_cuda_cache()
 

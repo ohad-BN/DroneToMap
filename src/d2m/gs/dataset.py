@@ -27,6 +27,7 @@ class FisheyeFrameSample:
     K: torch.Tensor           # [1, 3, 3] float32
     radial: torch.Tensor      # [1, 4] float32 (k1, k2, 0, 0)
     mask: torch.Tensor        # [H, W] bool active fisheye circle
+    camera_model: str = "fisheye"
 
 
 def _camera_centers_from_w2c(w2c: np.ndarray) -> np.ndarray:
@@ -60,7 +61,8 @@ class StreamingFisheyeDataset:
         poses_json: Path | str,
         *,
         work_res: int | None = None,
-        max_cache_items: int = 256,
+        valid_frac: float | None = None,
+        max_cache_items: int = 384,
         holdout_mod: int = 10,
         holdout_rem: int = 5,
         default_median_depth_m: float = 10.0,
@@ -101,10 +103,11 @@ class StreamingFisheyeDataset:
             self.K[0, 2] *= sx
             self.K[1, 2] *= sy
 
+        eff_valid_frac = float(valid_frac) if valid_frac is not None else self.cameras.fov_valid_frac
         self.mask_np: np.ndarray = active_circle_mask(
             self.width,
             self.height,
-            valid_frac=self.cameras.fov_valid_frac,
+            valid_frac=eff_valid_frac,
         )
         self.min_depth_m = float(min_depth_m)
         self.max_depth_m = float(max_depth_m)

@@ -62,10 +62,21 @@ export function DatasetsPage() {
   }, [loadAll]);
 
   const readyScenes = useMemo(() => {
+    const priority = [
+      "run-m6_recal_30s",
+      "run-full_0005_featured",
+      "run-full_0005_3dgs",
+      "run-m6_slice_30s",
+    ];
+    const rank = (id: string) => {
+      const idx = priority.indexOf(id);
+      return idx === -1 ? priority.length : idx;
+    };
     const completed = jobs.filter((j) => j.status === "completed" && Boolean(j.metrics?.scene_path));
     return completed.sort((a, b) => {
-      if (a.job_id === "run-m6_slice_30s") return -1;
-      if (b.job_id === "run-m6_slice_30s") return 1;
+      const ra = rank(a.job_id);
+      const rb = rank(b.job_id);
+      if (ra !== rb) return ra - rb;
       return b.updated_ts - a.updated_ts;
     });
   }, [jobs]);

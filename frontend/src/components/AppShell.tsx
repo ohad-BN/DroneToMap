@@ -26,7 +26,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     label: "3D Viewer",
-    to: "/viewer/run-m6_slice_30s",
+    to: "/viewer/run-m6_recal_30s",
     match: (p) => p.startsWith("/viewer"),
     icon: Box,
   },

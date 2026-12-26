@@ -17,7 +17,6 @@ from d2m.blindspots.probes import OffPathProbe
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel, unproject_frame_to_world
 from d2m.gs.rasterizer import masked_photometric_loss, render_fisheye
-from d2m.gs.trainer import _assert_finite_model, _colors_from_params, build_optimizers
 from d2m.pose.rig import active_circle_mask
 from d2m.vram import VRAMTracker, release_cuda_cache
 
@@ -424,6 +423,8 @@ def run_decoupled_tier2_repair(
                 seeded_total += model.append_gaussians(new_xyz, new_rgb, new_scales, init_opacity=0.25)
 
         if retrain_iters > 0 and dataset.train_views:
+            from d2m.gs.trainer import _assert_finite_model, _colors_from_params, build_optimizers
+
             params = model.to_param_dict()
             optimizers = build_optimizers(params, scene_scale=scene_scale)
             optimizers["means"].param_groups[0]["lr"] *= 0.5
