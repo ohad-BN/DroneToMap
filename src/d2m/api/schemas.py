@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 StageName = Literal["extract", "depth", "pose", "train", "blindspots", "render_bench"]
 StageStatus = Literal["pending", "running", "completed", "failed", "skipped"]
-RepairBackend = Literal["telea_depth", "none", "auto"]
+RepairBackend = Literal["telea_depth", "none", "auto", "difix"]
 FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 ImageFormat = Literal["jpeg", "webp"]
