@@ -73,6 +73,7 @@ class TrainConfig:
     rasterize_mode: str = "classic"
     use_selective_adam: bool = False
     consistent_scene_scale: bool = False
+    exposure_comp: bool = False
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -239,6 +240,8 @@ class TemporalFisheyeGSTrainer:
         visdom_prune_ctx: dict[str, Any] | None = None,
         pose_delta: torch.Tensor | None = None,
         pose_opt: torch.optim.Optimizer | None = None,
+        exp_params: tuple[torch.Tensor, torch.Tensor] | None = None,
+        exp_opt: torch.optim.Optimizer | None = None,
     ) -> tuple[float, float, int]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
@@ -273,6 +276,13 @@ class TemporalFisheyeGSTrainer:
         if strategy is not None and state is not None:
             strategy.step_pre_backward(params, optimizers, state, step, meta)
 
+        exp_reg: torch.Tensor | None = None
+        if exp_params is not None:
+            exp_a, exp_b = exp_params
+            pred_rgb = torch.einsum("hwc,dc->hwd", pred_rgb, exp_a) + exp_b
+            eye3 = torch.eye(3, device=exp_a.device, dtype=exp_a.dtype)
+            exp_reg = 1e-2 * ((exp_a - eye3).pow(2).mean() + exp_b.pow(2).mean())
+
         photo_loss, _l1, _ssim = masked_photometric_loss(
             pred_rgb,
             sample.rgb,
@@ -281,6 +291,8 @@ class TemporalFisheyeGSTrainer:
             all_valid=(cam_model == "pinhole"),
         )
         loss = photo_loss
+        if exp_reg is not None:
+            loss = loss + exp_reg
         if self.config.lambda_scale_reg > 0.0:
             loss = loss + self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         if isinstance(strategy, MCMCStrategy):
@@ -330,6 +342,9 @@ class TemporalFisheyeGSTrainer:
         if pose_opt is not None:
             pose_opt.step()
             pose_opt.zero_grad(set_to_none=True)
+        if exp_opt is not None:
+            exp_opt.step()
+            exp_opt.zero_grad(set_to_none=True)
 
         visdom_pruned_step = 0
         if strategy is not None and state is not None:
@@ -679,6 +694,22 @@ class TemporalFisheyeGSTrainer:
                     torch.zeros(len(train_views), 6, device=self.device, dtype=torch.float32)
                 )
                 pose_opt = torch.optim.Adam([pose_deltas_param], lr=pose_lr_init, eps=1e-15)
+            exp_a_param: nn.Parameter | None = None
+            exp_b_param: nn.Parameter | None = None
+            exp_opt: torch.optim.Optimizer | None = None
+            exp_kf_idx: dict[int, int] = {}
+            if cfg.exposure_comp:
+                unique_kfs = sorted({int(kf) for kf, _v in train_views})
+                exp_kf_idx = {kf: i for i, kf in enumerate(unique_kfs)}
+                exp_a_param = nn.Parameter(
+                    torch.eye(3, device=self.device, dtype=torch.float32)
+                    .unsqueeze(0)
+                    .repeat(len(unique_kfs), 1, 1)
+                )
+                exp_b_param = nn.Parameter(
+                    torch.zeros(len(unique_kfs), 3, device=self.device, dtype=torch.float32)
+                )
+                exp_opt = torch.optim.Adam([exp_a_param, exp_b_param], lr=1e-3, eps=1e-15)
             for step in range(stage2_iters):
                 active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
                 lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
@@ -707,6 +738,11 @@ class TemporalFisheyeGSTrainer:
                     if (pose_deltas_param is not None and step >= cfg.refine_start_iter)
                     else None
                 )
+                e_pair = (
+                    (exp_a_param[exp_kf_idx[int(v_kf)]], exp_b_param[exp_kf_idx[int(v_kf)]])
+                    if (exp_a_param is not None and exp_b_param is not None)
+                    else None
+                )
                 loss_v, psnr_v, vp_step = self._run_step(
                     params,
                     optimizers,
@@ -724,6 +760,8 @@ class TemporalFisheyeGSTrainer:
                     visdom_prune_ctx=v_ctx,
                     pose_delta=p_delta,
                     pose_opt=pose_opt if p_delta is not None else None,
+                    exp_params=e_pair,
+                    exp_opt=exp_opt if e_pair is not None else None,
                 )
                 visdom_pruned_total += vp_step
                 losses_all.append(loss_v)
@@ -768,4 +806,111 @@ class TemporalFisheyeGSTrainer:
             train_time_s=train_time_s,
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
             visdom_pruned_count=visdom_pruned_total,
+        )
+
+    def polish_model(
+        self,
+        model: GaussianModel,
+        dataset: _DatasetLike,
+        *,
+        iters: int = 1500,
+        lambda_aniso: float = 0.003,
+    ) -> TrainResult:
+        """Short fixed-count polish pass (no densify/reset) to seal micro-gaps after pruning."""
+        cfg = self.config
+        n_iters = max(1, int(iters))
+        rng = random.Random(cfg.seed + 777)
+        scene_scale = max(float(getattr(dataset, "scene_scale_m", 10.0)), 1.0)
+        r_scene = (
+            max(float(getattr(dataset, "camera_radius_m", scene_scale)), 1.0)
+            if cfg.consistent_scene_scale
+            else scene_scale
+        )
+        dev_idx = self.device.index if (self.device.type == "cuda" and self.device.index is not None) else 0
+        train_views = list(dataset.train_views)
+        is_streaming = isinstance(dataset, StreamingFisheyeDataset)
+        orig_aniso = cfg.lambda_aniso
+        orig_depth = cfg.lambda_depth
+        orig_norm = cfg.lambda_normal
+        cfg.lambda_aniso = float(lambda_aniso)
+        cfg.lambda_depth = 0.0
+        cfg.lambda_normal = 0.0
+
+        t0 = time.perf_counter()
+        losses: list[float] = []
+        psnrs_tail: list[float] = []
+        initial_n = model.num_gaussians
+        tail_w = max(10, min(50, n_iters // 5))
+        denom = max(1, n_iters - 1)
+
+        try:
+            with VRAMTracker(
+                limit_mb=cfg.vram_limit_mb,
+                device=dev_idx,
+                enforce=(self.device.type == "cuda"),
+                label="gs_polish",
+            ) as tracker:
+                params = model.to_param_dict()
+                optimizers = build_optimizers(
+                    params,
+                    scene_scale=r_scene,
+                    use_selective_adam=cfg.use_selective_adam,
+                    consistent_scale=cfg.consistent_scene_scale,
+                )
+                lr_init = 2e-5 * r_scene
+                lr_final = 2e-6 * r_scene
+                for step in range(n_iters):
+                    lr_t = lr_init * ((lr_final / lr_init) ** (step / denom))
+                    optimizers["means"].param_groups[0]["lr"] = lr_t
+                    v_kf, v_lens = rng.choice(train_views)
+                    sample = (
+                        dataset.get_view(v_kf, v_lens, device=self.device, need_depth=False)
+                        if is_streaming
+                        else dataset.get_view(v_kf, v_lens, device=self.device)
+                    )
+                    loss_v, psnr_v, _ = self._run_step(
+                        params,
+                        optimizers,
+                        sample,
+                        active_sh=cfg.sh_degree,
+                        sh_degree=cfg.sh_degree,
+                        step=step,
+                        lr_means=lr_t,
+                        apply_tier1_reg=(cfg.lambda_aniso > 0.0),
+                    )
+                    losses.append(loss_v)
+                    if step >= n_iters - tail_w:
+                        psnrs_tail.append(psnr_v)
+                    if (step + 1) % 500 == 0 or (step + 1) == n_iters:
+                        print(
+                            f"[Q4 Polish] step {step + 1}/{n_iters} | GS={params['means'].shape[0]} | "
+                            f"loss={loss_v:.4f} | psnr={psnr_v:.2f} dB | elapsed={time.perf_counter() - t0:.1f}s",
+                            flush=True,
+                        )
+                model.sync_from_param_dict(params)
+                _assert_finite_model(model)
+                del optimizers
+                release_cuda_cache()
+        finally:
+            cfg.lambda_aniso = orig_aniso
+            cfg.lambda_depth = orig_depth
+            cfg.lambda_normal = orig_norm
+
+        elapsed = round(time.perf_counter() - t0, 3)
+        start_w = max(1, min(10, len(losses) // 4))
+        end_w = max(1, min(20, len(losses) // 4))
+        return TrainResult(
+            model=model,
+            total_iters=n_iters,
+            stage1_iters=0,
+            stage2_iters=n_iters,
+            initial_gaussians=initial_n,
+            final_gaussians=model.num_gaussians,
+            temporal_seeded_gaussians=0,
+            opacity_resets_fired=0,
+            train_loss_start=round(float(sum(losses[:start_w]) / start_w), 6),
+            train_loss_end=round(float(sum(losses[-end_w:]) / end_w), 6),
+            train_psnr_end=round(float(sum(psnrs_tail) / max(1, len(psnrs_tail))), 3),
+            train_time_s=elapsed,
+            peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
         )

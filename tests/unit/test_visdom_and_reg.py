@@ -11,8 +11,11 @@ from d2m.blindspots.visdom import (
     apply_visdom_mask_to_model,
     compute_gaussian_visibility,
     load_ply_to_gaussian_model,
+    prune_by_render_weight,
     prune_visdom_floaters,
 )
+from d2m.gs.dataset import FisheyeFrameSample
+from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.gs.camera import FisheyeCameraSet
 from d2m.gs.export import export_ply
 from d2m.gs.init_points import GaussianModel, rgb_to_sh0
@@ -134,3 +137,85 @@ def test_ply_export_load_roundtrip(tmp_path: Path, sh_degree: int) -> None:
     torch.testing.assert_close(dst.opacities, src.opacities, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(dst.sh0, src.sh0, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(dst.shN, src.shN, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for render-weight pruning test")
+def test_prune_by_render_weight_strips_haze_needles_and_single_view_floaters() -> None:
+    dev = torch.device("cuda:0")
+    res = 128
+    K = torch.tensor([[[100.0, 0.0, 64.0], [0.0, 100.0, 64.0], [0.0, 0.0, 1.0]]], device=dev)
+    rad = torch.zeros((1, 4), device=dev)
+    mask = torch.ones((res, res), dtype=torch.bool, device=dev)
+
+    class _MiniDS:
+        def __init__(self) -> None:
+            self.train_kf_positions = [0, 1, 2, 3]
+            self.train_views = [(i, 0) for i in range(4)]
+            self.sparse_xyz = None
+            self.scene_scale_m = 4.0
+            self.camera_radius_m = 4.0
+            self.samples: dict[int, FisheyeFrameSample] = {}
+            for i in range(4):
+                vm = torch.eye(4, device=dev)
+                vm[0, 3] = -float(i) * 2.0
+                self.samples[i] = FisheyeFrameSample(
+                    kf_pos=i,
+                    frame_idx=i,
+                    lens_id=0,
+                    rgb=torch.full((res, res, 3), 0.5, device=dev),
+                    depth_m=torch.empty((0, 0), device=dev),
+                    viewmat=vm.unsqueeze(0),
+                    K=K,
+                    radial=rad,
+                    mask=mask,
+                    camera_model="pinhole",
+                )
+
+        def get_view(self, kf_pos: int, lens_id: int, device: str | torch.device = "cuda:0", need_depth: bool = False) -> FisheyeFrameSample:
+            return self.samples[kf_pos]
+
+    # Put 120 healthy multi-view Gaussians so the 5% safety guard never triggers.
+    gen = torch.Generator(device=dev).manual_seed(0)
+    healthy = torch.stack(
+        [
+            torch.rand((120,), generator=gen, device=dev) * 2.0 + 2.0,
+            (torch.rand((120,), generator=gen, device=dev) - 0.5) * 1.5,
+            torch.rand((120,), generator=gen, device=dev) * 2.0 + 4.5,
+        ],
+        dim=1,
+    )
+    haze = torch.tensor([[3.0, 0.0, 5.0]], device=dev)           # low opacity 0.02
+    needle = torch.tensor([[3.0, 0.2, 5.0]], device=dev)         # extreme anisotropy 80
+    floater = torch.tensor([[6.0, 0.0, 0.45]], device=dev)       # only visible in cam 3 (x=6.0)
+    means = torch.cat([healthy, haze, needle, floater], dim=0)
+    n = means.shape[0]
+    quats = torch.zeros((n, 4), device=dev); quats[:, 0] = 1.0
+    scales_log = torch.full((n, 3), float(np.log(0.15)), device=dev)
+    scales_log[121] = torch.tensor([float(np.log(0.8)), float(np.log(0.01)), float(np.log(0.01))], device=dev)
+    opa_logit = torch.full((n,), 2.0, device=dev)
+    opa_logit[120] = float(np.log(0.02 / 0.98))
+    sh0 = rgb_to_sh0(torch.full((n, 3), 0.5, device=dev))
+    shN = torch.zeros((n, 0, 3), device=dev)
+    model = GaussianModel(means, quats, scales_log, opa_logit, sh0, shN, sh_degree=0)
+
+    ds = _MiniDS()
+    keep, report = prune_by_render_weight(
+        model, ds, min_views=2, min_opacity=0.05, max_anisotropy=25.0, downscale=1, device=dev
+    )
+    assert int(keep[:120].sum().item()) >= 80
+    assert bool(keep[120].item()) is False, "haze splat must be pruned"
+    assert bool(keep[121].item()) is False, "needle splat must be pruned"
+    assert bool(keep[122].item()) is False, "single-view floater must be pruned"
+    assert report["pruned_low_opacity"] >= 1
+    assert report["pruned_high_aniso"] >= 1
+    assert report["pruned_low_support"] >= 1
+
+    # Also verify exposure_comp=True runs cleanly without NaNs on a tiny 10-step run.
+    cfg = TrainConfig(
+        total_iters=10, stage1_iters=0, sh_degree=0, refine_start_iter=100,
+        exposure_comp=True, use_selective_adam=True, consistent_scene_scale=True,
+        lambda_scale_reg=0.0, rasterize_mode="antialiased",
+    )
+    res_exp = TemporalFisheyeGSTrainer(cfg, device=dev).polish_model(model, ds, iters=10, lambda_aniso=0.003)
+    assert np.isfinite(res_exp.train_loss_end)
+    assert res_exp.final_gaussians == model.num_gaussians

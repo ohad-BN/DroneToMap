@@ -8,12 +8,19 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import torch
+
 from d2m.bench.schema import (
     BenchmarkRecord,
     QualityMetrics,
     StageTimes,
     TrajectoryMetrics,
     save_benchmark,
+)
+from d2m.blindspots.visdom import (
+    apply_visdom_mask_to_model,
+    load_ply_to_gaussian_model,
+    prune_by_render_weight,
 )
 from d2m.depth.model import load_depth_manifest
 from d2m.gs.cubemap import StreamingCubemapDataset
@@ -99,6 +106,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         rasterize_mode=str(args.rasterize_mode),
         use_selective_adam=bool(args.selective_adam),
         consistent_scene_scale=(args.camera_mode == "cubemap"),
+        exposure_comp=bool(args.exposure_comp),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -112,6 +120,45 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"train_psnr={train_res.train_psnr_end:.2f} dB | peak_vram={train_res.peak_vram_mb:.1f} MB",
         flush=True,
     )
+
+    do_rw_prune = (
+        bool(args.prune_render_weight)
+        if args.prune_render_weight is not None
+        else (args.camera_mode == "cubemap")
+    )
+    prune_report: dict[str, Any] | None = None
+    model_out = train_res.model
+    if do_rw_prune:
+        keep_mask, prune_report = prune_by_render_weight(
+            model_out,
+            dataset,
+            min_views=int(args.prune_min_views),
+            min_opacity=float(args.prune_min_opacity),
+            max_anisotropy=float(args.prune_max_anisotropy),
+            rasterize_mode=str(args.rasterize_mode),
+            device=args.device,
+        )
+        model_out = apply_visdom_mask_to_model(model_out, keep_mask)
+        print(f"[Q4 Prune] {prune_report}", flush=True)
+        if int(args.post_prune_polish) > 0:
+            pol_res = trainer.polish_model(
+                model_out,
+                dataset,
+                iters=int(args.post_prune_polish),
+                lambda_aniso=max(float(args.lambda_aniso), 0.003),
+            )
+            model_out = pol_res.model
+            with torch.no_grad():
+                opa = model_out.activated_opacities()
+                sc = model_out.activated_scales()
+                aniso = sc.max(dim=-1).values / torch.clamp(sc.min(dim=-1).values, min=1e-6)
+                keep2 = (opa >= float(args.prune_min_opacity)) & (aniso <= float(args.prune_max_anisotropy))
+                if int(keep2.sum().item()) > 100:
+                    model_out = apply_visdom_mask_to_model(model_out, keep2)
+            train_res.train_time_s = round(train_res.train_time_s + pol_res.train_time_s, 3)
+            train_res.final_gaussians = model_out.num_gaussians
+            train_res.peak_vram_mb = max(train_res.peak_vram_mb, pol_res.peak_vram_mb)
+        train_res.model = model_out
 
     comp_path = out_dir / "eval_comparison.jpg"
     eval_summary = evaluate_heldout(
@@ -229,6 +276,163 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prune(args: argparse.Namespace) -> int:
+    t0 = time.perf_counter()
+    ply_path = Path(args.ply).resolve()
+    manifest_path = Path(args.manifest).resolve()
+    depth_path = Path(args.depth).resolve()
+    poses_path = Path(args.poses).resolve()
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    m1 = load_manifest(manifest_path)
+    dm = load_depth_manifest(depth_path)
+    pm = load_pose_manifest(poses_path)
+
+    dataset: StreamingCubemapDataset | StreamingFisheyeDataset
+    if args.camera_mode == "cubemap":
+        dataset = StreamingCubemapDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=int(args.work_res),
+            max_cache_items=int(args.cache_items),
+            max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
+        )
+    else:
+        dataset = StreamingFisheyeDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=int(args.work_res),
+            max_cache_items=int(args.cache_items),
+        )
+
+    model = load_ply_to_gaussian_model(ply_path, device=args.device)
+    print(f"[Q4] Loaded {model.num_gaussians} GS from {ply_path}", flush=True)
+    keep_mask, report = prune_by_render_weight(
+        model,
+        dataset,
+        min_views=int(args.min_views),
+        min_opacity=float(args.min_opacity),
+        max_anisotropy=float(args.max_anisotropy),
+        downscale=int(args.downscale),
+        rasterize_mode=str(args.rasterize_mode),
+        device=args.device,
+    )
+    model = apply_visdom_mask_to_model(model, keep_mask)
+    print(
+        f"[Q4] Pruned {report['total_before']} -> {report['kept']} GS "
+        f"(low_sup={report['pruned_low_support']}, low_opa={report['pruned_low_opacity']}, "
+        f"aniso={report['pruned_high_aniso']}) in {report['elapsed_s']:.2f}s",
+        flush=True,
+    )
+
+    polish_s = 0.0
+    peak_vram = 0.0
+    if int(args.post_polish_iters) > 0:
+        cfg = TrainConfig(
+            total_iters=int(args.post_polish_iters),
+            stage1_iters=0,
+            sh_degree=model.sh_degree,
+            lambda_scale_reg=0.0,
+            lambda_aniso=float(args.lambda_aniso),
+            rasterize_mode=str(args.rasterize_mode),
+            use_selective_adam=True,
+            consistent_scene_scale=(args.camera_mode == "cubemap"),
+            seed=int(args.seed),
+        )
+        trainer = TemporalFisheyeGSTrainer(cfg, device=args.device)
+        pol_res = trainer.polish_model(
+            model,
+            dataset,
+            iters=int(args.post_polish_iters),
+            lambda_aniso=float(args.lambda_aniso),
+        )
+        model = pol_res.model
+        polish_s = pol_res.train_time_s
+        peak_vram = pol_res.peak_vram_mb
+        # Re-enforce opacity/anisotropy ceiling after polish
+        with torch.no_grad():
+            opa = model.activated_opacities()
+            sc = model.activated_scales()
+            aniso = sc.max(dim=-1).values / torch.clamp(sc.min(dim=-1).values, min=1e-6)
+            keep2 = (opa >= float(args.min_opacity)) & (aniso <= float(args.max_anisotropy))
+            if int(keep2.sum().item()) > 100:
+                dropped_post = int((~keep2).sum().item())
+                model = apply_visdom_mask_to_model(model, keep2)
+                report["pruned_post_polish"] = dropped_post
+                report["kept_after_polish"] = model.num_gaussians
+
+    comp_path = out_dir / "eval_comparison.jpg"
+    eval_summary = evaluate_heldout(
+        model,
+        dataset,
+        out_comparison_path=comp_path,
+        active_sh_degree=model.sh_degree,
+        with_ut=False,
+        rasterize_mode=str(args.rasterize_mode),
+        device=args.device,
+    )
+    print(
+        f"[Q4] Held-out eval ({eval_summary.num_views} views): "
+        f"mean_PSNR={eval_summary.mean_psnr_db:.2f} dB "
+        f"(min={eval_summary.min_psnr_db:.2f}, max={eval_summary.max_psnr_db:.2f}) | "
+        f"mean_SSIM={eval_summary.mean_ssim:.4f}",
+        flush=True,
+    )
+
+    ply_meta = export_ply(model, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
+    splat_meta = export_splat(model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
+    path_meta = export_path_json(pm, out_dir / "path.json")
+    export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
+    total_s = round(time.perf_counter() - t0, 3)
+
+    dataset_name = m1.source_files[0].file_name if m1.source_files else manifest_path.parent.name
+    bench = BenchmarkRecord(
+        run_id=out_dir.name,
+        dataset=dataset_name,
+        frame_count=len(pm.poses),
+        slice_start_s=m1.slice_start_s,
+        slice_end_s=m1.slice_end_s,
+        stage_times=StageTimes(
+            depth_s=float(dm.depth_s),
+            pose_s=float(pm.stats.elapsed_s),
+            opt_s=round(float(report["elapsed_s"]) + polish_s, 3),
+            export_s=0.0,
+            total_s=total_s,
+        ),
+        quality=QualityMetrics(
+            psnr_onpath_db=eval_summary.mean_psnr_db,
+            ssim_onpath=eval_summary.mean_ssim,
+        ),
+        trajectory=TrajectoryMetrics(
+            path_closure_horiz_m=pm.stats.path_closure_horiz_m,
+            path_closure_vert_m=pm.stats.path_closure_vert_m,
+            rot_consistency_deg=pm.stats.rot_consistency_deg,
+            reproj_error_px=pm.stats.mean_reproj_px,
+        ),
+        gaussian_count=int(ply_meta["num_gaussians"]),
+        export_size_mb=export_size_mb,
+        peak_vram_mb=round(peak_vram, 2),
+        notes=f"Q4 render-weight prune + {args.post_polish_iters}-iter polish from {ply_path.parent.name}",
+    )
+    save_benchmark(bench, out_dir / "train_benchmark.json")
+    report_payload = {
+        "source_ply": str(ply_path),
+        "prune_report": report,
+        "eval_summary": asdict(eval_summary),
+        "exported_gaussians": int(ply_meta["num_gaussians"]),
+        "polish_s": polish_s,
+        "total_s": total_s,
+        "peak_vram_mb": round(peak_vram, 2),
+        "path_frames": path_meta["frame_count"],
+    }
+    (out_dir / "prune_report.json").write_text(json.dumps(report_payload, indent=2, allow_nan=False), encoding="utf-8")
+    print(f"[Q4] Done in {total_s:.2f}s -> {out_dir}", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -272,9 +476,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--reset-every", type=int, default=3000, help="Opacity reset interval in Stage 2 (default: 3000)")
     p_run.add_argument("--min-opacity", type=float, default=0.02, help="Min opacity for export filtering (default: 0.02)")
     p_run.add_argument("--vram-limit-mb", type=float, default=7200.0, help="Hard CUDA VRAM ceiling in MiB (default: 7200)")
+    p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=False, help="Enable per-keyframe affine exposure compensation (default: False)")
+    p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap)")
+    p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
+    p_run.add_argument("--prune-min-opacity", type=float, default=0.05, help="Min opacity for haze pruning (default: 0.05)")
+    p_run.add_argument("--prune-max-anisotropy", type=float, default=25.0, help="Max scale anisotropy ratio for needle pruning (default: 25.0)")
+    p_run.add_argument("--post-prune-polish", type=int, default=1500, help="Post-prune polish iters (default: 1500)")
     p_run.add_argument("--device", default="cuda:0", help="Compute device (default: cuda:0)")
     p_run.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     p_run.set_defaults(func=cmd_run)
+
+    p_prune = sub.add_parser("prune", help="Prune an existing splat.ply by exact blending-weight support, haze & anisotropy")
+    p_prune.add_argument("--ply", required=True, help="Input splat.ply path")
+    p_prune.add_argument("--manifest", required=True, help="Path to M1 manifest.json")
+    p_prune.add_argument("--depth", required=True, help="Path to M2 depth_manifest.json")
+    p_prune.add_argument("--poses", required=True, help="Path to M3 poses.json")
+    p_prune.add_argument("--out", required=True, help="Output directory")
+    p_prune.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap")
+    p_prune.add_argument("--work-res", type=int, default=960)
+    p_prune.add_argument("--max-train-kfs", type=int, default=55)
+    p_prune.add_argument("--min-views", type=int, default=2)
+    p_prune.add_argument("--min-opacity", type=float, default=0.05)
+    p_prune.add_argument("--max-anisotropy", type=float, default=25.0)
+    p_prune.add_argument("--downscale", type=int, default=2)
+    p_prune.add_argument("--post-polish-iters", type=int, default=1500)
+    p_prune.add_argument("--lambda-aniso", type=float, default=0.003)
+    p_prune.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default="antialiased")
+    p_prune.add_argument("--cache-items", type=int, default=450)
+    p_prune.add_argument("--device", default="cuda:0")
+    p_prune.add_argument("--seed", type=int, default=42)
+    p_prune.set_defaults(func=cmd_prune)
     return parser
 
 

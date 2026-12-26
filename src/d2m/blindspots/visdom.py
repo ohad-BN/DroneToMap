@@ -263,3 +263,133 @@ def load_ply_to_gaussian_model(
         shN=torch.from_numpy(shN_np).to(dev),
         sh_degree=sh_degree,
     )
+
+
+def prune_by_render_weight(
+    model: GaussianModel,
+    dataset: Any,
+    *,
+    min_views: int = 2,
+    rel_thresh: float = 0.1,
+    min_px: float = 0.5,
+    downscale: int = 2,
+    min_opacity: float = 0.05,
+    max_anisotropy: float = 25.0,
+    rasterize_mode: str = "antialiased",
+    device: str | torch.device = "cuda:0",
+) -> tuple[torch.Tensor, dict[str, Any]]:
+    """Exact per-Gaussian pixel blending-weight support pruning + haze/needle cleanup.
+
+    Inspired by ``drone360.prune``: renders each training view at half resolution with a scalar
+    color ``w = 1`` and measures each Gaussian's total pixel contribution ``d(sum(img))/dw``.
+    """
+    import gsplat  # type: ignore
+
+    t0 = time.perf_counter()
+    dev = torch.device(device)
+    n = model.num_gaussians
+    if n == 0:
+        empty = torch.zeros((0,), dtype=torch.bool, device=model.device)
+        return empty, {
+            "total_before": 0,
+            "kept": 0,
+            "pruned_low_support": 0,
+            "pruned_low_opacity": 0,
+            "pruned_high_aniso": 0,
+            "support_histogram": {},
+            "elapsed_s": 0.0,
+        }
+
+    train_views = list(dataset.train_views)
+    ds_factor = max(1, int(downscale))
+
+    with torch.no_grad():
+        means = model.means.detach().to(dev)
+        quats = model.activated_quats().detach().to(dev)
+        scales = model.activated_scales().detach().to(dev)
+        opacities = model.activated_opacities().detach().to(dev)
+        wmax = torch.zeros((n,), dtype=torch.float32, device=dev)
+        support = torch.zeros((n,), dtype=torch.int32, device=dev)
+
+    def _view_weights(sample: Any) -> torch.Tensor:
+        h_full, w_full = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+        h_ds = max(64, h_full // ds_factor)
+        w_ds = max(64, w_full // ds_factor)
+        sx = float(w_ds) / float(w_full)
+        sy = float(h_ds) / float(h_full)
+        K_ds = sample.K.to(dev).clone()
+        K_ds[:, 0, 0] *= sx
+        K_ds[:, 0, 2] *= sx
+        K_ds[:, 1, 1] *= sy
+        K_ds[:, 1, 2] *= sy
+        cam_model = str(getattr(sample, "camera_model", "fisheye"))
+        w = torch.ones((n, 1), dtype=torch.float32, device=dev, requires_grad=True)
+        with torch.enable_grad():
+            renders, _alphas, _meta = gsplat.rasterization(
+                means=means,
+                quats=quats,
+                scales=scales,
+                opacities=opacities,
+                colors=w,
+                viewmats=sample.viewmat.to(dev),
+                Ks=K_ds,
+                width=w_ds,
+                height=h_ds,
+                sh_degree=None,
+                packed=False,
+                camera_model=cam_model,
+                rasterize_mode=rasterize_mode,
+                render_mode="RGB",
+            )
+            renders.sum().backward()
+        if w.grad is None:
+            return torch.zeros((n,), dtype=torch.float32, device=dev)
+        return w.grad[:, 0].detach()
+
+    # Pass 1: maximum blending weight per Gaussian across all training views
+    for kf_pos, view_id in train_views:
+        sample = dataset.get_view(kf_pos, view_id, device=dev, need_depth=False)
+        wi = _view_weights(sample)
+        wmax = torch.maximum(wmax, wi)
+
+    # Pass 2: count views contributing >= rel_thresh * wmax and >= min_px
+    thresh_map = torch.clamp(wmax * float(rel_thresh), min=float(min_px))
+    for kf_pos, view_id in train_views:
+        sample = dataset.get_view(kf_pos, view_id, device=dev, need_depth=False)
+        wi = _view_weights(sample)
+        support += (wi >= thresh_map).to(dtype=torch.int32)
+
+    low_support = support < int(min_views)
+    low_opacity = opacities < float(min_opacity)
+    aniso = scales.max(dim=-1).values / torch.clamp(scales.min(dim=-1).values, min=1e-6)
+    high_aniso = aniso > float(max_anisotropy)
+    keep_mask = ~(low_support | low_opacity | high_aniso)
+
+    min_keep = min(n, max(100, int(round(0.05 * n))))
+    if int(keep_mask.sum().item()) < min_keep:
+        score = opacities * (support.float() + 1.0)
+        top_idx = torch.topk(score, k=min_keep, largest=True).indices
+        keep_mask = torch.zeros((n,), dtype=torch.bool, device=dev)
+        keep_mask[top_idx] = True
+
+    hist = {
+        "0": int((support == 0).sum().item()),
+        "1": int((support == 1).sum().item()),
+        "2": int((support == 2).sum().item()),
+        "3-4": int(((support >= 3) & (support <= 4)).sum().item()),
+        "5+": int((support >= 5).sum().item()),
+    }
+    report = {
+        "total_before": n,
+        "kept": int(keep_mask.sum().item()),
+        "pruned_low_support": int(low_support.sum().item()),
+        "pruned_low_opacity": int(low_opacity.sum().item()),
+        "pruned_high_aniso": int(high_aniso.sum().item()),
+        "support_histogram": hist,
+        "min_views": int(min_views),
+        "min_opacity": float(min_opacity),
+        "max_anisotropy": float(max_anisotropy),
+        "downscale": ds_factor,
+        "elapsed_s": round(time.perf_counter() - t0, 3),
+    }
+    return keep_mask.to(device=model.device), report
