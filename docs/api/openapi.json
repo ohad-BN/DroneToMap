@@ -1,0 +1,1627 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DroneToMap 360MoreBetter API",
+    "description": "FastAPI REST & WebSocket service for raw DJI .OSV ingestion, single-GPU VRAM-locked 3DGS job orchestration, and live CUDA foveated rendering.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get Health",
+        "operationId": "get_health_api_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/datasets": {
+      "get": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Get Datasets",
+        "operationId": "get_datasets_api_datasets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DatasetItem"
+                  },
+                  "type": "array",
+                  "title": "Response Get Datasets Api Datasets Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/datasets/upload": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Upload Dataset",
+        "operationId": "upload_dataset_api_datasets_upload_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_dataset_api_datasets_upload_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/osv/inspect": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Inspect Osv",
+        "operationId": "inspect_osv_api_osv_inspect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OSVInspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OSVInspectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List Jobs",
+        "operationId": "list_jobs_api_jobs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobRecord"
+                  },
+                  "type": "array",
+                  "title": "Response List Jobs Api Jobs Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Create Job",
+        "operationId": "create_job_api_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Get Job",
+        "operationId": "get_job_api_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/logs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Get Job Logs",
+        "operationId": "get_job_logs_api_jobs__job_id__logs_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 5000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Lines"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobLogsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Cancel Job",
+        "operationId": "cancel_job_api_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/resume": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Resume Job",
+        "operationId": "resume_job_api_jobs__job_id__resume_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/artifacts": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List Job Artifacts",
+        "operationId": "list_job_artifacts_api_jobs__job_id__artifacts_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArtifactItem"
+                  },
+                  "title": "Response List Job Artifacts Api Jobs  Job Id  Artifacts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/artifacts/{name}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Download Job Artifact",
+        "operationId": "download_job_artifact_api_jobs__job_id__artifacts__name__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/compare/e6": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Compare Job To E6",
+        "operationId": "compare_job_to_e6_api_jobs__job_id__compare_e6_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Compare Job To E6 Api Jobs  Job Id  Compare E6 Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/path": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Path",
+        "operationId": "get_viewer_path_api_viewer__job_id__path_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Viewer Path Api Viewer  Job Id  Path Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/render": {
+      "post": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Render Viewer Frame",
+        "operationId": "render_viewer_frame_api_viewer__job_id__render_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewerRenderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/release": {
+      "post": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Release Viewer Session",
+        "operationId": "release_viewer_session_api_viewer__job_id__release_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerReleaseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ArtifactItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "size_bytes",
+          "content_type"
+        ],
+        "title": "ArtifactItem",
+        "description": "Allowlisted downloadable artifact belonging to a job or imported run."
+      },
+      "Body_upload_dataset_api_datasets_upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_dataset_api_datasets_upload_post"
+      },
+      "DatasetItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "uploads",
+              "data_dir"
+            ],
+            "title": "Source"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "size_mb": {
+            "type": "number",
+            "title": "Size Mb"
+          },
+          "modified_ts": {
+            "type": "number",
+            "title": "Modified Ts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "source",
+          "size_bytes",
+          "size_mb",
+          "modified_ts"
+        ],
+        "title": "DatasetItem",
+        "description": "Metadata for a discovered raw DJI ``.OSV`` clip."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "cuda_available": {
+            "type": "boolean",
+            "title": "Cuda Available"
+          },
+          "gpu_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Name"
+          },
+          "vram_total_mb": {
+            "type": "number",
+            "title": "Vram Total Mb"
+          },
+          "vram_allocated_mb": {
+            "type": "number",
+            "title": "Vram Allocated Mb"
+          },
+          "vram_reserved_mb": {
+            "type": "number",
+            "title": "Vram Reserved Mb"
+          },
+          "vram_free_mb": {
+            "type": "number",
+            "title": "Vram Free Mb"
+          },
+          "vram_hard_limit_mb": {
+            "type": "number",
+            "title": "Vram Hard Limit Mb"
+          },
+          "gsplat_opacity_reset_status": {
+            "type": "string",
+            "title": "Gsplat Opacity Reset Status"
+          },
+          "gsplat_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gsplat Version"
+          },
+          "cache_dir": {
+            "type": "string",
+            "title": "Cache Dir"
+          },
+          "cache_ascii_clean": {
+            "type": "boolean",
+            "title": "Cache Ascii Clean"
+          },
+          "active_gpu_owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Gpu Owner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cuda_available",
+          "gpu_name",
+          "vram_total_mb",
+          "vram_allocated_mb",
+          "vram_reserved_mb",
+          "vram_free_mb",
+          "vram_hard_limit_mb",
+          "gsplat_opacity_reset_status",
+          "gsplat_version",
+          "cache_dir",
+          "cache_ascii_clean",
+          "active_gpu_owner"
+        ],
+        "title": "HealthResponse",
+        "description": "System, CUDA VRAM, gsplat patch, cache, and GPU mutex status."
+      },
+      "JobCreateRequest": {
+        "properties": {
+          "dataset_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Dataset Name"
+          },
+          "slice_start_s": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Slice Start S",
+            "default": 10.0
+          },
+          "slice_end_s": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Slice End S",
+            "default": 40.0
+          },
+          "work_res": {
+            "type": "integer",
+            "maximum": 2048.0,
+            "minimum": 256.0,
+            "title": "Work Res",
+            "default": 768
+          },
+          "max_gaussians": {
+            "type": "integer",
+            "maximum": 5000000.0,
+            "minimum": 1000.0,
+            "title": "Max Gaussians",
+            "default": 600000
+          },
+          "repair_blindspots": {
+            "type": "boolean",
+            "title": "Repair Blindspots",
+            "default": true
+          },
+          "repair_backend": {
+            "type": "string",
+            "enum": [
+              "telea_depth",
+              "none",
+              "auto",
+              "difix"
+            ],
+            "title": "Repair Backend",
+            "default": "telea_depth"
+          },
+          "mock_mode": {
+            "type": "boolean",
+            "title": "Mock Mode",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset_name"
+        ],
+        "title": "JobCreateRequest",
+        "description": "Request payload to enqueue a new M1->M6 pipeline job."
+      },
+      "JobLogsResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "lines"
+        ],
+        "title": "JobLogsResponse",
+        "description": "Tail of worker stdout/stderr log lines for a job."
+      },
+      "JobRecord": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "dataset_name": {
+            "type": "string",
+            "title": "Dataset Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "default": "queued"
+          },
+          "current_stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "extract",
+                  "depth",
+                  "pose",
+                  "train",
+                  "blindspots",
+                  "render_bench"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Stage"
+          },
+          "progress_pct": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress Pct",
+            "default": 0.0
+          },
+          "created_ts": {
+            "type": "number",
+            "title": "Created Ts"
+          },
+          "updated_ts": {
+            "type": "number",
+            "title": "Updated Ts"
+          },
+          "started_ts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started Ts"
+          },
+          "finished_ts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished Ts"
+          },
+          "peak_vram_mb": {
+            "type": "number",
+            "title": "Peak Vram Mb",
+            "default": 0.0
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only",
+            "default": false
+          },
+          "source_run_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Dir"
+          },
+          "mock_mode": {
+            "type": "boolean",
+            "title": "Mock Mode",
+            "default": false
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobCreateRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/StageCheckpoint"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "dataset_name",
+          "created_ts",
+          "updated_ts"
+        ],
+        "title": "JobRecord",
+        "description": "Persistent job record stored atomically under ``<jobs_dir>/<job_id>/job.json``."
+      },
+      "OSVInspectRequest": {
+        "properties": {
+          "dataset_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Dataset Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset_name"
+        ],
+        "title": "OSVInspectRequest",
+        "description": "Request body for ``POST /api/osv/inspect``."
+      },
+      "OSVInspectResponse": {
+        "properties": {
+          "dataset_name": {
+            "type": "string",
+            "title": "Dataset Name"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "uploads",
+              "data_dir"
+            ],
+            "title": "Source"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "size_mb": {
+            "type": "number",
+            "title": "Size Mb"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "format_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Name"
+          },
+          "stream_count": {
+            "type": "integer",
+            "title": "Stream Count"
+          },
+          "video_fisheye_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Video Fisheye Indices"
+          },
+          "cam_meta_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Cam Meta Indices"
+          },
+          "cam_dbgi_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Cam Dbgi Indices"
+          },
+          "cam_camd_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Cam Camd Indices"
+          },
+          "thumbnail_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Thumbnail Indices"
+          },
+          "has_gps_or_meta": {
+            "type": "boolean",
+            "title": "Has Gps Or Meta"
+          },
+          "streams": {
+            "items": {
+              "$ref": "#/components/schemas/OSVStreamSummary"
+            },
+            "type": "array",
+            "title": "Streams"
+          },
+          "anomalies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Anomalies"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset_name",
+          "source",
+          "file_name",
+          "size_bytes",
+          "size_mb",
+          "stream_count",
+          "video_fisheye_indices",
+          "cam_meta_indices",
+          "cam_dbgi_indices",
+          "cam_camd_indices",
+          "thumbnail_indices",
+          "has_gps_or_meta",
+          "streams",
+          "anomalies"
+        ],
+        "title": "OSVInspectResponse",
+        "description": "Summary returned by ``POST /api/osv/inspect`` wrapping M1 ``probe_osv_file``."
+      },
+      "OSVStreamSummary": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "codec_type": {
+            "type": "string",
+            "title": "Codec Type"
+          },
+          "codec_name": {
+            "type": "string",
+            "title": "Codec Name"
+          },
+          "codec_tag": {
+            "type": "string",
+            "title": "Codec Tag"
+          },
+          "handler_name": {
+            "type": "string",
+            "title": "Handler Name"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "r_frame_rate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "R Frame Rate"
+          },
+          "nb_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nb Frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "codec_type",
+          "codec_name",
+          "codec_tag",
+          "handler_name"
+        ],
+        "title": "OSVStreamSummary",
+        "description": "Normalized summary for a single container stream reported by ``ffprobe``."
+      },
+      "StageCheckpoint": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "extract",
+              "depth",
+              "pose",
+              "train",
+              "blindspots",
+              "render_bench"
+            ],
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status",
+            "default": "pending"
+          },
+          "started_ts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started Ts"
+          },
+          "finished_ts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished Ts"
+          },
+          "elapsed_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed S"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "peak_vram_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Vram Mb"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "output_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Dir"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "StageCheckpoint",
+        "description": "Execution state for a single pipeline stage inside a job."
+      },
+      "UploadResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source": {
+            "type": "string",
+            "const": "uploads",
+            "title": "Source",
+            "default": "uploads"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "size_mb": {
+            "type": "number",
+            "title": "Size Mb"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "size_bytes",
+          "size_mb"
+        ],
+        "title": "UploadResponse",
+        "description": "Result of a streamed ``.OSV`` upload."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "ViewerReleaseResponse": {
+        "properties": {
+          "released": {
+            "type": "boolean",
+            "title": "Released"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "vram_allocated_mb": {
+            "type": "number",
+            "title": "Vram Allocated Mb"
+          }
+        },
+        "type": "object",
+        "required": [
+          "released",
+          "job_id",
+          "vram_allocated_mb"
+        ],
+        "title": "ViewerReleaseResponse",
+        "description": "Result of explicitly releasing an active viewer GPU session."
+      },
+      "ViewerRenderRequest": {
+        "properties": {
+          "t_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T S"
+          },
+          "viewmat": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Viewmat"
+          },
+          "camera_mode": {
+            "type": "string",
+            "enum": [
+              "fpv",
+              "chase",
+              "overview",
+              "free"
+            ],
+            "title": "Camera Mode",
+            "default": "fpv"
+          },
+          "width": {
+            "type": "integer",
+            "maximum": 3840.0,
+            "minimum": 64.0,
+            "title": "Width",
+            "default": 1280
+          },
+          "height": {
+            "type": "integer",
+            "maximum": 2160.0,
+            "minimum": 64.0,
+            "title": "Height",
+            "default": 720
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "balanced",
+              "aggressive"
+            ],
+            "title": "Mode",
+            "default": "balanced"
+          },
+          "fov_deg": {
+            "type": "number",
+            "exclusiveMaximum": 160.0,
+            "exclusiveMinimum": 10.0,
+            "title": "Fov Deg",
+            "default": 70.0
+          },
+          "gaze_xy": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Gaze Xy",
+            "default": [
+              0.5,
+              0.5
+            ]
+          },
+          "debug_ring": {
+            "type": "boolean",
+            "title": "Debug Ring",
+            "default": false
+          },
+          "fmt": {
+            "type": "string",
+            "enum": [
+              "jpeg",
+              "webp"
+            ],
+            "title": "Fmt",
+            "default": "jpeg"
+          },
+          "quality": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 10.0,
+            "title": "Quality",
+            "default": 85
+          }
+        },
+        "type": "object",
+        "title": "ViewerRenderRequest",
+        "description": "Frozen frame-render request schema for M7.P4 REST and WebSocket viewer endpoints."
+      }
+    }
+  }
+}
