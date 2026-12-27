@@ -258,6 +258,54 @@ def _inpaint_hole_depth(depth_np: np.ndarray, hole_mask: np.ndarray, active_mask
     return np.clip(out, 1.5, 40.0).astype(np.float32)
 
 
+def _unproject_pinhole_to_world(
+    rgb_u8: np.ndarray,
+    depth_m: np.ndarray,
+    viewmat: np.ndarray,
+    K: np.ndarray,
+    mask: np.ndarray,
+    *,
+    stride: int = 12,
+    min_depth_m: float = 1.2,
+    max_depth_m: float = 45.0,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Unproject pinhole z-depth pixels directly into world coordinates."""
+    rgb_t = torch.from_numpy(rgb_u8).to(device=device, dtype=torch.float32)
+    if rgb_t.max().item() > 1.5:
+        rgb_t = rgb_t / 255.0
+    rgb_t = rgb_t.clamp(0.0, 1.0)
+    d_t = torch.from_numpy(np.asarray(depth_m, dtype=np.float32)).to(device=device)
+    m_t = torch.from_numpy(np.asarray(mask, dtype=bool)).to(device=device)
+    vm = torch.from_numpy(np.asarray(viewmat, dtype=np.float32)).to(device=device)
+    K_t = np.asarray(K, dtype=np.float32)
+    fx = float(K_t[0, 0])
+    fy = float(K_t[1, 1])
+    cx = float(K_t[0, 2])
+    cy = float(K_t[1, 2])
+
+    h, w = d_t.shape[:2]
+    step = max(1, int(stride))
+    grid_mask = torch.zeros((h, w), dtype=torch.bool, device=device)
+    grid_mask[::step, ::step] = True
+    valid = m_t & grid_mask & torch.isfinite(d_t) & (d_t >= min_depth_m) & (d_t <= max_depth_m)
+    ys, xs = torch.nonzero(valid, as_tuple=True)
+    if len(xs) == 0:
+        empty3 = torch.zeros((0, 3), dtype=torch.float32, device=device)
+        return empty3, empty3, empty3
+
+    d_sel = d_t[ys, xs]
+    x_c = (xs.float() - cx) / max(fx, 1e-6) * d_sel
+    y_c = (ys.float() - cy) / max(fy, 1e-6) * d_sel
+    pts_c = torch.stack([x_c, y_c, d_sel], dim=-1)
+    R_cw = vm[:3, :3]
+    t_cw = vm[:3, 3]
+    pts_w = (pts_c - t_cw.unsqueeze(0)) @ R_cw
+    s_iso = torch.clamp(d_sel * (step / max(fx, 1.0)) * 0.35, min=2e-3, max=0.20)
+    scales_lin = s_iso.unsqueeze(-1).expand(-1, 3).contiguous()
+    return pts_w.contiguous(), rgb_t[ys, xs].contiguous(), scales_lin
+
+
 def run_decoupled_tier2_repair(
     model: GaussianModel,
     dataset: Any,
@@ -284,8 +332,13 @@ def run_decoupled_tier2_repair(
     sh_deg = model.sh_degree if active_sh_degree is None else min(int(active_sh_degree), model.sh_degree)
     width = int(getattr(dataset, "width", dataset.cameras.width))
     height = int(getattr(dataset, "height", dataset.cameras.height))
-    fov_frac = float(getattr(dataset.cameras, "fov_valid_frac", 0.94))
-    active_mask_np = active_circle_mask(width, height, valid_frac=fov_frac)
+    probe_cam_model = str(getattr(probes[0], "camera_model", getattr(dataset, "camera_model", "fisheye"))) if probes else str(getattr(dataset, "camera_model", "fisheye"))
+    is_pinhole_probe = probe_cam_model == "pinhole"
+    if is_pinhole_probe:
+        active_mask_np = np.ones((height, width), dtype=bool)
+    else:
+        fov_frac = float(getattr(dataset.cameras, "fov_valid_frac", 0.94))
+        active_mask_np = active_circle_mask(width, height, valid_frac=fov_frac)
     active_px = max(int(active_mask_np.sum()), 1)
 
     backend_obj = select_repair_backend(backend, device=str(dev))
@@ -306,10 +359,12 @@ def run_decoupled_tier2_repair(
                 vm = torch.from_numpy(p.viewmat).to(device=dev, dtype=torch.float32).unsqueeze(0)
                 K_t = torch.from_numpy(p.K).to(device=dev, dtype=torch.float32).unsqueeze(0)
                 rad_t = torch.from_numpy(p.radial).to(device=dev, dtype=torch.float32).unsqueeze(0)
+                p_cam = str(getattr(p, "camera_model", probe_cam_model))
                 rgb, alpha, depth, _m = render_fisheye(
                     means=means, quats=quats, scales=scales, opacities=opas, colors=cols,
                     viewmat=vm, K=K_t, width=width, height=height,
-                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False, render_mode="RGB+ED",
+                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False,
+                    camera_model=p_cam, render_mode="RGB+ED",
                 )
                 hole_t = active_mask_t & (alpha < float(alpha_hole_thresh))
                 h_frac = float(hole_t.sum().item()) / float(active_px)
@@ -403,18 +458,32 @@ def run_decoupled_tier2_repair(
             if cap <= 0:
                 break
             p: OffPathProbe = item["probe"]
-            new_xyz, new_rgb, new_scales = unproject_frame_to_world(
-                item["repaired_u8"],
-                item["depth_filled"],
-                p.viewmat,
-                p.K,
-                p.radial,
-                item["hole_mask"],
-                stride=12,
-                min_depth_m=1.2,
-                max_depth_m=45.0,
-                device=dev,
-            )
+            p_cam = str(getattr(p, "camera_model", probe_cam_model))
+            if p_cam == "pinhole":
+                new_xyz, new_rgb, new_scales = _unproject_pinhole_to_world(
+                    item["repaired_u8"],
+                    item["depth_filled"],
+                    p.viewmat,
+                    p.K,
+                    item["hole_mask"],
+                    stride=12,
+                    min_depth_m=1.2,
+                    max_depth_m=45.0,
+                    device=dev,
+                )
+            else:
+                new_xyz, new_rgb, new_scales = unproject_frame_to_world(
+                    item["repaired_u8"],
+                    item["depth_filled"],
+                    p.viewmat,
+                    p.K,
+                    p.radial,
+                    item["hole_mask"],
+                    stride=12,
+                    min_depth_m=1.2,
+                    max_depth_m=45.0,
+                    device=dev,
+                )
             if len(new_xyz) > cap:
                 gen = torch.Generator(device=dev).manual_seed(seed + idx)
                 sel = torch.randperm(len(new_xyz), generator=gen, device=dev)[:cap]
@@ -426,7 +495,11 @@ def run_decoupled_tier2_repair(
             from d2m.gs.trainer import _assert_finite_model, _colors_from_params, build_optimizers
 
             params = model.to_param_dict()
-            optimizers = build_optimizers(params, scene_scale=scene_scale)
+            optimizers = build_optimizers(
+                params,
+                scene_scale=scene_scale,
+                consistent_scale=is_pinhole_probe,
+            )
             optimizers["means"].param_groups[0]["lr"] *= 0.5
             k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
@@ -453,10 +526,12 @@ def run_decoupled_tier2_repair(
 
                 if use_repair:
                     rt = rng.choice(repair_tensors)
+                    rt_cam = str(getattr(rt["probe"], "camera_model", probe_cam_model))
                     pred_rgb, _a, _d, _m = render_fisheye(
                         means=params["means"], quats=quats, scales=scales_lin, opacities=opas, colors=colors,
                         viewmat=rt["viewmat"], K=rt["K"], width=width, height=height,
-                        sh_degree=sh_deg, radial_coeffs=rt["radial"], with_ut=False, render_mode="RGB+ED",
+                        sh_degree=sh_deg, radial_coeffs=rt["radial"], with_ut=False,
+                        camera_model=rt_cam, render_mode="RGB+ED",
                     )
                     # Low-weight supervision strictly inside repaired hole mask (+ soft seam ring).
                     photo_loss, _l1, _ss = masked_photometric_loss(pred_rgb, rt["rgb"], rt["mask"], lambda_ssim=0.2)
@@ -468,12 +543,20 @@ def run_decoupled_tier2_repair(
                         if is_streaming
                         else dataset.get_view(v_kf, v_lens, device=dev)
                     )
+                    s_cam = str(getattr(sample, "camera_model", probe_cam_model))
                     pred_rgb, _a, _d, _m = render_fisheye(
                         means=params["means"], quats=quats, scales=scales_lin, opacities=opas, colors=colors,
                         viewmat=sample.viewmat, K=sample.K, width=int(sample.rgb.shape[1]), height=int(sample.rgb.shape[0]),
-                        sh_degree=sh_deg, radial_coeffs=sample.radial, with_ut=False, render_mode="RGB+ED",
+                        sh_degree=sh_deg, radial_coeffs=sample.radial, with_ut=False,
+                        camera_model=s_cam, render_mode="RGB+ED",
                     )
-                    photo_loss, _l1, _ss = masked_photometric_loss(pred_rgb, sample.rgb, sample.mask, lambda_ssim=0.2)
+                    photo_loss, _l1, _ss = masked_photometric_loss(
+                        pred_rgb,
+                        sample.rgb,
+                        sample.mask,
+                        lambda_ssim=0.2,
+                        all_valid=bool(getattr(sample, "all_valid_mask", False)),
+                    )
                     loss = photo_loss + 0.005 * F.relu(scales_lin - 0.25).mean()
 
                 if not bool(torch.isfinite(loss).item()):
@@ -501,10 +584,12 @@ def run_decoupled_tier2_repair(
                 vm = torch.from_numpy(p.viewmat).to(device=dev, dtype=torch.float32).unsqueeze(0)
                 K_t = torch.from_numpy(p.K).to(device=dev, dtype=torch.float32).unsqueeze(0)
                 rad_t = torch.from_numpy(p.radial).to(device=dev, dtype=torch.float32).unsqueeze(0)
+                p_cam = str(getattr(p, "camera_model", probe_cam_model))
                 _rgb, alpha, _d, _m = render_fisheye(
                     means=means, quats=quats, scales=scales, opacities=opas, colors=cols,
                     viewmat=vm, K=K_t, width=width, height=height,
-                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False, render_mode="RGB+ED",
+                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False,
+                    camera_model=p_cam, render_mode="RGB+ED",
                 )
                 after_holes.append(float((active_mask_t & (alpha < float(alpha_hole_thresh))).sum().item()) / float(active_px))
                 after_alphas.append(float(alpha[active_mask_t].mean().item()))

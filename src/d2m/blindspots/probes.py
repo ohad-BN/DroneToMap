@@ -43,6 +43,7 @@ class OffPathProbe:
     viewmat: np.ndarray  # [4, 4] float32
     K: np.ndarray        # [3, 3] float32
     radial: np.ndarray   # [4] float32
+    camera_model: str = "fisheye"
 
 
 def _shift_w2c(w2c: np.ndarray, delta_w: np.ndarray) -> np.ndarray:
@@ -82,11 +83,28 @@ def generate_offpath_probes(
     *,
     offsets_m: tuple[float, ...] = (0.75, 1.5, 2.5, 4.0),
     max_probes: int = 24,
+    camera_model: str = "fisheye",
+    width: int | None = None,
+    height: int | None = None,
+    fov_deg: float = 90.0,
 ) -> list[OffPathProbe]:
     """Generate lateral, vertical & diagonal virtual off-path camera probes around the flight path."""
     n_kf = len(cameras.frame_idx)
     if n_kf == 0 or max_probes <= 0 or not offsets_m:
         return []
+
+    cam_m = str(camera_model)
+    if cam_m == "pinhole":
+        w = int(width) if width is not None else int(cameras.width)
+        h = int(height) if height is not None else int(cameras.height)
+        f = float(w) * 0.5 / max(math.tan(math.radians(float(fov_deg)) * 0.5), 1e-6)
+        cx = (float(w) - 1.0) * 0.5
+        cy = (float(h) - 1.0) * 0.5
+        probe_K = np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]], dtype=np.float32)
+        probe_rad = np.zeros((4,), dtype=np.float32)
+    else:
+        probe_K = cameras.K.copy()
+        probe_rad = cameras.radial_coeffs.copy()
 
     positions = list(kf_positions) if kf_positions else list(range(n_kf))
     centers = _camera_centers(cameras.w2c_bot)
@@ -132,8 +150,9 @@ def generate_offpath_probes(
                     offset_vec_w=(float(delta_w[0]), float(delta_w[1]), float(delta_w[2])),
                     bin_label=distance_bin_label(off),
                     viewmat=vm,
-                    K=cameras.K.copy(),
-                    radial=cameras.radial_coeffs.copy(),
+                    K=probe_K.copy(),
+                    radial=probe_rad.copy(),
+                    camera_model=cam_m,
                 )
             )
     return probes
@@ -172,6 +191,7 @@ def detect_blindspots(
     active_sh_degree: int | None = None,
     out_grid_path: Path | str | None = None,
     max_grid_rows: int = 4,
+    camera_model: str | None = None,
     device: str | torch.device = "cuda:0",
 ) -> dict[str, Any]:
     """Render off-path probes, measure hole/depth-discontinuity blindspots, and write visual grid."""
@@ -203,6 +223,7 @@ def detect_blindspots(
             vm = torch.from_numpy(p.viewmat).to(device=dev, dtype=torch.float32).unsqueeze(0)
             K_t = torch.from_numpy(p.K).to(device=dev, dtype=torch.float32).unsqueeze(0)
             rad_t = torch.from_numpy(p.radial).to(device=dev, dtype=torch.float32).unsqueeze(0)
+            p_cam = str(camera_model or getattr(p, "camera_model", "fisheye"))
             rgb, alpha, depth, _meta = render_fisheye(
                 means=means,
                 quats=quats,
@@ -216,6 +237,7 @@ def detect_blindspots(
                 sh_degree=sh_deg,
                 radial_coeffs=rad_t,
                 with_ut=False,
+                camera_model=p_cam,
                 render_mode="RGB+ED",
             )
             hole_mask = mask_t & (alpha < float(alpha_hole_thresh))
@@ -417,6 +439,7 @@ def evaluate_offpath_distance_bins(
     active_sh_degree: int | None = None,
     probe_offset_m: float = 1.5,
     max_consistency_views: int = 8,
+    camera_model: str | None = None,
 ) -> dict[str, Any]:
     """Bin held-out eval views by distance to nearest train camera + compute 1.5 m warp consistency PSNR."""
     dev = torch.device(device)
@@ -450,6 +473,7 @@ def evaluate_offpath_distance_bins(
             b_label = distance_bin_label(min_dist)
 
             h, w = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+            s_cam = str(camera_model or getattr(sample, "camera_model", "fisheye"))
             pred_rgb, _a, _d, _m = render_fisheye(
                 means=means,
                 quats=quats,
@@ -463,6 +487,7 @@ def evaluate_offpath_distance_bins(
                 sh_degree=sh_deg,
                 radial_coeffs=sample.radial,
                 with_ut=False,
+                camera_model=s_cam,
                 render_mode="RGB+ED",
             )
             p_clamped = pred_rgb.clamp(0.0, 1.0)

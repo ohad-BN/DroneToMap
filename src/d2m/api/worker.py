@@ -610,25 +610,34 @@ class JobOrchestrator:
                     cmd += ["--nvme-cache-dir", str(train_dir / "crop_cache")]
             return cmd
         if stage_name == "blindspots":
-            return resolve_cli_command("d2m-blindspots", "d2m.cli.blindspots") + [
+            depth_manifest = depth_dir / "depth_manifest.json"
+            drone_mask_path = pose_dir / "drone_mask.npz"
+            cmd = resolve_cli_command("d2m-blindspots", "d2m.cli.blindspots") + [
                 "refine",
                 str(extract_dir / "manifest.json"),
-                "--depth",
-                str(depth_dir / "depth_manifest.json"),
                 "--poses",
                 str(pose_dir / "poses.json"),
                 "--out",
                 str(blindspots_dir),
                 "--base-run",
                 str(train_dir),
+                "--camera-mode",
+                req.camera_mode,
                 "--work-res",
-                str(req.work_res),
+                str(resolve_job_tier(req).m4_work_res if req.tier is not None else req.work_res),
                 "--max-gaussians",
-                str(req.max_gaussians),
+                str(resolve_job_tier(req).max_gaussians if req.tier is not None else req.max_gaussians),
+                "--hole-trigger",
+                "0.015",
                 "--repair-blindspots",
                 "--repair-backend",
                 req.repair_backend,
             ]
+            if req.camera_mode == "single_lens" and drone_mask_path.is_file():
+                cmd += ["--drone-mask-path", str(drone_mask_path)]
+            if depth_manifest.is_file():
+                cmd += ["--depth", str(depth_manifest)]
+            return cmd
         if stage_name == "render_bench":
             active_scene = self._active_scene_dir(job)
             return resolve_cli_command("d2m-render", "d2m.cli.render_foveated") + [
