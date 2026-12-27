@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -15,6 +16,13 @@ from typing import Any, Callable
 from d2m.api.schemas import JobCreateRequest, JobRecord, StageCheckpoint, StageName
 from d2m.api.settings import APISettings
 from d2m.api.store import JobStore
+from d2m.api.tiers import (
+    detect_host_ram_mb,
+    estimate_max_train_kfs,
+    estimate_ram_mb,
+    resolve_job_tier,
+    should_use_nvme_cache,
+)
 
 PIPELINE_STAGES: tuple[StageName, ...] = (
     "extract",
@@ -502,6 +510,7 @@ class JobOrchestrator:
         if stage_name == "extract":
             if dataset_path is None:
                 raise FileNotFoundError(f"Dataset path missing for '{job.dataset_name}'.")
+            tier = resolve_job_tier(req)
             return resolve_cli_command("osv-extract", "d2m.cli.osv_extract") + [
                 "extract",
                 str(dataset_path),
@@ -512,36 +521,52 @@ class JobOrchestrator:
                 "--end",
                 str(req.slice_end_s),
                 "--resize",
-                "2560",
+                str(tier.m1_resize),
                 "--no-plots",
             ]
         if stage_name == "depth":
+            tier = resolve_job_tier(req)
             return resolve_cli_command("d2m-warp", "d2m.cli.warp_demo") + [
                 "depth",
                 str(extract_dir / "manifest.json"),
                 "--out",
                 str(depth_dir),
                 "--work-res",
-                str(req.work_res),
+                str(tier.m3_work_res if req.tier is not None else req.work_res),
             ]
         if stage_name == "pose":
+            tier = resolve_job_tier(req)
             depth_manifest = depth_dir / "depth_manifest.json"
+            pose_res = tier.m3_work_res if req.tier is not None else min(int(req.work_res), 1024)
             cmd = resolve_cli_command("d2m-pose", "d2m.cli.pose_solve") + [
                 "solve",
                 str(extract_dir / "manifest.json"),
                 "--out",
                 str(pose_dir),
                 "--work-res",
-                str(min(int(req.work_res), 1024)),
+                str(pose_res),
             ]
             if depth_manifest.is_file():
                 cmd += ["--depth", str(depth_manifest)]
             return cmd
         if stage_name == "train":
+            tier = resolve_job_tier(req)
             depth_manifest = depth_dir / "depth_manifest.json"
             dur_s = max(1.0, float(req.slice_end_s - req.slice_start_s))
-            max_train_kfs = max(45, min(180, int(round(dur_s / 0.9))))
-            cache_items = max(1536, max_train_kfs * 6 + 64)
+            cam_mode = req.camera_mode
+            eff_work_res = tier.m4_work_res if req.tier is not None else int(req.work_res)
+            eff_max_gs = tier.max_gaussians if req.tier is not None else int(req.max_gaussians)
+            eff_iters = int(req.iters) if req.iters is not None else tier.iters
+            eff_grow = float(req.grow_grad2d) if req.grow_grad2d is not None else tier.grow_grad2d
+            eff_refine_every = int(req.refine_every) if req.refine_every is not None else tier.refine_every
+            eff_reset_every = int(req.reset_every) if req.reset_every is not None else tier.reset_every
+            eff_kfs = estimate_max_train_kfs(tier, dur_s)
+            if cam_mode == "single_lens":
+                cache_items = max(1024, eff_kfs * 10 + 64)
+            elif cam_mode == "cubemap":
+                cache_items = max(1536, eff_kfs * 6 + 64)
+            else:
+                cache_items = max(512, eff_kfs * 2 + 32)
             cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + [
                 "run",
                 str(extract_dir / "manifest.json"),
@@ -549,18 +574,40 @@ class JobOrchestrator:
                 str(pose_dir / "poses.json"),
                 "--out",
                 str(train_dir),
+                "--camera-mode",
+                cam_mode,
                 "--work-res",
-                str(req.work_res),
+                str(eff_work_res),
+                "--iters",
+                str(eff_iters),
                 "--max-gaussians",
-                str(req.max_gaussians),
+                str(eff_max_gs),
+                "--grow-grad2d",
+                str(eff_grow),
+                "--refine-every",
+                str(eff_refine_every),
+                "--reset-every",
+                str(eff_reset_every),
                 "--max-train-kfs",
-                str(max_train_kfs),
+                str(eff_kfs),
                 "--cache-items",
                 str(cache_items),
                 "--preload-cache",
             ]
+            drone_mask_path = pose_dir / "drone_mask.npz"
+            if cam_mode == "single_lens" and drone_mask_path.is_file():
+                cmd += ["--drone-mask-path", str(drone_mask_path)]
             if depth_manifest.is_file():
                 cmd += ["--depth", str(depth_manifest)]
+            if cam_mode == "single_lens":
+                if req.nvme_fallback is not None:
+                    use_nvme = bool(req.nvme_fallback)
+                else:
+                    _ram_tot, ram_avail = detect_host_ram_mb()
+                    est_ram = estimate_ram_mb(tier, dur_s, work_res=eff_work_res)
+                    use_nvme = should_use_nvme_cache(est_ram, ram_avail)
+                if use_nvme:
+                    cmd += ["--nvme-cache-dir", str(train_dir / "crop_cache")]
             return cmd
         if stage_name == "blindspots":
             return resolve_cli_command("d2m-blindspots", "d2m.cli.blindspots") + [
@@ -609,6 +656,43 @@ class JobOrchestrator:
             metrics["splat_path"] = str(splat_path.resolve())
         if path_json.is_file():
             metrics["path_json"] = str(path_json.resolve())
+
+        if job.request is not None:
+            metrics["camera_mode"] = job.request.camera_mode
+            metrics["tier"] = resolve_job_tier(job.request).id
+
+        poses_json = self.store.stage_dir(job.job_id, "pose") / "poses.json"
+        if poses_json.is_file():
+            try:
+                p_data = json.loads(poses_json.read_text(encoding="utf-8"))
+                p_stats = p_data.get("stats") if isinstance(p_data, dict) else None
+                if isinstance(p_stats, dict):
+                    for key in ("sampson_median_px", "sampson_p90_px", "cross_lens_overlap_px"):
+                        val = p_stats.get(key)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool):
+                            metrics[key] = float(val)
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
+                pass
+
+        train_summary = self.store.stage_dir(job.job_id, "train") / "train_summary.json"
+        if train_summary.is_file():
+            try:
+                t_data = json.loads(train_summary.read_text(encoding="utf-8"))
+                if isinstance(t_data, dict):
+                    if isinstance(t_data.get("camera_mode"), str):
+                        metrics["camera_mode"] = t_data["camera_mode"]
+                    for key in ("exp_matched_psnr_db", "exp_matched_ssim", "sampson_median_px", "cross_lens_overlap_px"):
+                        val = t_data.get(key)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool):
+                            metrics[key] = float(val)
+                    ev = t_data.get("eval_summary")
+                    if isinstance(ev, dict):
+                        if metrics.get("exp_matched_psnr_db") is None and ev.get("mean_psnr_exp_matched_db") is not None:
+                            metrics["exp_matched_psnr_db"] = float(ev["mean_psnr_exp_matched_db"])
+                        if metrics.get("exp_matched_ssim") is None and ev.get("mean_ssim_exp_matched") is not None:
+                            metrics["exp_matched_ssim"] = float(ev["mean_ssim_exp_matched"])
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
+                pass
 
         render_bench = self.store.stage_dir(job.job_id, "render_bench") / "m6_benchmark.json"
         bs_bench = self.store.stage_dir(job.job_id, "blindspots") / "m5_benchmark.json"
@@ -727,7 +811,8 @@ class JobOrchestrator:
                 continue
 
             if stage_name == "depth" and not current_job.mock_mode and (
-                not current_job.request.repair_blindspots
+                current_job.request.camera_mode in ("single_lens", "cubemap")
+                or not current_job.request.repair_blindspots
                 or current_job.request.repair_backend == "none"
             ):
                 now = time.time()
@@ -744,7 +829,7 @@ class JobOrchestrator:
                 self.store.update(job_id, _skip_depth)
                 self.store.append_log(
                     job_id,
-                    "[stage] Skipping 'depth' (unused by landmark-init pinhole/cubemap training).",
+                    "[stage] Skipping 'depth' (unused by M9/M10 single_lens & cubemap training).",
                 )
                 continue
 
@@ -788,7 +873,17 @@ class JobOrchestrator:
             self.store.update(job_id, _mark_stage_running)
             self.store.append_log(job_id, f"[stage:{stage_name}] START cmd={cmd}")
 
-            exit_code = self._run_subprocess(job_id, cmd)
+            try:
+                exit_code = self._run_subprocess(job_id, cmd)
+            finally:
+                if stage_name == "train":
+                    crop_cache = stage_dir / "crop_cache"
+                    if crop_cache.exists():
+                        shutil.rmtree(crop_cache, ignore_errors=True)
+                        self.store.append_log(
+                            job_id,
+                            f"[stage:train] Cleaned temporary NVMe crop_cache at {crop_cache}",
+                        )
             stage_end = time.time()
             elapsed_s = round(stage_end - stage_start, 3)
 

@@ -225,7 +225,7 @@ def test_worker_commands_and_non_degrading_m5_guard(tmp_path: Path) -> None:
     store.save(job)
 
     ext_cmd = orch._build_stage_command(job, "extract", store.stage_dir(job.job_id, "extract"), data_dir / "flight.OSV")
-    assert "--resize" in ext_cmd and ext_cmd[ext_cmd.index("--resize") + 1] == "2560"
+    assert "--resize" in ext_cmd and ext_cmd[ext_cmd.index("--resize") + 1] == "3200"
 
     pose_cmd = orch._build_stage_command(job, "pose", store.stage_dir(job.job_id, "pose"), data_dir / "flight.OSV")
     assert "--depth" not in pose_cmd
@@ -235,8 +235,8 @@ def test_worker_commands_and_non_degrading_m5_guard(tmp_path: Path) -> None:
     assert "--preload-cache" in tr_cmd
     kfs = int(tr_cmd[tr_cmd.index("--max-train-kfs") + 1])
     c_items = int(tr_cmd[tr_cmd.index("--cache-items") + 1])
-    assert 45 <= kfs <= 180
-    assert c_items >= kfs * 6
+    assert 45 <= kfs <= 190
+    assert c_items >= kfs * 10
 
     # Non-degrading M5 guard: lower PSNR blindspots must NOT replace sharper train scene
     tr_dir = store.stage_dir(job.job_id, "train")

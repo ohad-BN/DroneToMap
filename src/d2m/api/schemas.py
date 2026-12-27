@@ -11,6 +11,8 @@ StageStatus = Literal["pending", "running", "completed", "failed", "skipped"]
 RepairBackend = Literal["telea_depth", "none", "auto", "difix"]
 FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
+TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
+TierId = Literal["quick", "standard", "ultra"]
 ImageFormat = Literal["jpeg", "webp"]
 
 
@@ -36,9 +38,16 @@ class JobCreateRequest(BaseModel):
     slice_end_s: float = Field(default=40.0, gt=0.0)
     work_res: int = Field(default=768, ge=256, le=2048)
     max_gaussians: int = Field(default=600_000, ge=1_000, le=5_000_000)
-    repair_blindspots: bool = True
+    repair_blindspots: bool = False
     repair_backend: RepairBackend = "telea_depth"
     mock_mode: bool = False
+    tier: TierId | None = None
+    camera_mode: TrainCameraMode = "single_lens"
+    iters: int | None = Field(default=None, ge=100, le=200_000)
+    grow_grad2d: float | None = Field(default=None, gt=0.0, le=0.1)
+    refine_every: int | None = Field(default=None, ge=10, le=5_000)
+    reset_every: int | None = Field(default=None, ge=100, le=50_000)
+    nvme_fallback: bool | None = None
 
     @model_validator(mode="after")
     def _validate_slice_window(self) -> "JobCreateRequest":
@@ -85,6 +94,10 @@ class HealthResponse(BaseModel):
     cache_dir: str
     cache_ascii_clean: bool
     active_gpu_owner: str | None
+    ram_total_mb: float | None = None
+    ram_avail_mb: float | None = None
+    recommended_tier: TierId | None = None
+    nvme_cache_free_gb: float | None = None
 
 
 class DatasetItem(BaseModel):

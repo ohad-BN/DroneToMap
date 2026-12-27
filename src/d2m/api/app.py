@@ -30,6 +30,12 @@ from d2m.api.security import (
 )
 from d2m.api.settings import APISettings
 from d2m.api.store import JobStore
+from d2m.api.tiers import (
+    detect_free_disk_gb,
+    detect_host_ram_mb,
+    get_tiers_payload,
+    recommend_tier,
+)
 from d2m.api.worker import JobOrchestrator
 from d2m.bench.probe_osv import probe_osv_file
 from d2m.check_env import check_gsplat_opacity_reset
@@ -199,11 +205,13 @@ def create_app(
         s: APISettings = request.app.state.settings
         snap = vram_snapshot()
         gsplat_info = check_gsplat_opacity_reset()
+        ram_total_mb, ram_avail_mb = detect_host_ram_mb()
+        vram_total_mb = float(snap["total_mb"])
         return HealthResponse(
             status="ok",
             cuda_available=bool(snap["cuda_available"]),
             gpu_name=snap["device_name"],
-            vram_total_mb=float(snap["total_mb"]),
+            vram_total_mb=vram_total_mb,
             vram_allocated_mb=float(snap["allocated_mb"]),
             vram_reserved_mb=float(snap["reserved_mb"]),
             vram_free_mb=float(snap["free_mb"]),
@@ -213,6 +221,22 @@ def create_app(
             cache_dir=str(s.cache_dir),
             cache_ascii_clean=is_ascii_path(s.cache_dir),
             active_gpu_owner=request.app.state.active_gpu_owner,
+            ram_total_mb=ram_total_mb,
+            ram_avail_mb=ram_avail_mb,
+            recommended_tier=recommend_tier(vram_total_mb, ram_avail_mb),
+            nvme_cache_free_gb=detect_free_disk_gb(s.cache_dir),
+        )
+
+    @app.get("/api/tiers", tags=["system"])
+    def get_tiers(request: Request) -> dict[str, object]:
+        s: APISettings = request.app.state.settings
+        snap = vram_snapshot()
+        ram_total_mb, ram_avail_mb = detect_host_ram_mb()
+        return get_tiers_payload(
+            vram_total_mb=float(snap["total_mb"]),
+            ram_total_mb=ram_total_mb,
+            ram_avail_mb=ram_avail_mb,
+            nvme_cache_free_gb=detect_free_disk_gb(s.cache_dir),
         )
 
     @app.get("/api/datasets", response_model=list[DatasetItem], tags=["datasets"])
