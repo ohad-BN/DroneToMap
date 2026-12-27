@@ -21,6 +21,7 @@ from d2m.api.tiers import (
     estimate_max_train_kfs,
     estimate_ram_mb,
     resolve_job_tier,
+    resolve_ultra_plus_params,
     should_use_nvme_cache,
 )
 
@@ -554,8 +555,25 @@ class JobOrchestrator:
             depth_manifest = depth_dir / "depth_manifest.json"
             dur_s = max(1.0, float(req.slice_end_s - req.slice_start_s))
             cam_mode = req.camera_mode
-            eff_work_res = tier.m4_work_res if req.tier is not None else int(req.work_res)
-            eff_max_gs = tier.max_gaussians if req.tier is not None else int(req.max_gaussians)
+            is_up = tier.id == "ultra_plus"
+            up = resolve_ultra_plus_params(dur_s) if is_up else None
+            use_chunked = (
+                bool(req.chunked) if req.chunked is not None else is_up
+            ) and cam_mode == "single_lens"
+            use_imp = (
+                bool(req.importance_sampling) if req.importance_sampling is not None else is_up
+            )
+
+            eff_work_res = (
+                int(up["work_res"])
+                if (is_up and up is not None)
+                else (tier.m4_work_res if req.tier is not None else int(req.work_res))
+            )
+            eff_max_gs = (
+                int(up["max_total_gaussians"])
+                if (is_up and up is not None)
+                else (tier.max_gaussians if req.tier is not None else int(req.max_gaussians))
+            )
             eff_iters = int(req.iters) if req.iters is not None else tier.iters
             eff_grow = float(req.grow_grad2d) if req.grow_grad2d is not None else tier.grow_grad2d
             eff_refine_every = int(req.refine_every) if req.refine_every is not None else tier.refine_every
@@ -594,6 +612,39 @@ class JobOrchestrator:
                 str(cache_items),
                 "--preload-cache",
             ]
+            if use_chunked:
+                cl_m = (
+                    float(req.chunk_length_m)
+                    if req.chunk_length_m is not None
+                    else float(up["chunk_length_m"] if up is not None else 22.0)
+                )
+                ov_kfs = (
+                    int(req.chunk_overlap_kfs)
+                    if req.chunk_overlap_kfs is not None
+                    else int(up["overlap_kfs"] if up is not None else 4)
+                )
+                c_max_gs = int(up["chunk_max_gaussians"] if up is not None else 1_100_000)
+                c_iters = (
+                    int(req.iters)
+                    if req.iters is not None
+                    else int(up["chunk_iters"] if up is not None else 7_500)
+                )
+                p_iters = int(up["polish_iters"] if up is not None else 1_000)
+                cmd += [
+                    "--chunked",
+                    "--chunk-length-m",
+                    str(cl_m),
+                    "--chunk-overlap-kfs",
+                    str(ov_kfs),
+                    "--chunk-max-gaussians",
+                    str(c_max_gs),
+                    "--chunk-iters",
+                    str(c_iters),
+                    "--post-prune-polish",
+                    str(p_iters),
+                ]
+            if use_imp:
+                cmd += ["--importance-sampling"]
             drone_mask_path = pose_dir / "drone_mask.npz"
             if cam_mode == "single_lens" and drone_mask_path.is_file():
                 cmd += ["--drone-mask-path", str(drone_mask_path)]

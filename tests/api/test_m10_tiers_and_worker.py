@@ -48,10 +48,13 @@ def test_recommend_tier_and_nvme_fallback_6gb_vs_8gb() -> None:
     assert should_use_nvme_cache(estimate_ram_mb(TIERS["standard"], 120.0), 8000.0) is True
     assert should_use_nvme_cache(quick_ram_120, 6000.0) is True  # 1839 > 1500
 
-    # 8 GB RTX 4070: 8188 MB VRAM, 40000 MB free RAM -> standard + RAM preload
-    assert recommend_tier(8188.0, 40_000.0) == "standard"
+    # 8 GB RTX 4070: 8188 MB VRAM, 40000 MB free RAM -> ultra_plus default + RAM preload
+    assert recommend_tier(8188.0, 40_000.0) == "ultra_plus"
     std_ram_120 = estimate_ram_mb(TIERS["standard"], 120.0)
     assert should_use_nvme_cache(std_ram_120, 40_000.0) is False
+
+    # 8 GB RTX with moderate RAM (12 GB) -> standard
+    assert recommend_tier(8188.0, 12_000.0) == "standard"
 
     # Low free RAM forces quick even on 8+ GB GPU
     assert recommend_tier(8188.0, 8000.0) == "quick"
@@ -81,15 +84,15 @@ def test_health_and_tiers_endpoints_strict_json(tmp_path: Path) -> None:
 
     assert h_resp.status_code == 200
     h = json.loads(h_resp.text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
-    assert h["recommended_tier"] in {"quick", "standard", "ultra"}
+    assert h["recommended_tier"] in {"quick", "standard", "ultra", "ultra_plus"}
     assert isinstance(h["ram_total_mb"], (int, float))
     assert isinstance(h["ram_avail_mb"], (int, float))
     assert isinstance(h["nvme_cache_free_gb"], (int, float))
 
     assert t_resp.status_code == 200
     t = json.loads(t_resp.text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
-    assert t["recommended_tier"] in {"quick", "standard", "ultra"}
-    assert [tier["id"] for tier in t["tiers"]] == ["quick", "standard", "ultra"]
+    assert t["recommended_tier"] in {"quick", "standard", "ultra", "ultra_plus"}
+    assert [tier["id"] for tier in t["tiers"]] == ["quick", "standard", "ultra", "ultra_plus"]
     for tier in t["tiers"]:
         assert tier["reset_every"] == 3000
         assert tier["eta_120s"]["depth_s"] == 0.0
@@ -155,6 +158,34 @@ def test_worker_build_stage_commands_single_lens_v2_and_nvme(tmp_path: Path, mon
     job_force = job.model_copy(update={"request": req_force})
     train_cmd_force = orch._build_stage_command(job_force, "train", train_dir, None)
     assert "--nvme-cache-dir" in train_cmd_force
+
+    # Ultra+ Hero (25s) -> 1536px chunked + importance sampling
+    req_up_hero = JobCreateRequest(
+        dataset_name="DJI_0006_D.OSV",
+        slice_start_s=15.0,
+        slice_end_s=40.0,
+        tier="ultra_plus",
+        camera_mode="single_lens",
+    )
+    job_up_hero = orch.enqueue(req_up_hero, dataset_path=tmp_path / "data" / "DJI_0006_D.OSV")
+    cmd_hero = orch._build_stage_command(job_up_hero, "train", train_dir, None)
+    assert _flag_val(cmd_hero, "--work-res") == "1536"
+    assert _flag_val(cmd_hero, "--grow-grad2d") == "0.00025"
+    assert _flag_val(cmd_hero, "--max-gaussians") == "2200000"
+    assert _flag_val(cmd_hero, "--chunk-length-m") == "22.0"
+    assert _flag_val(cmd_hero, "--chunk-overlap-kfs") == "4"
+    assert "--chunked" in cmd_hero
+    assert "--importance-sampling" in cmd_hero
+
+    # Ultra+ Long (60s) -> 1280px chunked + 3.2M cap
+    req_up_long = req_up_hero.model_copy(update={"slice_start_s": 0.0, "slice_end_s": 60.0})
+    job_up_long = job_up_hero.model_copy(update={"request": req_up_long})
+    cmd_long = orch._build_stage_command(job_up_long, "train", train_dir, None)
+    assert _flag_val(cmd_long, "--work-res") == "1280"
+    assert _flag_val(cmd_long, "--max-gaussians") == "3200000"
+    assert _flag_val(cmd_long, "--chunk-length-m") == "25.0"
+    assert "--chunked" in cmd_long
+    assert "--importance-sampling" in cmd_long
 
 
 def test_legacy_job_request_and_finalize_metrics(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from d2m.api.schemas import JobCreateRequest
 
-TierId = Literal["quick", "standard", "ultra"]
+TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
 
 
 @dataclass(frozen=True)
@@ -79,8 +79,8 @@ TIERS: dict[TierId, TierSpec] = {
         est_120s_max_s=1320,
         peak_vram_mb_est=2500.0,
         est_ram_120s_mb=3800.0,
-        recommended_default=True,
-        description="Balanced 1024px single_lens default with clean solar roofs and ~20 min 120s runtime.",
+        recommended_default=False,
+        description="Balanced 1024px single_lens overview with clean solar roofs and ~20 min 120s runtime.",
     ),
     "ultra": TierSpec(
         id="ultra",
@@ -102,9 +102,64 @@ TIERS: dict[TierId, TierSpec] = {
         est_ram_120s_mb=5500.0,
         description="High-density 1.2M GS single_lens build with reset_every=3000 + keep2 floater cleanup.",
     ),
+    "ultra_plus": TierSpec(
+        id="ultra_plus",
+        label="Ultra+",
+        target_gpu="8+ GB RTX (>= 16 GB RAM)",
+        m1_resize=3200,
+        m3_work_res=1024,
+        m4_work_res=1536,
+        iters=7_500,
+        max_gaussians=2_200_000,
+        grow_grad2d=0.00025,
+        refine_every=100,
+        reset_every=3000,
+        kf_spacing_s=0.35,
+        kf_cap=300,
+        est_120s_min_s=3600,
+        est_120s_max_s=4800,
+        peak_vram_mb_est=4500.0,
+        est_ram_120s_mb=7200.0,
+        recommended_default=True,
+        description="Smart chunked 3DGS + sky-downweight: 1536px hero (<=35s) or 1280px long flights (>35s).",
+    ),
 }
 
-TIER_ORDER: tuple[TierId, ...] = ("quick", "standard", "ultra")
+TIER_ORDER: tuple[TierId, ...] = ("quick", "standard", "ultra", "ultra_plus")
+
+
+def resolve_ultra_plus_params(slice_duration_s: float) -> dict[str, Any]:
+    """Return adaptive chunked ``Ultra+`` hyperparameters for *slice_duration_s*."""
+    dur = max(1.0, float(slice_duration_s))
+    if dur <= 35.0:
+        return {
+            "hero_mode": True,
+            "work_res": 1536,
+            "chunk_length_m": 22.0,
+            "overlap_kfs": 4,
+            "chunk_max_gaussians": 1_100_000,
+            "chunk_iters": 7_500,
+            "max_total_gaussians": 2_200_000,
+            "grow_grad2d": 0.00025,
+            "refine_every": 100,
+            "reset_every": 3000,
+            "polish_iters": 1_000,
+            "importance_sampling": True,
+        }
+    return {
+        "hero_mode": False,
+        "work_res": 1280,
+        "chunk_length_m": 25.0,
+        "overlap_kfs": 4,
+        "chunk_max_gaussians": 850_000,
+        "chunk_iters": 7_500,
+        "max_total_gaussians": 3_200_000,
+        "grow_grad2d": 0.00025,
+        "refine_every": 100,
+        "reset_every": 3000,
+        "polish_iters": 1_200,
+        "importance_sampling": True,
+    }
 
 
 def detect_host_ram_mb() -> tuple[float, float]:
@@ -168,6 +223,8 @@ def recommend_tier(vram_total_mb: float, avail_ram_mb: float) -> TierId:
         return "quick"
     if 0.0 < avail_ram_mb < 10_000.0:
         return "quick"
+    if avail_ram_mb == 0.0 or avail_ram_mb >= 16_000.0:
+        return "ultra_plus"
     return "standard"
 
 
@@ -217,10 +274,18 @@ def estimate_eta_s(
     pose_s = round(max(20.0, 215.0 * dur_scale * m3_factor), 1)
 
     # M4 train scales primarily with iterations and pixel resolution (GPU-bound).
-    res_factor = (spec.m4_work_res / 1024.0) ** 1.35
-    iter_factor = spec.iters / 20_000.0
-    density_factor = 1.15 if spec.id == "ultra" else 1.0
-    train_s = round(max(90.0, 994.0 * iter_factor * res_factor * density_factor), 1)
+    if spec.id == "ultra_plus":
+        up = resolve_ultra_plus_params(dur)
+        # Approximate flight length (~1.7 m/s avg) for chunk count ETA
+        est_chunks = max(1, int(round((dur * 1.7) / float(up["chunk_length_m"]))))
+        per_chunk_s = 560.0 if up["hero_mode"] else 480.0
+        polish_s = 90.0 if up["hero_mode"] else 120.0
+        train_s = round(est_chunks * per_chunk_s + polish_s, 1)
+    else:
+        res_factor = (spec.m4_work_res / 1024.0) ** 1.35
+        iter_factor = spec.iters / 20_000.0
+        density_factor = 1.15 if spec.id == "ultra" else 1.0
+        train_s = round(max(90.0, 994.0 * iter_factor * res_factor * density_factor), 1)
 
     blindspots_s = 60.0 if repair_blindspots else 0.0
     render_bench_s = 12.0
@@ -258,11 +323,20 @@ def serialize_tier(
 ) -> dict[str, Any]:
     """Serialize a ``TierSpec`` plus dynamic ETA/NVMe metadata for ``GET /api/tiers``."""
     data = asdict(tier)
-    est_ram = estimate_ram_mb(tier, slice_duration_s)
+    est_ram = estimate_ram_mb(
+        tier,
+        slice_duration_s,
+        work_res=(resolve_ultra_plus_params(slice_duration_s)["work_res"] if tier.id == "ultra_plus" else None),
+    )
     data["est_ram_mb"] = est_ram
     data["nvme_fallback_recommended"] = should_use_nvme_cache(est_ram, avail_ram_mb)
     data["eta_120s"] = estimate_eta_s(tier, 120.0, repair_blindspots=False)
     data["max_train_kfs_120s"] = estimate_max_train_kfs(tier, 120.0)
+    data["chunked"] = tier.id == "ultra_plus"
+    data["importance_sampling"] = tier.id == "ultra_plus"
+    if tier.id == "ultra_plus":
+        data["hero_params"] = resolve_ultra_plus_params(25.0)
+        data["long_params"] = resolve_ultra_plus_params(60.0)
     return data
 
 

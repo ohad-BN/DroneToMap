@@ -12,7 +12,7 @@ RepairBackend = Literal["telea_depth", "none", "auto", "difix"]
 FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
-TierId = Literal["quick", "standard", "ultra"]
+TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
 ImageFormat = Literal["jpeg", "webp"]
 
 
@@ -48,6 +48,10 @@ class JobCreateRequest(BaseModel):
     refine_every: int | None = Field(default=None, ge=10, le=5_000)
     reset_every: int | None = Field(default=None, ge=100, le=50_000)
     nvme_fallback: bool | None = None
+    chunked: bool | None = None
+    chunk_length_m: float | None = Field(default=None, gt=2.0, le=200.0)
+    chunk_overlap_kfs: int | None = Field(default=None, ge=0, le=30)
+    importance_sampling: bool | None = None
 
     @model_validator(mode="after")
     def _validate_slice_window(self) -> "JobCreateRequest":
