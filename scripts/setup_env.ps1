@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Creates an ASCII-safe Python virtual environment for DroneToMap(360MoreBetter)
-    with PyTorch 2.7.1+cu128 and prebuilt Windows gsplat 1.5.3 wheel.
+    Creates or updates an ASCII-safe Python virtual environment for DroneToMap(360MoreBetter)
+    with PyTorch 2.7.1+cu128, prebuilt Windows gsplat 1.5.3 (opacity-reset patched by default),
+    full FastAPI/OpenCV runtime dependencies, and optional frontend npm install.
 .DESCRIPTION
     Does NOT modify system PATH, registry, or global Python packages.
     Safe to re-run (idempotent checks skip completed steps).
@@ -10,7 +11,10 @@ param(
     [string]$CacheDir = "C:\d2m_cache",
     [string]$VenvDir = "C:\d2m_cache\venv",
     [string]$PythonExe = "",
-    [switch]$PatchGsplatOpacityReset
+    [switch]$PatchGsplatOpacityReset,
+    [switch]$SkipOpacityPatch,
+    [switch]$WithDepth,
+    [switch]$SkipFrontend
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,19 +34,35 @@ if (-not (Test-CleanAsciiPath $VenvDir)) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$FrontendDir = Join-Path $RepoRoot "frontend"
 Write-Host "=== DroneToMap(360MoreBetter) Environment Setup ==="
 Write-Host "RepoRoot : $RepoRoot"
 Write-Host "CacheDir : $CacheDir"
 Write-Host "VenvDir  : $VenvDir"
 
 # Ensure cache dirs exist and isolate build/pip temp paths
-foreach ($sub in @("tmp", "wheels", "pip_cache", "torch_ext", "extracted", "depth", "runs", "reports")) {
+foreach ($sub in @("tmp", "wheels", "pip_cache", "torch_ext", "extracted", "depth", "runs", "reports", "poses", "jobs", "uploads")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $CacheDir $sub) | Out-Null
 }
 $env:TMP = Join-Path $CacheDir "tmp"
 $env:TEMP = Join-Path $CacheDir "tmp"
 $env:PIP_CACHE_DIR = Join-Path $CacheDir "pip_cache"
 $env:TORCH_EXTENSIONS_DIR = Join-Path $CacheDir "torch_ext"
+
+# Advisory disk-space check (>= 20 GB recommended)
+try {
+    $driveName = ([System.IO.Path]::GetPathRoot($CacheDir)).TrimEnd("\").TrimEnd(":")
+    $drive = Get-PSDrive -Name $driveName -ErrorAction SilentlyContinue
+    if ($drive -and $drive.Free -ne $null) {
+        $freeGb = [math]::Round($drive.Free / 1GB, 2)
+        Write-Host "DiskFree : $freeGb GB on ${driveName}:"
+        if ($freeGb -lt 20) {
+            Write-Warning "Less than 20 GB free on ${driveName}: ($freeGb GB). Recommend >= 20 GB for venv + extracted keyframes."
+        }
+    }
+} catch {
+    # Non-fatal advisory check
+}
 
 # Verify NVIDIA GPU presence
 $nvidiaSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
@@ -144,15 +164,28 @@ if ($GsplatProbe.Ok) {
     if ($LASTEXITCODE -ne 0) { throw "gsplat wheel installation failed" }
 }
 
-# Install core + dev dependencies and editable d2m
-Write-Host "== Installing project dependencies & editable d2m"
-& $VenvPy -m pip install "numpy" "scipy" "pydantic>=2.0" "pillow" "pytest" "pytest-cov" "httpx"
+# Install core + pose + api + dev dependencies and editable d2m
+Write-Host "== Installing core, pose, api, and dev dependencies"
+& $VenvPy -m pip install `
+    "numpy" "scipy" "pydantic>=2.0" "pillow" `
+    "opencv-python-headless" `
+    "fastapi>=0.115" "uvicorn[standard]>=0.30" "python-multipart>=0.0.9" `
+    "pytest" "pytest-cov" "httpx"
 if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 
+if ($WithDepth) {
+    Write-Host "== Installing optional legacy M2 depth dependencies (-WithDepth)"
+    $env:HF_HOME = Join-Path $CacheDir "hf_cache"
+    & $VenvPy -m pip install "transformers>=4.44" "huggingface_hub" "safetensors"
+    if ($LASTEXITCODE -ne 0) { throw "Optional depth dependency installation failed" }
+}
+
+Write-Host "== Installing editable d2m package"
 & $VenvPy -m pip install --no-build-isolation --no-deps -e $RepoRoot
 if ($LASTEXITCODE -ne 0) { throw "Editable install of d2m failed" }
 
-if ($PatchGsplatOpacityReset) {
+# Default-enable opacity-reset patch unless -SkipOpacityPatch is passed (-PatchGsplatOpacityReset kept as alias)
+if (-not $SkipOpacityPatch -or $PatchGsplatOpacityReset) {
     Write-Host "== Checking / patching gsplat opacity-reset precedence bug (if present)"
     & $VenvPy -c @"
 import inspect, pathlib, gsplat.strategy.default as d
@@ -169,5 +202,25 @@ else:
     if ($LASTEXITCODE -ne 0) { throw "Opacity-reset patch step failed" }
 }
 
-Write-Host "=== Setup complete. Run scripts\check_env.ps1 next. ==="
+# Frontend dependencies
+if (-not $SkipFrontend) {
+    $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    $nodeModules = Join-Path $FrontendDir "node_modules"
+    if (-not $npmCmd) {
+        Write-Warning "npm.cmd not found; skipping frontend install. Install Node.js LTS to use the 3D Studio UI."
+    } elseif (Test-Path $nodeModules) {
+        Write-Host "== Frontend node_modules already present (skipping npm ci)"
+    } elseif (Test-Path (Join-Path $FrontendDir "package-lock.json")) {
+        Write-Host "== Installing frontend dependencies (npm ci)"
+        Push-Location $FrontendDir
+        try {
+            & npm.cmd ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed in $FrontendDir" }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
+Write-Host "=== Setup complete. Run scripts\check_env.ps1 or double-click scripts\launch_app.bat next. ==="
 exit 0

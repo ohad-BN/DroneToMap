@@ -17,6 +17,7 @@ from d2m.api.schemas import JobCreateRequest, JobRecord, StageCheckpoint, StageN
 from d2m.api.settings import APISettings
 from d2m.api.store import JobStore
 from d2m.api.tiers import (
+    detect_free_disk_gb,
     detect_host_ram_mb,
     estimate_max_train_kfs,
     estimate_ram_mb,
@@ -24,6 +25,61 @@ from d2m.api.tiers import (
     resolve_ultra_plus_params,
     should_use_nvme_cache,
 )
+
+DEFAULT_MIN_FREE_DISK_GB = 2.0
+DEFAULT_WARN_FREE_DISK_GB = 15.0
+
+
+def check_disk_preflight(
+    cache_dir: Path | str,
+    *,
+    min_free_gb: float | None = None,
+    warn_free_gb: float | None = None,
+    free_gb_override: float | None = None,
+) -> tuple[bool, float, str | None]:
+    """Validate available disk space on *cache_dir* before starting a real job.
+
+    Returns ``(ok, free_gb, message)``. When ``ok`` is ``False`` the caller
+    should abort before invoking extraction/training; when ``ok`` is ``True``
+    and ``message`` is not ``None``, emit a warning log.
+    """
+    if min_free_gb is None:
+        raw_min = os.environ.get("D2M_MIN_FREE_DISK_GB", "").strip()
+        try:
+            min_free_gb = float(raw_min) if raw_min else DEFAULT_MIN_FREE_DISK_GB
+        except ValueError:
+            min_free_gb = DEFAULT_MIN_FREE_DISK_GB
+    if warn_free_gb is None:
+        raw_warn = os.environ.get("D2M_WARN_FREE_DISK_GB", "").strip()
+        try:
+            warn_free_gb = float(raw_warn) if raw_warn else DEFAULT_WARN_FREE_DISK_GB
+        except ValueError:
+            warn_free_gb = DEFAULT_WARN_FREE_DISK_GB
+
+    free_gb = float(free_gb_override) if free_gb_override is not None else float(detect_free_disk_gb(cache_dir))
+    if free_gb <= 0.0:
+        return True, free_gb, None
+    if free_gb < min_free_gb:
+        return (
+            False,
+            free_gb,
+            (
+                f"Insufficient disk space on cache volume ({cache_dir}): "
+                f"{free_gb:.2f} GB free < minimum {min_free_gb:.1f} GB. "
+                "Free space or run scripts\\clean_cache.ps1 before launching a real job."
+            ),
+        )
+    if free_gb < warn_free_gb:
+        return (
+            True,
+            free_gb,
+            (
+                f"Low disk space on cache volume ({cache_dir}): "
+                f"{free_gb:.2f} GB free (< recommended {warn_free_gb:.1f} GB). "
+                "Consider running scripts\\clean_cache.ps1 if extraction fails."
+            ),
+        )
+    return True, free_gb, None
 
 PIPELINE_STAGES: tuple[StageName, ...] = (
     "extract",
@@ -846,6 +902,24 @@ class JobOrchestrator:
                     ),
                 )
                 return
+
+        if not job.mock_mode:
+            disk_ok, _free_gb, disk_msg = check_disk_preflight(self.settings.cache_dir)
+            if not disk_ok:
+                now = time.time()
+                self.store.append_log(job_id, f"[error] {disk_msg}")
+                self.store.update(
+                    job_id,
+                    lambda j: (
+                        setattr(j, "status", "failed"),
+                        setattr(j, "error", disk_msg),
+                        setattr(j, "finished_ts", now),
+                        setattr(j, "current_stage", None),
+                    ),
+                )
+                return
+            if disk_msg:
+                self.store.append_log(job_id, f"[warn] {disk_msg}")
 
         for stage_name in PIPELINE_STAGES:
             current_job = self.store.get(job_id)

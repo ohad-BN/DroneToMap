@@ -251,11 +251,14 @@ def test_viewer_409_conflict_and_auto_yield_on_job_start(tmp_path: Path) -> None
 
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
-            if client.get(f"/api/jobs/{job_id}").json()["status"] == "completed":
+            if (
+                client.get(f"/api/jobs/{job_id}").json()["status"] == "completed"
+                and app.state.active_gpu_owner is None
+            ):
                 break
             time.sleep(0.03)
         else:
-            raise AssertionError("Mock job did not complete")
+            raise AssertionError("Mock job did not complete and release GPU lock")
 
         assert app.state.viewer_manager.active_job_id is None
         assert app.state.active_gpu_owner is None

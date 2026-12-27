@@ -42,7 +42,7 @@ flowchart TD
     M5 --> M10
     M8 --> M10
     M10 --> M10_5["M10.5: Smart Ultra+ Chunked 3DGS & Class Hero Demo (PASS)"]
-    M10_5 --> M11["M11: E2E Validation, Regression Suite & Release (NEXT)"]
+    M10_5 --> M11["M11: E2E Validation, Regression Suite & Release (PASS)"]
 ```
 
 **Parallelizable opportunities (once interfaces are frozen):**
@@ -67,7 +67,7 @@ flowchart TD
 | **M9** | **Unstitched Dual-Lens Rig Engine v2 & GPU Saturation** | **PASS w/ caveats** | Core Quality & Speed | `docs/milestones/M9_REPORT.md` (10 single-lens `1024px` crops + drone mask + 4-term Rig-BA + RAM cache) | **`91–93%` GPU**, `0.255–0.318 px` Sampson, `20m` (120 s), `240 FPS` @ 1080p (`23.35 dB` exp) |
 | **M10** | Pipeline API/UI v2, Auto-Tuning & Non-Degrading M5 | **PASS w/ caveats** | Integration | `docs/milestones/M10_REPORT.md` (`quick`/`standard`/`ultra` + exposure anchor + non-degrading M5 + UI v2) | `Quick 768` **`1.10 GB` / `9m 52s`**, `Ultra` **`21.45/23.52 dB`**, roof floater gone, **`209.4 FPS`** @ 1080p |
 | **M10.5** | **Smart `Ultra+` Chunked 3DGS & 25 s Class Hero Demo** | **PASS** | Core Quality & Demo | `docs/milestones/M10_5_REPORT.md` (`m10_5_hero_0006_25s`, `986k` GS @ `1536px`) | `kf=588` **`25.07/25.24 dB`**, overall **`23.92/26.36 dB`** (`SSIM 0.864`), **`338.8 FPS`** @ 1080p |
-| **M11** | E2E Validation, Benchmarks & Release | **NEXT** | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
+| **M11** | E2E Validation, Benchmarks & Release | **PASS** | Release | `docs/milestones/M11_REPORT.md` + `docs/FINAL_BENCHMARK_REPORT.md` + `scripts/launch_app.ps1` | All 3 `.OSV` validated (`<=3.45 GB` VRAM), `175/175` pytest, `0`-error E2E, launcher verified |
 
 ---
 
