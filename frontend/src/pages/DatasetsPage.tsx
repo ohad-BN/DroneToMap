@@ -63,7 +63,12 @@ export function DatasetsPage() {
 
   const readyScenes = useMemo(() => {
     const completed = jobs.filter((j) => j.status === "completed" && Boolean(j.metrics?.scene_path));
+    const isHero = (j: JobRecord) =>
+      j.job_id.includes("m10_5_hero_") ||
+      j.metrics?.tier === "ultra_plus" ||
+      j.request?.tier === "ultra_plus";
     const isSingleLens = (j: JobRecord) =>
+      isHero(j) ||
       j.metrics?.camera_mode === "single_lens" ||
       j.request?.camera_mode === "single_lens" ||
       j.job_id.includes("m10_") ||
@@ -78,6 +83,9 @@ export function DatasetsPage() {
       const mkA = a.mock_mode ? 1 : 0;
       const mkB = b.mock_mode ? 1 : 0;
       if (mkA !== mkB) return mkA - mkB;
+      const hA = isHero(a) ? 1 : 0;
+      const hB = isHero(b) ? 1 : 0;
+      if (hA !== hB) return hB - hA;
       const slA = isSingleLens(a) ? 1 : 0;
       const slB = isSingleLens(b) ? 1 : 0;
       if (slA !== slB) return slB - slA;
@@ -135,7 +143,11 @@ export function DatasetsPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                  Ready to Fly
+                  {featured.job_id.includes("m10_5_hero_") ||
+                  featured.metrics?.tier === "ultra_plus" ||
+                  featured.request?.tier === "ultra_plus"
+                    ? "Class Demo ★ · 1536px Ultra+"
+                    : "Ready to Fly"}
                 </span>
                 <span className="mono-num text-[11px] text-[#9aa0a8]">{featured.job_id}</span>
               </div>

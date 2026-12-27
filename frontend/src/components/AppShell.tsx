@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Activity, Box, Cpu, Database, Lock, WifiOff } from "lucide-react";
+import { listJobs } from "../api/client";
 import { useHealth } from "../hooks/useHealth";
 
 interface NavItem {
@@ -11,26 +12,30 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  {
-    label: "Datasets",
-    to: "/",
-    match: (p) => p === "/",
-    icon: Database,
-  },
-  {
-    label: "Jobs",
-    to: "/jobs",
-    match: (p) => p.startsWith("/jobs"),
-    icon: Activity,
-  },
-  {
-    label: "3D Viewer",
-    to: "/viewer/run-m6_q5_30s",
-    match: (p) => p.startsWith("/viewer"),
-    icon: Box,
-  },
-];
+const DEFAULT_HERO_VIEWER = "/viewer/run-m10_5_hero_0006_25s";
+
+function buildNavItems(viewerHref: string): NavItem[] {
+  return [
+    {
+      label: "Datasets",
+      to: "/",
+      match: (p) => p === "/",
+      icon: Database,
+    },
+    {
+      label: "Jobs",
+      to: "/jobs",
+      match: (p) => p.startsWith("/jobs"),
+      icon: Activity,
+    },
+    {
+      label: "3D Viewer",
+      to: viewerHref,
+      match: (p) => p.startsWith("/viewer"),
+      icon: Box,
+    },
+  ];
+}
 
 function shortGpuName(name: string | null): string {
   if (!name) return "CPU Mode";
@@ -43,6 +48,38 @@ function shortGpuName(name: string | null): string {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const { health, online, loading } = useHealth(5000);
+  const [viewerHref, setViewerHref] = useState(DEFAULT_HERO_VIEWER);
+
+  useEffect(() => {
+    let active = true;
+    void listJobs()
+      .then((jobs) => {
+        if (!active) return;
+        const completed = jobs.filter(
+          (j) => !j.mock_mode && j.status === "completed" && Boolean(j.metrics?.scene_path)
+        );
+        const hero =
+          completed.find(
+            (j) =>
+              j.job_id.includes("m10_5_hero_") ||
+              j.metrics?.tier === "ultra_plus" ||
+              j.request?.tier === "ultra_plus"
+          ) ??
+          completed.find(
+            (j) => j.job_id.includes("m10_") || j.job_id.includes("m9_p4_")
+          ) ??
+          completed[0];
+        if (hero) setViewerHref(`/viewer/${encodeURIComponent(hero.job_id)}`);
+      })
+      .catch(() => {
+        // Keep default hero link when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, [location.pathname]);
+
+  const navItems = buildNavItems(viewerHref);
 
   const vramPct =
     health && health.vram_total_mb > 0
@@ -76,7 +113,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="glass-pill hidden items-center gap-1 rounded-full p-1 sm:flex"
             aria-label="Primary navigation"
           >
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const active = item.match(location.pathname);
               const Icon = item.icon;
               return (
@@ -169,7 +206,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Mobile nav */}
         <div className="flex items-center gap-1 border-t border-white/[0.06] px-4 py-2 sm:hidden">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = item.match(location.pathname);
             const Icon = item.icon;
             return (

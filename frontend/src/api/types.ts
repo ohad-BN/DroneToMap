@@ -16,7 +16,7 @@ export type RepairBackend = "telea_depth" | "none" | "auto" | "difix";
 export type FoveatedMode = "off" | "balanced" | "aggressive";
 export type CameraMode = "fpv" | "chase" | "overview" | "free";
 export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
-export type TierId = "quick" | "standard" | "ultra";
+export type TierId = "quick" | "standard" | "ultra" | "ultra_plus";
 export type ImageFormat = "jpeg" | "webp";
 export type DatasetSource = "uploads" | "data_dir";
 
@@ -76,6 +76,8 @@ export interface TierSpec {
   description?: string;
   eta_120s?: TierEta;
   max_train_kfs_120s?: number;
+  chunked?: boolean;
+  importance_sampling?: boolean;
 }
 
 export interface TiersResponse {
@@ -166,6 +168,10 @@ export interface JobCreateRequest {
   refine_every?: number;
   reset_every?: number;
   nvme_fallback?: boolean;
+  chunked?: boolean;
+  chunk_length_m?: number;
+  chunk_overlap_kfs?: number;
+  importance_sampling?: boolean;
 }
 
 export interface JobMetrics {
@@ -182,6 +188,7 @@ export interface JobMetrics {
   cross_lens_overlap_px?: number;
   camera_mode?: TrainCameraMode | string;
   tier?: TierId | string;
+  chunking?: Record<string, unknown> | null;
   fps_median?: number;
   total_s?: number;
   [key: string]: unknown;

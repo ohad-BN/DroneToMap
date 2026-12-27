@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Cpu,
   HardDrive,
+  Layers,
   MemoryStick,
   Rocket,
   SlidersHorizontal,
@@ -54,7 +55,6 @@ const DEFAULT_TIERS: TierSpec[] = [
     est_120s_max_s: 1320,
     peak_vram_mb_est: 2500,
     est_ram_120s_mb: 3800,
-    recommended_default: true,
   },
   {
     id: "ultra",
@@ -75,7 +75,45 @@ const DEFAULT_TIERS: TierSpec[] = [
     peak_vram_mb_est: 3000,
     est_ram_120s_mb: 5500,
   },
+  {
+    id: "ultra_plus",
+    label: "Ultra+",
+    target_gpu: "8+ GB RTX (>= 16 GB RAM)",
+    m1_resize: 3200,
+    m3_work_res: 1024,
+    m4_work_res: 1536,
+    iters: 7_500,
+    max_gaussians: 2_200_000,
+    grow_grad2d: 0.00025,
+    refine_every: 100,
+    reset_every: 3000,
+    kf_spacing_s: 0.35,
+    kf_cap: 300,
+    est_120s_min_s: 3600,
+    est_120s_max_s: 4800,
+    peak_vram_mb_est: 4500,
+    est_ram_120s_mb: 7200,
+    recommended_default: true,
+    chunked: true,
+    importance_sampling: true,
+  },
 ];
+
+function ultraPlusAdaptive(durS: number) {
+  const hero = durS <= 35;
+  const chunkLengthM = hero ? 22 : 25;
+  const estChunks = Math.max(1, Math.round((Math.max(1, durS) * 1.7) / chunkLengthM));
+  return {
+    hero,
+    workRes: hero ? 1536 : 1280,
+    chunkLengthM,
+    overlapKfs: 4,
+    maxTotalGs: hero ? 2_200_000 : 3_200_000,
+    chunkMaxGs: hero ? 1_100_000 : 850_000,
+    estChunks,
+    peakVramMb: hero ? 4000 : 4800,
+  };
+}
 
 function estimateKfs(tier: TierSpec, durS: number): number {
   const dur = Math.max(1, durS);
@@ -100,10 +138,18 @@ function estimateTotalEtaS(
   const extractS = Math.max(15, 270 * durScale * resizeFactor);
   const m3Factor = tier.m3_work_res <= 768 ? 0.72 : 1.0;
   const poseS = Math.max(20, 215 * durScale * m3Factor);
-  const resFactor = Math.pow(workRes / 1024, 1.35);
-  const iterFactor = iters / 20_000;
-  const densityFactor = tier.id === "ultra" ? 1.15 : 1.0;
-  const trainS = Math.max(90, 994 * iterFactor * resFactor * densityFactor);
+  let trainS: number;
+  if (tier.id === "ultra_plus") {
+    const up = ultraPlusAdaptive(dur);
+    const perChunkS = up.hero ? 560 : 480;
+    const polishS = up.hero ? 90 : 120;
+    trainS = up.estChunks * perChunkS + polishS;
+  } else {
+    const resFactor = Math.pow(workRes / 1024, 1.35);
+    const iterFactor = iters / 20_000;
+    const densityFactor = tier.id === "ultra" ? 1.15 : 1.0;
+    trainS = Math.max(90, 994 * iterFactor * resFactor * densityFactor);
+  }
   const bsS = repairBlindspots ? 60 : 0;
   return Math.round(extractS + poseS + trainS + bsS + 12);
 }
@@ -130,17 +176,17 @@ export interface LaunchJobModalProps {
 export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobModalProps) {
   const toast = useToast();
   const [tiers, setTiers] = useState<TierSpec[]>(DEFAULT_TIERS);
-  const [recommendedTier, setRecommendedTier] = useState<TierId>("standard");
+  const [recommendedTier, setRecommendedTier] = useState<TierId>("ultra_plus");
   const [availRamMb, setAvailRamMb] = useState<number>(0);
   const [totalRamMb, setTotalRamMb] = useState<number>(0);
   const [nvmeFreeGb, setNvmeFreeGb] = useState<number>(0);
 
-  const [selectedTierId, setSelectedTierId] = useState<TierId>("standard");
-  const [sliceStart, setSliceStart] = useState(0);
-  const [sliceEnd, setSliceEnd] = useState(120);
-  const [workRes, setWorkRes] = useState(1024);
-  const [iters, setIters] = useState(20_000);
-  const [maxGaussians, setMaxGaussians] = useState(900_000);
+  const [selectedTierId, setSelectedTierId] = useState<TierId>("ultra_plus");
+  const [sliceStart, setSliceStart] = useState(15);
+  const [sliceEnd, setSliceEnd] = useState(40);
+  const [workRes, setWorkRes] = useState(1536);
+  const [iters, setIters] = useState(7_500);
+  const [maxGaussians, setMaxGaussians] = useState(2_200_000);
   const [repairBlindspots, setRepairBlindspots] = useState(false);
   const [repairBackend, setRepairBackend] = useState<RepairBackend>("telea_depth");
   const [mockMode, setMockMode] = useState(false);
@@ -148,11 +194,18 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const applyTier = (spec: TierSpec) => {
+  const applyTier = (spec: TierSpec, durS = Math.max(1, sliceEnd - sliceStart)) => {
     setSelectedTierId(spec.id);
-    setWorkRes(spec.m4_work_res);
-    setIters(spec.iters);
-    setMaxGaussians(spec.max_gaussians);
+    if (spec.id === "ultra_plus") {
+      const up = ultraPlusAdaptive(durS);
+      setWorkRes(up.workRes);
+      setIters(7_500);
+      setMaxGaussians(up.maxTotalGs);
+    } else {
+      setWorkRes(spec.m4_work_res);
+      setIters(spec.iters);
+      setMaxGaussians(spec.max_gaussians);
+    }
   };
 
   useEffect(() => {
@@ -171,7 +224,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         setTotalRamMb(res.ram_total_mb ?? 0);
         setNvmeFreeGb(res.nvme_cache_free_gb ?? 0);
         const recSpec = nextTiers.find((t) => t.id === res.recommended_tier) ?? nextTiers[0];
-        if (recSpec) applyTier(recSpec);
+        if (recSpec) applyTier(recSpec, 25);
       })
       .catch(() => {
         // Keep built-in defaults if /api/tiers is temporarily unavailable
@@ -186,10 +239,11 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
       ctrl.abort();
       window.removeEventListener("keydown", onKey);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasetName, onClose]);
 
   const activeTier = useMemo(
-    () => tiers.find((t) => t.id === selectedTierId) ?? tiers[0] ?? DEFAULT_TIERS[1],
+    () => tiers.find((t) => t.id === selectedTierId) ?? tiers[tiers.length - 1] ?? DEFAULT_TIERS[3],
     [tiers, selectedTierId]
   );
 
@@ -201,24 +255,40 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         ? "End time must be strictly greater than start time."
         : null;
 
+  const upAdaptive = useMemo(
+    () => ultraPlusAdaptive(Math.max(1, sliceDurationS || 25)),
+    [sliceDurationS]
+  );
+  const effectiveRes = activeTier.id === "ultra_plus" ? upAdaptive.workRes : workRes;
+  const effectiveMaxGs = activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
+
   const estRamMb = useMemo(
-    () => estimateRamMb(activeTier, Math.max(1, sliceDurationS), workRes),
-    [activeTier, sliceDurationS, workRes]
+    () => estimateRamMb(activeTier, Math.max(1, sliceDurationS), effectiveRes),
+    [activeTier, sliceDurationS, effectiveRes]
   );
   const nvmeFallback = availRamMb > 0 && estRamMb > 0.25 * availRamMb;
   const activeEtaS = useMemo(
     () =>
       mockMode
         ? 1
-        : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), workRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, workRes, iters, repairBlindspots, mockMode]
+        : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
+    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode]
   );
+
+  const applyClassHeroWindow = () => {
+    const is0006 = Boolean(datasetName?.includes("0006"));
+    setSliceStart(is0006 ? 15 : 10);
+    setSliceEnd(is0006 ? 40 : 35);
+    const upSpec = tiers.find((t) => t.id === "ultra_plus");
+    if (upSpec) applyTier(upSpec, 25);
+  };
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!datasetName || sliceError) return;
     setSubmitting(true);
     setSubmitError(null);
+    const isUp = activeTier.id === "ultra_plus";
     try {
       const job = await createJob({
         dataset_name: datasetName,
@@ -226,13 +296,17 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         slice_end_s: sliceEnd,
         tier: activeTier.id,
         camera_mode: "single_lens",
-        work_res: workRes,
+        work_res: effectiveRes,
         iters,
-        max_gaussians: maxGaussians,
+        max_gaussians: effectiveMaxGs,
         grow_grad2d: activeTier.grow_grad2d,
         refine_every: activeTier.refine_every,
         reset_every: activeTier.reset_every,
         nvme_fallback: availRamMb > 0 ? nvmeFallback : undefined,
+        chunked: isUp ? true : undefined,
+        chunk_length_m: isUp ? upAdaptive.chunkLengthM : undefined,
+        chunk_overlap_kfs: isUp ? upAdaptive.overlapKfs : undefined,
+        importance_sampling: isUp ? true : undefined,
         repair_blindspots: repairBlindspots,
         repair_backend: repairBlindspots ? repairBackend : "none",
         mock_mode: mockMode,
@@ -273,12 +347,12 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ type: "spring", stiffness: 380, damping: 30 }}
             onClick={(e) => e.stopPropagation()}
-            className="glass-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6"
+            className="glass-panel max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl p-6"
           >
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Unstitched Single-Lens Pipeline (M9/M10)
+                  Launch Unstitched Single-Lens Pipeline (M9/M10.5)
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -300,17 +374,23 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#9aa0a8]">Hardware-Aware Preset</p>
                   <span className="mono-num text-[11px] text-[#f2c230]">
-                    {mockMode ? "ETA: ~1 s (mock)" : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
+                    {mockMode
+                      ? "ETA: ~1 s (mock)"
+                      : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   {tiers.map((t) => {
                     const active = selectedTierId === t.id;
                     const isRec = t.id === recommendedTier;
+                    const isUp = t.id === "ultra_plus";
+                    const cardRes = isUp ? upAdaptive.workRes : t.m4_work_res;
+                    const cardGs = isUp ? upAdaptive.maxTotalGs : t.max_gaussians;
+                    const cardVramMb = isUp ? upAdaptive.peakVramMb : t.peak_vram_mb_est;
                     const etaS = estimateTotalEtaS(
                       t,
-                      Math.max(1, sliceDurationS || 120),
-                      t.m4_work_res,
+                      Math.max(1, sliceDurationS || 25),
+                      cardRes,
                       t.iters,
                       repairBlindspots
                     );
@@ -320,16 +400,14 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                         type="button"
                         onClick={() => applyTier(t)}
                         data-testid={`tier-card-${t.id}`}
-                        className={`relative rounded-xl border px-3.5 py-3 text-left transition ${
+                        className={`relative rounded-xl border px-3 py-3 text-left transition ${
                           active
                             ? "border-[#f2c230] bg-[#f2c230]/12 text-[#f1efe9] shadow-[0_0_20px_rgba(242,194,48,0.12)]"
                             : "border-white/[0.08] bg-white/[0.03] text-[#9aa0a8] hover:border-white/20 hover:text-white"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-semibold text-[#f1efe9]">
-                            {t.label}
-                          </span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-semibold text-[#f1efe9]">{t.label}</span>
                           {isRec && (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[#f2c230]">
                               <Star className="h-2.5 w-2.5 fill-current" />
@@ -337,11 +415,24 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             </span>
                           )}
                         </div>
-                        <div className="mono-num mt-1.5 text-[11px] text-[#cbd5e1]">
-                          {t.m4_work_res}px · {formatGsCap(t.max_gaussians)} · {Math.round(t.iters / 1000)}k it
+                        <div className="mono-num mt-1.5 text-[10px] text-[#cbd5e1]">
+                          {isUp
+                            ? `${cardRes}px ${upAdaptive.hero ? "Hero" : "Chunked"}`
+                            : `${cardRes}px`}{" "}
+                          · {formatGsCap(cardGs)}
                         </div>
-                        <div className="mono-num mt-1 flex items-center justify-between text-[10px] text-[#9aa0a8]">
-                          <span>&lt; {(t.peak_vram_mb_est / 1024).toFixed(1)} GB VRAM</span>
+                        {isUp ? (
+                          <div className="mt-1 flex items-center gap-1 text-[9px] text-sky-300">
+                            <Layers className="h-2.5 w-2.5" />
+                            <span>~{upAdaptive.estChunks} chunks · Sky-Downweight</span>
+                          </div>
+                        ) : (
+                          <div className="mono-num mt-1 text-[9px] text-[#9aa0a8]">
+                            {Math.round(t.iters / 1000)}k it · single-pass
+                          </div>
+                        )}
+                        <div className="mono-num mt-1.5 flex items-center justify-between text-[10px] text-[#9aa0a8]">
+                          <span>&lt; {(cardVramMb / 1024).toFixed(1)} GB</span>
                           <span className={active ? "text-[#f2c230]" : ""}>{formatEta(etaS)}</span>
                         </div>
                       </button>
@@ -378,30 +469,43 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                 </span>
               </div>
 
-              {/* Slice window */}
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="text-xs font-medium text-[#9aa0a8]">Slice Start (s)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={sliceStart}
-                    onChange={(e) => setSliceStart(Number(e.target.value))}
-                    className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014]/80 px-3 py-2 text-sm text-[#f1efe9]"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-[#9aa0a8]">Slice End (s)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={sliceEnd}
-                    onChange={(e) => setSliceEnd(Number(e.target.value))}
-                    className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014]/80 px-3 py-2 text-sm text-[#f1efe9]"
-                  />
-                </label>
+              {/* Slice window + Class Hero quick button */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#9aa0a8]">Flight Slice Window</span>
+                  <button
+                    type="button"
+                    onClick={applyClassHeroWindow}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#f2c230]/40 bg-[#f2c230]/10 px-2.5 py-1 text-[10px] font-semibold text-[#f2c230] transition hover:bg-[#f2c230]/20"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Class Hero (25 s · 1536px)
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-xs font-medium text-[#9aa0a8]">Slice Start (s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={sliceStart}
+                      onChange={(e) => setSliceStart(Number(e.target.value))}
+                      className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014]/80 px-3 py-2 text-sm text-[#f1efe9]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs font-medium text-[#9aa0a8]">Slice End (s)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={sliceEnd}
+                      onChange={(e) => setSliceEnd(Number(e.target.value))}
+                      className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014]/80 px-3 py-2 text-sm text-[#f1efe9]"
+                    />
+                  </label>
+                </div>
               </div>
               {sliceError && (
                 <p className="-mt-2 text-xs text-rose-300" role="alert">
@@ -469,22 +573,25 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                         <label className="block">
                           <span className="text-xs text-[#9aa0a8]">Crop Res (px)</span>
                           <select
-                            value={workRes}
+                            value={effectiveRes}
                             onChange={(e) => setWorkRes(Number(e.target.value))}
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           >
                             <option value={768}>768 (6 GB RTX)</option>
                             <option value={1024}>1024 (Standard)</option>
-                            <option value={1280}>1280 (Ultra)</option>
+                            <option value={1280}>1280 (Ultra+ Long)</option>
+                            <option value={1536}>1536 (Ultra+ Hero)</option>
                           </select>
                         </label>
                         <label className="block">
-                          <span className="text-xs text-[#9aa0a8]">Iterations</span>
+                          <span className="text-xs text-[#9aa0a8]">
+                            {activeTier.id === "ultra_plus" ? "Iters / Chunk" : "Iterations"}
+                          </span>
                           <input
                             type="number"
                             min={1000}
                             max={100000}
-                            step={1000}
+                            step={500}
                             value={iters}
                             onChange={(e) => setIters(Number(e.target.value))}
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
@@ -497,7 +604,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             min={10000}
                             max={5000000}
                             step={50000}
-                            value={maxGaussians}
+                            value={effectiveMaxGs}
                             onChange={(e) => setMaxGaussians(Number(e.target.value))}
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           />
@@ -522,7 +629,9 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                               onChange={(e) => setRepairBackend(e.target.value as RepairBackend)}
                               className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                             >
-                              <option value="telea_depth">telea_depth (fast, zero VRAM spike, auto-revert guard)</option>
+                              <option value="telea_depth">
+                                telea_depth (fast, zero VRAM spike, auto-revert guard)
+                              </option>
                               <option value="auto">auto</option>
                               <option value="difix">difix</option>
                               <option value="none">none</option>
