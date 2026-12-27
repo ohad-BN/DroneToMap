@@ -32,7 +32,7 @@ data/
 runs/
 cache/
 extracted/
-depth/
+/depth/
 poses/
 hf_cache/
 pip_cache/
