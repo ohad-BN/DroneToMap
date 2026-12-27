@@ -202,7 +202,7 @@ export function JobDetailPage() {
         hardLimitMb={health?.vram_hard_limit_mb || 7200}
       />
 
-      <CompareE6Panel jobId={job.job_id} />
+      <CompareE6Panel jobId={job.job_id} jobStatus={job.status} />
 
       <ArtifactsGallery jobId={job.job_id} jobStatus={job.status} />
 

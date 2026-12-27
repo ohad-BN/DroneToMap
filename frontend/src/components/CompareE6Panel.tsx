@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, CheckCircle2, Gauge, TrendingUp } from "lucide-react";
 import { ApiError, compareJobE6 } from "../api/client";
-import type { CompareE6Response } from "../api/types";
+import type { CompareE6Response, JobStatus } from "../api/types";
 
 function fmtVal(val: number | null, suffix = "", signed = false): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "n/a";
@@ -12,10 +12,11 @@ function fmtVal(val: number | null, suffix = "", signed = false): string {
 
 export interface CompareE6PanelProps {
   jobId?: string;
+  jobStatus?: JobStatus;
   data?: CompareE6Response | null;
 }
 
-export function CompareE6Panel({ jobId, data: propData }: CompareE6PanelProps) {
+export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6PanelProps) {
   const [fetched, setFetched] = useState<CompareE6Response | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +24,11 @@ export function CompareE6Panel({ jobId, data: propData }: CompareE6PanelProps) {
   useEffect(() => {
     if (propData !== undefined) return;
     if (!jobId) return;
+    if (jobStatus !== undefined && jobStatus !== "completed") {
+      setFetched(null);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     setError(null);
@@ -41,7 +47,7 @@ export function CompareE6Panel({ jobId, data: propData }: CompareE6PanelProps) {
     return () => {
       active = false;
     };
-  }, [jobId, propData]);
+  }, [jobId, jobStatus, propData]);
 
   const data = propData !== undefined ? propData : fetched;
 

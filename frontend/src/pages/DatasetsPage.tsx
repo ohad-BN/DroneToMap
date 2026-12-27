@@ -75,6 +75,9 @@ export function DatasetsPage() {
           ? j.metrics.psnr_onpath_db
           : -1;
     return completed.sort((a, b) => {
+      const mkA = a.mock_mode ? 1 : 0;
+      const mkB = b.mock_mode ? 1 : 0;
+      if (mkA !== mkB) return mkA - mkB;
       const slA = isSingleLens(a) ? 1 : 0;
       const slB = isSingleLens(b) ? 1 : 0;
       if (slA !== slB) return slB - slA;
