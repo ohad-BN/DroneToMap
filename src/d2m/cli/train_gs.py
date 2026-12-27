@@ -24,6 +24,7 @@ from d2m.blindspots.visdom import (
     prune_by_render_weight,
 )
 from d2m.depth.model import load_depth_manifest
+from d2m.gs.chunked import ChunkedSingleLensTrainer
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
@@ -203,60 +204,100 @@ def cmd_run(args: argparse.Namespace) -> int:
         exposure_comp=eff_exposure_comp,
         exp_anchor_weight=float(getattr(args, "exp_anchor_weight", 0.05)),
         exp_offdiag_weight=float(getattr(args, "exp_offdiag_weight", 1.0)),
+        importance_sampling=bool(getattr(args, "importance_sampling", False)),
+        sky_weight=float(getattr(args, "sky_weight", 0.25)),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
-    trainer = TemporalFisheyeGSTrainer(cfg, device=args.device)
-    train_res = trainer.train(dataset)
-    print(
-        f"[M4] Trained in {train_res.train_time_s:.2f}s | "
-        f"GS: {train_res.initial_gaussians} -> +{train_res.temporal_seeded_gaussians} seeded -> {train_res.final_gaussians} final | "
-        f"opacity_resets={train_res.opacity_resets_fired} | "
-        f"loss: {train_res.train_loss_start:.4f} -> {train_res.train_loss_end:.4f} | "
-        f"train_psnr={train_res.train_psnr_end:.2f} dB | peak_vram={train_res.peak_vram_mb:.1f} MB",
-        flush=True,
-    )
-
     do_rw_prune = (
         bool(args.prune_render_weight)
         if args.prune_render_weight is not None
         else is_pinhole_mode
     )
+    chunking_meta: dict[str, Any] | None = None
     prune_report: dict[str, Any] | None = None
-    model_out = train_res.model
-    if do_rw_prune:
-        keep_mask, prune_report = prune_by_render_weight(
-            model_out,
-            dataset,
-            min_views=int(args.prune_min_views),
-            min_px=eff_prune_min_px,
-            min_opacity=eff_prune_min_opa,
-            max_anisotropy=eff_prune_max_aniso,
-            rasterize_mode=str(args.rasterize_mode),
+    if bool(getattr(args, "chunked", False)) and args.camera_mode == "single_lens":
+        chunk_trainer = ChunkedSingleLensTrainer(
+            cfg,
+            chunk_length_m=float(getattr(args, "chunk_length_m", 22.0)),
+            overlap_kfs=int(getattr(args, "chunk_overlap_kfs", 4)),
+            chunk_max_gaussians=int(getattr(args, "chunk_max_gaussians", 1_100_000)),
+            chunk_iters=int(getattr(args, "chunk_iters", 7_500)),
+            max_total_gaussians=eff_max_gs,
+            post_polish_iters=int(args.post_prune_polish),
+            prune_render_weight=do_rw_prune,
+            prune_min_views=int(args.prune_min_views),
+            prune_min_px=eff_prune_min_px,
+            prune_min_opacity=eff_prune_min_opa,
+            prune_max_anisotropy=eff_prune_max_aniso,
             device=args.device,
         )
-        model_out = apply_visdom_mask_to_model(model_out, keep_mask)
-        print(f"[Q4 Prune] {prune_report}", flush=True)
-        if int(args.post_prune_polish) > 0:
-            pol_res = trainer.polish_model(
+        c_out = chunk_trainer.train(dataset)
+        train_res = c_out.train_result
+        chunking_meta = {
+            "enabled": True,
+            "num_chunks": c_out.num_chunks,
+            "chunk_length_m": float(getattr(args, "chunk_length_m", 22.0)),
+            "overlap_kfs": int(getattr(args, "chunk_overlap_kfs", 4)),
+            "chunk_max_gaussians": int(getattr(args, "chunk_max_gaussians", 1_100_000)),
+            "chunk_iters": int(getattr(args, "chunk_iters", 7_500)),
+            "importance_sampling": bool(getattr(args, "importance_sampling", False)),
+            "sky_weight": float(getattr(args, "sky_weight", 0.25)),
+            "chunks": c_out.chunks,
+            "merge_stats": c_out.merge_stats,
+        }
+        print(
+            f"[M4 Ultra+] Done in {train_res.train_time_s:.2f}s | "
+            f"chunks={c_out.num_chunks} | final_GS={train_res.final_gaussians:,} | "
+            f"peak_vram={train_res.peak_vram_mb:.1f} MB",
+            flush=True,
+        )
+    else:
+        trainer = TemporalFisheyeGSTrainer(cfg, device=args.device)
+        train_res = trainer.train(dataset)
+        print(
+            f"[M4] Trained in {train_res.train_time_s:.2f}s | "
+            f"GS: {train_res.initial_gaussians} -> +{train_res.temporal_seeded_gaussians} seeded -> {train_res.final_gaussians} final | "
+            f"opacity_resets={train_res.opacity_resets_fired} | "
+            f"loss: {train_res.train_loss_start:.4f} -> {train_res.train_loss_end:.4f} | "
+            f"train_psnr={train_res.train_psnr_end:.2f} dB | peak_vram={train_res.peak_vram_mb:.1f} MB",
+            flush=True,
+        )
+
+        model_out = train_res.model
+        if do_rw_prune:
+            keep_mask, prune_report = prune_by_render_weight(
                 model_out,
                 dataset,
-                iters=int(args.post_prune_polish),
-                lambda_aniso=eff_lambda_aniso,
-                exposure_state=train_res.exposure_state,
+                min_views=int(args.prune_min_views),
+                min_px=eff_prune_min_px,
+                min_opacity=eff_prune_min_opa,
+                max_anisotropy=eff_prune_max_aniso,
+                rasterize_mode=str(args.rasterize_mode),
+                device=args.device,
             )
-            model_out = pol_res.model
-            with torch.no_grad():
-                opa = model_out.activated_opacities()
-                sc = model_out.activated_scales()
-                aniso = sc.max(dim=-1).values / torch.clamp(sc.min(dim=-1).values, min=1e-6)
-                keep2 = (opa >= eff_prune_min_opa) & (aniso <= eff_prune_max_aniso)
-                if int(keep2.sum().item()) > 100:
-                    model_out = apply_visdom_mask_to_model(model_out, keep2)
-            train_res.train_time_s = round(train_res.train_time_s + pol_res.train_time_s, 3)
-            train_res.final_gaussians = model_out.num_gaussians
-            train_res.peak_vram_mb = max(train_res.peak_vram_mb, pol_res.peak_vram_mb)
-        train_res.model = model_out
+            model_out = apply_visdom_mask_to_model(model_out, keep_mask)
+            print(f"[Q4 Prune] {prune_report}", flush=True)
+            if int(args.post_prune_polish) > 0:
+                pol_res = trainer.polish_model(
+                    model_out,
+                    dataset,
+                    iters=int(args.post_prune_polish),
+                    lambda_aniso=eff_lambda_aniso,
+                    exposure_state=train_res.exposure_state,
+                )
+                model_out = pol_res.model
+                with torch.no_grad():
+                    opa = model_out.activated_opacities()
+                    sc = model_out.activated_scales()
+                    aniso = sc.max(dim=-1).values / torch.clamp(sc.min(dim=-1).values, min=1e-6)
+                    keep2 = (opa >= eff_prune_min_opa) & (aniso <= eff_prune_max_aniso)
+                    if int(keep2.sum().item()) > 100:
+                        model_out = apply_visdom_mask_to_model(model_out, keep2)
+                train_res.train_time_s = round(train_res.train_time_s + pol_res.train_time_s, 3)
+                train_res.final_gaussians = model_out.num_gaussians
+                train_res.peak_vram_mb = max(train_res.peak_vram_mb, pol_res.peak_vram_mb)
+            train_res.model = model_out
 
     comp_path = out_dir / "eval_comparison.jpg"
     eval_summary = evaluate_heldout(
@@ -350,6 +391,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "exp_anchor_weight": float(cfg.exp_anchor_weight),
             "exp_offdiag_weight": float(cfg.exp_offdiag_weight),
         },
+        "chunking": chunking_meta,
         "train": {
             "total_iters": train_res.total_iters,
             "stage1_iters": train_res.stage1_iters,
@@ -622,6 +664,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=None, help="Enable per-(kf, lens) affine exposure compensation (default: True for single_lens, False otherwise)")
     p_run.add_argument("--exp-anchor-weight", type=float, default=0.05, help="Canonical zero-mean exposure anchor loss weight (default: 0.05)")
     p_run.add_argument("--exp-offdiag-weight", type=float, default=1.0, help="Off-diagonal exposure matrix penalty weight (default: 1.0)")
+    p_run.add_argument("--chunked", action=argparse.BooleanOptionalAction, default=False, help="Enable overlapping spatial chunk training + Voronoi merge for Ultra+ (default: False)")
+    p_run.add_argument("--chunk-length-m", type=float, default=22.0, help="Target arc length per spatial chunk in meters (default: 22.0)")
+    p_run.add_argument("--chunk-overlap-kfs", type=int, default=4, help="Symmetric overlap keyframes added to each chunk (default: 4)")
+    p_run.add_argument("--chunk-max-gaussians", type=int, default=1_100_000, help="Per-chunk Gaussian cap before Voronoi merge (default: 1100000)")
+    p_run.add_argument("--chunk-iters", type=int, default=7_500, help="Training iterations per spatial chunk (default: 7500)")
+    p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=False, help="Downweight sky crops and prioritize textured detail views (default: False)")
+    p_run.add_argument("--sky-weight", type=float, default=0.25, help="Relative sampling weight for top_up sky crop (default: 0.25)")
     p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap/single_lens)")
     p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
     p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")

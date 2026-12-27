@@ -28,7 +28,7 @@ class FoveatedConfig:
     fovea_sh_degree: int = 3
     rasterize_mode: Literal["classic", "antialiased"] = "antialiased"
     near_plane: float = 0.1
-    far_plane: float = 200.0
+    far_plane: float = 1000.0
 
     @classmethod
     def for_mode(cls, mode: FoveatedMode) -> "FoveatedConfig":

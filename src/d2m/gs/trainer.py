@@ -1,6 +1,7 @@
 """Temporal sequential + global polish fisheye 3DGS trainer (M4.P3.2)."""
 from __future__ import annotations
 
+import bisect
 import math
 import random
 import time
@@ -76,6 +77,8 @@ class TrainConfig:
     exposure_comp: bool = False
     exp_anchor_weight: float = 0.05
     exp_offdiag_weight: float = 1.0
+    importance_sampling: bool = False
+    sky_weight: float = 0.25
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -228,6 +231,68 @@ def _apply_se3_delta(
     out[0, :3, :3] = R_new
     out[0, :3, 3] = t_new
     return out
+
+
+def compute_view_sampling_weights(
+    dataset: Any,
+    train_views: list[tuple[int, int]],
+    *,
+    sky_weight: float = 0.25,
+) -> np.ndarray:
+    """Compute normalized importance-sampling probabilities that downweight empty sky crops.
+
+    Combines a crop prior (``bot_* = 1.0``, ``top_h* = 0.75``, ``top_up = sky_weight``) with
+    fast ``128x128`` Laplacian/Sobel edge energy when images are resident in CPU cache.
+    """
+    n = len(train_views)
+    if n == 0:
+        return np.zeros((0,), dtype=np.float64)
+
+    import cv2  # type: ignore
+
+    view_names = tuple(getattr(dataset, "view_names", ()))
+    is_sl10 = len(view_names) == 10
+    cache: Any = getattr(dataset, "_cache", None)
+    if cache is None and hasattr(dataset, "parent"):
+        cache = getattr(dataset.parent, "_cache", None)
+
+    priors = np.empty((n,), dtype=np.float64)
+    energies = np.full((n,), -1.0, dtype=np.float64)
+    sw = max(0.05, float(sky_weight))
+
+    for i, (kf, cid) in enumerate(train_views):
+        if is_sl10:
+            name = view_names[int(cid)]
+            if name == "top_up":
+                priors[i] = sw
+            elif name.startswith("top_"):
+                priors[i] = 0.75
+            else:
+                priors[i] = 1.0
+        else:
+            priors[i] = 1.0
+
+        if cache is not None:
+            img_u8 = cache.get((int(kf), int(cid)))
+            if isinstance(img_u8, np.ndarray) and img_u8.ndim == 3 and img_u8.shape[0] >= 16:
+                small = cv2.resize(img_u8, (128, 128), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+                gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+                energies[i] = float(np.mean(np.abs(gx) + np.abs(gy)))
+
+    has_e = energies >= 0.0
+    if bool(has_e.any()):
+        med = float(np.median(energies[has_e]))
+        norm_e = np.ones((n,), dtype=np.float64)
+        if med > 1e-6:
+            norm_e[has_e] = np.clip(energies[has_e] / med, 0.25, 1.5)
+        raw_w = priors * norm_e
+    else:
+        raw_w = priors
+
+    raw_w = np.maximum(raw_w, 1e-6)
+    return (raw_w / raw_w.sum()).astype(np.float64)
 
 
 class TemporalFisheyeGSTrainer:
@@ -774,6 +839,14 @@ class TemporalFisheyeGSTrainer:
                     torch.zeros(len(unique_exp_keys), 3, device=self.device, dtype=torch.float32)
                 )
                 exp_opt = torch.optim.Adam([exp_a_param, exp_b_param], lr=1e-3, eps=1e-15)
+            sampling_cdf: list[float] | None = None
+            if cfg.importance_sampling and len(train_views) > 1:
+                w_probs = compute_view_sampling_weights(
+                    dataset, train_views, sky_weight=cfg.sky_weight
+                )
+                sampling_cdf = np.cumsum(w_probs).tolist()
+                sampling_cdf[-1] = 1.0
+
             for step in range(stage2_iters):
                 active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
                 lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
@@ -781,7 +854,13 @@ class TemporalFisheyeGSTrainer:
                 if pose_opt is not None:
                     p_lr = pose_lr_init * (0.1 ** (step / denom))
                     pose_opt.param_groups[0]["lr"] = p_lr
-                v_kf, v_lens = rng.choice(train_views)
+                if sampling_cdf is not None:
+                    v_idx = bisect.bisect_left(sampling_cdf, rng.random())
+                    if v_idx >= len(train_views):
+                        v_idx = len(train_views) - 1
+                    v_kf, v_lens = train_views[v_idx]
+                else:
+                    v_kf, v_lens = rng.choice(train_views)
                 sample = (
                     dataset.get_view(v_kf, v_lens, device=self.device, need_depth=need_depth_s2)
                     if is_streaming
