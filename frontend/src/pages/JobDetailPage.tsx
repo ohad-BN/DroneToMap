@@ -109,6 +109,42 @@ export function JobDetailPage() {
             </span>
           </div>
           <p className="mt-1 text-sm text-[#9aa0a8]">{job.dataset_name}</p>
+          {(job.metrics?.camera_mode ||
+            job.metrics?.tier ||
+            typeof job.metrics?.sampson_median_px === "number" ||
+            typeof job.metrics?.cross_lens_overlap_px === "number" ||
+            typeof job.metrics?.exp_matched_psnr_db === "number") && (
+            <div className="mono-num mt-2 flex flex-wrap gap-1.5 text-[11px]">
+              {job.metrics?.camera_mode && (
+                <span className="rounded-md bg-[#f2c230]/15 px-2 py-0.5 font-medium text-[#f2c230]">
+                  {String(job.metrics.camera_mode)}
+                </span>
+              )}
+              {job.metrics?.tier && (
+                <span className="rounded-md bg-white/[0.06] px-2 py-0.5 uppercase text-[#cbd5e1]">
+                  {String(job.metrics.tier)}
+                </span>
+              )}
+              {typeof job.metrics?.sampson_median_px === "number" && (
+                <span className="rounded-md bg-emerald-400/12 px-2 py-0.5 text-emerald-300">
+                  Sampson {job.metrics.sampson_median_px.toFixed(3)} px
+                </span>
+              )}
+              {typeof job.metrics?.cross_lens_overlap_px === "number" && (
+                <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[#cbd5e1]">
+                  Cross-lens {job.metrics.cross_lens_overlap_px.toFixed(2)} px
+                </span>
+              )}
+              {typeof job.metrics?.exp_matched_psnr_db === "number" && (
+                <span className="rounded-md bg-sky-400/12 px-2 py-0.5 text-sky-300">
+                  Exp PSNR {job.metrics.exp_matched_psnr_db.toFixed(2)} dB
+                  {typeof job.metrics?.exp_matched_ssim === "number"
+                    ? ` · SSIM ${job.metrics.exp_matched_ssim.toFixed(3)}`
+                    : ""}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

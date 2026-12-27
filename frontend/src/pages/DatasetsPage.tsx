@@ -62,24 +62,25 @@ export function DatasetsPage() {
   }, [loadAll]);
 
   const readyScenes = useMemo(() => {
-    const priority = [
-      "run-m6_q5_30s",
-      "run-m6_q4_30s",
-      "run-m6_q3_30s",
-      "run-m6_recal_30s",
-      "run-full_0005_featured",
-      "run-full_0005_3dgs",
-      "run-m6_slice_30s",
-    ];
-    const rank = (id: string) => {
-      const idx = priority.indexOf(id);
-      return idx === -1 ? priority.length : idx;
-    };
     const completed = jobs.filter((j) => j.status === "completed" && Boolean(j.metrics?.scene_path));
+    const isSingleLens = (j: JobRecord) =>
+      j.metrics?.camera_mode === "single_lens" ||
+      j.request?.camera_mode === "single_lens" ||
+      j.job_id.includes("m10_") ||
+      j.job_id.includes("m9_p4_");
+    const scorePsnr = (j: JobRecord) =>
+      typeof j.metrics?.exp_matched_psnr_db === "number"
+        ? j.metrics.exp_matched_psnr_db
+        : typeof j.metrics?.psnr_onpath_db === "number"
+          ? j.metrics.psnr_onpath_db
+          : -1;
     return completed.sort((a, b) => {
-      const ra = rank(a.job_id);
-      const rb = rank(b.job_id);
-      if (ra !== rb) return ra - rb;
+      const slA = isSingleLens(a) ? 1 : 0;
+      const slB = isSingleLens(b) ? 1 : 0;
+      if (slA !== slB) return slB - slA;
+      const pa = scorePsnr(a);
+      const pb = scorePsnr(b);
+      if (pa !== pb) return pb - pa;
       return b.updated_ts - a.updated_ts;
     });
   }, [jobs]);
@@ -139,10 +140,24 @@ export function DatasetsPage() {
                 {featured.dataset_name}
               </p>
               <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
-                {typeof featured.metrics.psnr_onpath_db === "number" && (
-                  <span className="mono-num rounded-md bg-white/[0.06] px-2 py-0.5 text-[#cbd5e1]">
-                    {featured.metrics.psnr_onpath_db.toFixed(2)} dB
+                {(featured.metrics.camera_mode === "single_lens" ||
+                  featured.request?.camera_mode === "single_lens" ||
+                  featured.job_id.includes("m9_p4_") ||
+                  featured.job_id.includes("m10_")) && (
+                  <span className="mono-num rounded-md bg-[#f2c230]/15 px-2 py-0.5 font-medium text-[#f2c230]">
+                    single_lens
                   </span>
+                )}
+                {typeof featured.metrics.exp_matched_psnr_db === "number" ? (
+                  <span className="mono-num rounded-md bg-sky-400/12 px-2 py-0.5 text-sky-300">
+                    {featured.metrics.exp_matched_psnr_db.toFixed(2)} dB exp
+                  </span>
+                ) : (
+                  typeof featured.metrics.psnr_onpath_db === "number" && (
+                    <span className="mono-num rounded-md bg-white/[0.06] px-2 py-0.5 text-[#cbd5e1]">
+                      {featured.metrics.psnr_onpath_db.toFixed(2)} dB
+                    </span>
+                  )
                 )}
                 {typeof featured.metrics.fps_median === "number" && (
                   <span className="mono-num rounded-md bg-emerald-400/12 px-2 py-0.5 text-emerald-300">

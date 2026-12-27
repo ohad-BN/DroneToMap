@@ -126,6 +126,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="mono-num text-[#9aa0a8]">
                   {Math.round(health.vram_allocated_mb)}/{Math.round(health.vram_total_mb)} MB
                 </span>
+                {typeof health.ram_avail_mb === "number" && health.ram_avail_mb > 0 && (
+                  <span className="mono-num hidden border-l border-white/10 pl-2.5 text-[#9aa0a8] xl:inline">
+                    RAM {(health.ram_avail_mb / 1024).toFixed(1)} GB free
+                  </span>
+                )}
                 {health.vram_total_mb > 0 && (
                   <div className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-white/10 lg:block">
                     <motion.div

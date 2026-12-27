@@ -1,53 +1,125 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, Rocket, SlidersHorizontal, Sparkles, X, Zap } from "lucide-react";
-import { ApiError, createJob } from "../api/client";
-import type { JobRecord, RepairBackend } from "../api/types";
+import {
+  ChevronDown,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Rocket,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+  Zap,
+} from "lucide-react";
+import { ApiError, createJob, getTiers } from "../api/client";
+import type { JobRecord, RepairBackend, TierId, TierSpec } from "../api/types";
 import { useToast } from "./ToastProvider";
 
-interface Preset {
-  label: string;
-  desc: string;
-  sliceStart: number;
-  sliceEnd: number;
-  workRes: number;
-  maxGaussians: number;
-  repairBlindspots: boolean;
-  repairBackend: RepairBackend;
-}
-
-const PRESETS: Preset[] = [
+const DEFAULT_TIERS: TierSpec[] = [
   {
-    label: "Quick 30s",
-    desc: "Fast slice · 512px · 250k GS",
-    sliceStart: 10,
-    sliceEnd: 40,
-    workRes: 512,
-    maxGaussians: 250_000,
-    repairBlindspots: false,
-    repairBackend: "none",
+    id: "quick",
+    label: "Quick / 6 GB",
+    target_gpu: "6 GB RTX / low RAM",
+    m1_resize: 2048,
+    m3_work_res: 768,
+    m4_work_res: 768,
+    iters: 16_000,
+    max_gaussians: 600_000,
+    grow_grad2d: 0.00075,
+    refine_every: 150,
+    reset_every: 3000,
+    kf_spacing_s: 1.1,
+    kf_cap: 110,
+    est_120s_min_s: 660,
+    est_120s_max_s: 780,
+    peak_vram_mb_est: 1500,
+    est_ram_120s_mb: 1800,
   },
   {
-    label: "Balanced",
-    desc: "Best quality/speed · 768px · 600k GS",
-    sliceStart: 10,
-    sliceEnd: 40,
-    workRes: 768,
-    maxGaussians: 600_000,
-    repairBlindspots: false,
-    repairBackend: "none",
+    id: "standard",
+    label: "Standard",
+    target_gpu: "RTX 4070 8 GB",
+    m1_resize: 2560,
+    m3_work_res: 1024,
+    m4_work_res: 1024,
+    iters: 20_000,
+    max_gaussians: 900_000,
+    grow_grad2d: 0.00075,
+    refine_every: 150,
+    reset_every: 3000,
+    kf_spacing_s: 0.92,
+    kf_cap: 135,
+    est_120s_min_s: 1140,
+    est_120s_max_s: 1320,
+    peak_vram_mb_est: 2500,
+    est_ram_120s_mb: 3800,
+    recommended_default: true,
   },
   {
-    label: "High Detail",
-    desc: "60s window · 1024px · 1.2M GS",
-    sliceStart: 0,
-    sliceEnd: 60,
-    workRes: 1024,
-    maxGaussians: 1_200_000,
-    repairBlindspots: false,
-    repairBackend: "none",
+    id: "ultra",
+    label: "Ultra Detail",
+    target_gpu: "8+ GB RTX / desktop",
+    m1_resize: 3200,
+    m3_work_res: 1024,
+    m4_work_res: 1024,
+    iters: 25_000,
+    max_gaussians: 1_200_000,
+    grow_grad2d: 0.0005,
+    refine_every: 100,
+    reset_every: 3000,
+    kf_spacing_s: 0.65,
+    kf_cap: 190,
+    est_120s_min_s: 1800,
+    est_120s_max_s: 2100,
+    peak_vram_mb_est: 3000,
+    est_ram_120s_mb: 5500,
   },
 ];
+
+function estimateKfs(tier: TierSpec, durS: number): number {
+  const dur = Math.max(1, durS);
+  return Math.max(35, Math.min(tier.kf_cap, Math.round(dur / tier.kf_spacing_s)));
+}
+
+function estimateRamMb(tier: TierSpec, durS: number, workRes: number): number {
+  const kfs = estimateKfs(tier, durS);
+  return (kfs * 10 * workRes * workRes * 3) / (1024 * 1024);
+}
+
+function estimateTotalEtaS(
+  tier: TierSpec,
+  durS: number,
+  workRes: number,
+  iters: number,
+  repairBlindspots: boolean
+): number {
+  const dur = Math.max(1, durS);
+  const durScale = dur / 120;
+  const resizeFactor = Math.pow(tier.m1_resize / 2560, 0.7);
+  const extractS = Math.max(15, 270 * durScale * resizeFactor);
+  const m3Factor = tier.m3_work_res <= 768 ? 0.72 : 1.0;
+  const poseS = Math.max(20, 215 * durScale * m3Factor);
+  const resFactor = Math.pow(workRes / 1024, 1.35);
+  const iterFactor = iters / 20_000;
+  const densityFactor = tier.id === "ultra" ? 1.15 : 1.0;
+  const trainS = Math.max(90, 994 * iterFactor * resFactor * densityFactor);
+  const bsS = repairBlindspots ? 60 : 0;
+  return Math.round(extractS + poseS + trainS + bsS + 12);
+}
+
+function formatEta(totalS: number): string {
+  const mins = Math.max(1, Math.round(totalS / 60));
+  if (mins < 60) return `~${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `~${h}h ${m}m` : `~${h}h`;
+}
+
+function formatGsCap(gs: number): string {
+  if (gs >= 1_000_000) return `${(gs / 1_000_000).toFixed(1)}M GS`;
+  return `${Math.round(gs / 1000)}k GS`;
+}
 
 export interface LaunchJobModalProps {
   datasetName: string | null;
@@ -57,28 +129,71 @@ export interface LaunchJobModalProps {
 
 export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobModalProps) {
   const toast = useToast();
-  const [sliceStart, setSliceStart] = useState(10);
-  const [sliceEnd, setSliceEnd] = useState(40);
-  const [workRes, setWorkRes] = useState(768);
-  const [maxGaussians, setMaxGaussians] = useState(600_000);
+  const [tiers, setTiers] = useState<TierSpec[]>(DEFAULT_TIERS);
+  const [recommendedTier, setRecommendedTier] = useState<TierId>("standard");
+  const [availRamMb, setAvailRamMb] = useState<number>(0);
+  const [totalRamMb, setTotalRamMb] = useState<number>(0);
+  const [nvmeFreeGb, setNvmeFreeGb] = useState<number>(0);
+
+  const [selectedTierId, setSelectedTierId] = useState<TierId>("standard");
+  const [sliceStart, setSliceStart] = useState(0);
+  const [sliceEnd, setSliceEnd] = useState(120);
+  const [workRes, setWorkRes] = useState(1024);
+  const [iters, setIters] = useState(20_000);
+  const [maxGaussians, setMaxGaussians] = useState(900_000);
   const [repairBlindspots, setRepairBlindspots] = useState(false);
-  const [repairBackend, setRepairBackend] = useState<RepairBackend>("none");
+  const [repairBackend, setRepairBackend] = useState<RepairBackend>("telea_depth");
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [activePreset, setActivePreset] = useState("Balanced");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const applyTier = (spec: TierSpec) => {
+    setSelectedTierId(spec.id);
+    setWorkRes(spec.m4_work_res);
+    setIters(spec.iters);
+    setMaxGaussians(spec.max_gaussians);
+  };
 
   useEffect(() => {
     if (!datasetName) return;
     setSubmitError(null);
+    let active = true;
+    const ctrl = new AbortController();
+
+    void getTiers(ctrl.signal)
+      .then((res) => {
+        if (!active) return;
+        const nextTiers = Array.isArray(res.tiers) && res.tiers.length > 0 ? res.tiers : DEFAULT_TIERS;
+        setTiers(nextTiers);
+        setRecommendedTier(res.recommended_tier);
+        setAvailRamMb(res.avail_ram_mb ?? 0);
+        setTotalRamMb(res.ram_total_mb ?? 0);
+        setNvmeFreeGb(res.nvme_cache_free_gb ?? 0);
+        const recSpec = nextTiers.find((t) => t.id === res.recommended_tier) ?? nextTiers[0];
+        if (recSpec) applyTier(recSpec);
+      })
+      .catch(() => {
+        // Keep built-in defaults if /api/tiers is temporarily unavailable
+      });
+
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      active = false;
+      ctrl.abort();
+      window.removeEventListener("keydown", onKey);
+    };
   }, [datasetName, onClose]);
 
+  const activeTier = useMemo(
+    () => tiers.find((t) => t.id === selectedTierId) ?? tiers[0] ?? DEFAULT_TIERS[1],
+    [tiers, selectedTierId]
+  );
+
+  const sliceDurationS = Math.max(0, sliceEnd - sliceStart);
   const sliceError =
     !Number.isFinite(sliceStart) || sliceStart < 0
       ? "Start time must be 0 or greater."
@@ -86,15 +201,18 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         ? "End time must be strictly greater than start time."
         : null;
 
-  const applyPreset = (p: Preset) => {
-    setActivePreset(p.label);
-    setSliceStart(p.sliceStart);
-    setSliceEnd(p.sliceEnd);
-    setWorkRes(p.workRes);
-    setMaxGaussians(p.maxGaussians);
-    setRepairBlindspots(p.repairBlindspots);
-    setRepairBackend(p.repairBackend);
-  };
+  const estRamMb = useMemo(
+    () => estimateRamMb(activeTier, Math.max(1, sliceDurationS), workRes),
+    [activeTier, sliceDurationS, workRes]
+  );
+  const nvmeFallback = availRamMb > 0 && estRamMb > 0.25 * availRamMb;
+  const activeEtaS = useMemo(
+    () =>
+      mockMode
+        ? 1
+        : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), workRes, iters, repairBlindspots),
+    [activeTier, sliceDurationS, workRes, iters, repairBlindspots, mockMode]
+  );
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -106,16 +224,28 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         dataset_name: datasetName,
         slice_start_s: sliceStart,
         slice_end_s: sliceEnd,
+        tier: activeTier.id,
+        camera_mode: "single_lens",
         work_res: workRes,
+        iters,
         max_gaussians: maxGaussians,
+        grow_grad2d: activeTier.grow_grad2d,
+        refine_every: activeTier.refine_every,
+        reset_every: activeTier.reset_every,
+        nvme_fallback: availRamMb > 0 ? nvmeFallback : undefined,
         repair_blindspots: repairBlindspots,
         repair_backend: repairBlindspots ? repairBackend : "none",
         mock_mode: mockMode,
       });
-      toast.push("success", "Job queued", `${job.job_id} started for ${datasetName}`);
+      toast.push("success", "Job queued", `${job.job_id} (${activeTier.label}) for ${datasetName}`);
       onCreated(job);
     } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : err instanceof Error ? err.message : "Failed to launch job.";
+      const msg =
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : "Failed to launch job.";
       setSubmitError(msg);
       toast.push("error", "Launch failed", msg);
     } finally {
@@ -143,12 +273,12 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ type: "spring", stiffness: 380, damping: 30 }}
             onClick={(e) => e.stopPropagation()}
-            className="glass-panel max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl p-6"
+            className="glass-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6"
           >
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Reconstruction Pipeline
+                  Launch Unstitched Single-Lens Pipeline (M9/M10)
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -165,29 +295,87 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             </div>
 
             <div className="mt-5 space-y-5">
-              {/* Presets */}
+              {/* Hardware-Aware Tier Presets */}
               <div>
-                <p className="mb-2 text-xs font-medium text-[#9aa0a8]">Preset Profile</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {PRESETS.map((p) => {
-                    const active = activePreset === p.label;
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-[#9aa0a8]">Hardware-Aware Preset</p>
+                  <span className="mono-num text-[11px] text-[#f2c230]">
+                    {mockMode ? "ETA: ~1 s (mock)" : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {tiers.map((t) => {
+                    const active = selectedTierId === t.id;
+                    const isRec = t.id === recommendedTier;
+                    const etaS = estimateTotalEtaS(
+                      t,
+                      Math.max(1, sliceDurationS || 120),
+                      t.m4_work_res,
+                      t.iters,
+                      repairBlindspots
+                    );
                     return (
                       <button
-                        key={p.label}
+                        key={t.id}
                         type="button"
-                        onClick={() => applyPreset(p)}
-                        className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                        onClick={() => applyTier(t)}
+                        data-testid={`tier-card-${t.id}`}
+                        className={`relative rounded-xl border px-3.5 py-3 text-left transition ${
                           active
-                            ? "border-[#f2c230] bg-[#f2c230]/12 text-[#f1efe9]"
+                            ? "border-[#f2c230] bg-[#f2c230]/12 text-[#f1efe9] shadow-[0_0_20px_rgba(242,194,48,0.12)]"
                             : "border-white/[0.08] bg-white/[0.03] text-[#9aa0a8] hover:border-white/20 hover:text-white"
                         }`}
                       >
-                        <div className="text-xs font-semibold">{p.label}</div>
-                        <div className="mt-0.5 text-[10px] opacity-80">{p.desc}</div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-semibold text-[#f1efe9]">
+                            {t.label}
+                          </span>
+                          {isRec && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[#f2c230]">
+                              <Star className="h-2.5 w-2.5 fill-current" />
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                        <div className="mono-num mt-1.5 text-[11px] text-[#cbd5e1]">
+                          {t.m4_work_res}px · {formatGsCap(t.max_gaussians)} · {Math.round(t.iters / 1000)}k it
+                        </div>
+                        <div className="mono-num mt-1 flex items-center justify-between text-[10px] text-[#9aa0a8]">
+                          <span>&lt; {(t.peak_vram_mb_est / 1024).toFixed(1)} GB VRAM</span>
+                          <span className={active ? "text-[#f2c230]" : ""}>{formatEta(etaS)}</span>
+                        </div>
                       </button>
                     );
                   })}
                 </div>
+              </div>
+
+              {/* RAM / NVMe Preflight Bar */}
+              <div
+                data-testid="preflight-bar"
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  nvmeFallback
+                    ? "border-amber-400/35 bg-amber-500/10 text-amber-200"
+                    : "border-emerald-400/25 bg-emerald-500/8 text-emerald-200"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  {nvmeFallback ? (
+                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  ) : (
+                    <MemoryStick className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                  )}
+                  <span className="mono-num">
+                    {availRamMb > 0
+                      ? `RAM: ${(estRamMb / 1024).toFixed(1)} GB est / ${(availRamMb / 1024).toFixed(1)} GB free${totalRamMb > 0 ? ` (${(totalRamMb / 1024).toFixed(0)} GB total)` : ""}`
+                      : `RAM est: ${(estRamMb / 1024).toFixed(1)} GB (10-crop single_lens cache)`}
+                  </span>
+                </span>
+                <span className="font-medium">
+                  {nvmeFallback
+                    ? `NVMe ring fallback enabled${nvmeFreeGb > 0 ? ` (${nvmeFreeGb.toFixed(0)} GB free)` : ""}`
+                    : "Fast RAM Cache"}
+                </span>
               </div>
 
               {/* Slice window */}
@@ -277,19 +465,30 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                       exit={{ opacity: 0, height: 0 }}
                       className="overflow-hidden border-t border-white/[0.06]"
                     >
-                      <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-3">
                         <label className="block">
-                          <span className="text-xs text-[#9aa0a8]">Working Resolution (px)</span>
+                          <span className="text-xs text-[#9aa0a8]">Crop Res (px)</span>
                           <select
                             value={workRes}
                             onChange={(e) => setWorkRes(Number(e.target.value))}
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           >
-                            <option value={512}>512 (low VRAM)</option>
-                            <option value={640}>640</option>
-                            <option value={768}>768 (recommended)</option>
-                            <option value={1024}>1024 (high detail)</option>
+                            <option value={768}>768 (6 GB RTX)</option>
+                            <option value={1024}>1024 (Standard)</option>
+                            <option value={1280}>1280 (Ultra)</option>
                           </select>
+                        </label>
+                        <label className="block">
+                          <span className="text-xs text-[#9aa0a8]">Iterations</span>
+                          <input
+                            type="number"
+                            min={1000}
+                            max={100000}
+                            step={1000}
+                            value={iters}
+                            onChange={(e) => setIters(Number(e.target.value))}
+                            className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
+                          />
                         </label>
                         <label className="block">
                           <span className="text-xs text-[#9aa0a8]">Max Gaussians</span>
@@ -303,10 +502,10 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           />
                         </label>
-                        <div className="flex items-center justify-between sm:col-span-2">
+                        <div className="flex items-center justify-between sm:col-span-3">
                           <span className="inline-flex items-center gap-2 text-xs text-[#cbd5e1]">
                             <Sparkles className="h-3.5 w-3.5 text-[#f2c230]" />
-                            Tier-2 Blindspot Repair (legacy fisheye M5 — opt-in)
+                            Non-degrading Unstitched M5 (optional)
                           </span>
                           <input
                             type="checkbox"
@@ -316,20 +515,26 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                           />
                         </div>
                         {repairBlindspots && (
-                          <label className="block sm:col-span-2">
+                          <label className="block sm:col-span-3">
                             <span className="text-xs text-[#9aa0a8]">Repair Backend</span>
                             <select
                               value={repairBackend}
                               onChange={(e) => setRepairBackend(e.target.value as RepairBackend)}
                               className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                             >
-                              <option value="telea_depth">telea_depth (fast, zero VRAM spike)</option>
+                              <option value="telea_depth">telea_depth (fast, zero VRAM spike, auto-revert guard)</option>
                               <option value="auto">auto</option>
                               <option value="difix">difix</option>
                               <option value="none">none</option>
                             </select>
                           </label>
                         )}
+                        <div className="flex items-center gap-2 text-[11px] text-[#6f7680] sm:col-span-3">
+                          <Cpu className="h-3.5 w-3.5" />
+                          <span>
+                            Depth stage skipped automatically for single_lens; reset_every=3000 + keep2 active.
+                          </span>
+                        </div>
                       </div>
                     </motion.div>
                   )}

@@ -114,7 +114,11 @@ export function StageTimeline({ stages, progressPct, readOnly }: StageTimelinePr
               <p className="mt-2 text-xs font-semibold text-[#f1efe9]">{meta.label}</p>
               <p className="text-[10px] text-[#9aa0a8]">{meta.desc}</p>
               <div className="mono-num mt-2 flex items-center justify-between text-[10px]">
-                <span className={`capitalize ${styles.text}`}>{st.status}</span>
+                <span className={`capitalize ${styles.text}`}>
+                  {st.name === "depth" && st.status === "skipped"
+                    ? "Skipped (M9 single_lens)"
+                    : st.status}
+                </span>
                 {st.elapsed_s !== null && (
                   <span className="text-[#9aa0a8]">{st.elapsed_s.toFixed(1)}s</span>
                 )}

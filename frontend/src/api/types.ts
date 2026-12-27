@@ -15,6 +15,8 @@ export type StageStatus = "pending" | "running" | "completed" | "failed" | "skip
 export type RepairBackend = "telea_depth" | "none" | "auto" | "difix";
 export type FoveatedMode = "off" | "balanced" | "aggressive";
 export type CameraMode = "fpv" | "chase" | "overview" | "free";
+export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
+export type TierId = "quick" | "standard" | "ultra";
 export type ImageFormat = "jpeg" | "webp";
 export type DatasetSource = "uploads" | "data_dir";
 
@@ -32,6 +34,57 @@ export interface HealthResponse {
   cache_dir: string;
   cache_ascii_clean: boolean;
   active_gpu_owner: string | null;
+  ram_total_mb?: number | null;
+  ram_avail_mb?: number | null;
+  recommended_tier?: TierId | null;
+  nvme_cache_free_gb?: number | null;
+}
+
+export interface TierEta {
+  extract_s: number;
+  depth_s: number;
+  pose_s: number;
+  train_s: number;
+  blindspots_s: number;
+  render_bench_s: number;
+  total_s: number;
+  min_s: number;
+  max_s: number;
+}
+
+export interface TierSpec {
+  id: TierId;
+  label: string;
+  target_gpu: string;
+  m1_resize: number;
+  m3_work_res: number;
+  m4_work_res: number;
+  iters: number;
+  max_gaussians: number;
+  grow_grad2d: number;
+  refine_every: number;
+  reset_every: number;
+  kf_spacing_s: number;
+  kf_cap: number;
+  est_120s_min_s: number;
+  est_120s_max_s: number;
+  peak_vram_mb_est: number;
+  est_ram_120s_mb: number;
+  est_ram_mb?: number;
+  nvme_fallback_recommended?: boolean;
+  recommended_default?: boolean;
+  description?: string;
+  eta_120s?: TierEta;
+  max_train_kfs_120s?: number;
+}
+
+export interface TiersResponse {
+  recommended_tier: TierId;
+  vram_total_mb: number;
+  ram_total_mb: number;
+  avail_ram_mb: number;
+  nvme_cache_free_gb: number;
+  tiers: TierSpec[];
 }
 
 export interface DatasetItem {
@@ -106,6 +159,13 @@ export interface JobCreateRequest {
   repair_blindspots?: boolean;
   repair_backend?: RepairBackend;
   mock_mode?: boolean;
+  tier?: TierId;
+  camera_mode?: TrainCameraMode;
+  iters?: number;
+  grow_grad2d?: number;
+  refine_every?: number;
+  reset_every?: number;
+  nvme_fallback?: boolean;
 }
 
 export interface JobMetrics {
@@ -115,6 +175,13 @@ export interface JobMetrics {
   benchmark_json?: string;
   gaussian_count?: number;
   psnr_onpath_db?: number;
+  exp_matched_psnr_db?: number;
+  exp_matched_ssim?: number;
+  sampson_median_px?: number;
+  sampson_p90_px?: number;
+  cross_lens_overlap_px?: number;
+  camera_mode?: TrainCameraMode | string;
+  tier?: TierId | string;
   fps_median?: number;
   total_s?: number;
   [key: string]: unknown;

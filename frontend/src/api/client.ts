@@ -8,6 +8,7 @@ import type {
   JobRecord,
   OSVInspectResponse,
   PathJson,
+  TiersResponse,
   UploadResponse,
   ViewerReleaseResponse,
   ViewerRenderRequest,
@@ -72,6 +73,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return requestJson<HealthResponse>("/api/health", { signal });
+}
+
+export function getTiers(signal?: AbortSignal): Promise<TiersResponse> {
+  return requestJson<TiersResponse>("/api/tiers", { signal });
 }
 
 export function getDatasets(signal?: AbortSignal): Promise<DatasetItem[]> {
