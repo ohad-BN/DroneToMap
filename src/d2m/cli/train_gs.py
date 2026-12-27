@@ -52,6 +52,32 @@ def _check_gsplat_opacity_reset_patch() -> bool:
         return True
 
 
+def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
+    """Resolve mode-dependent ``d2m-train run`` defaults (splatfacto parity for ``single_lens``)."""
+    is_sl = args.camera_mode == "single_lens"
+    eff_iters = int(args.iters) if args.iters is not None else (20_000 if is_sl else 9_000)
+    eff_refine_stop = (
+        int(args.refine_stop_iter)
+        if args.refine_stop_iter is not None
+        else (int(0.65 * eff_iters) if (is_sl and eff_iters >= 15_000) else None)
+    )
+    return {
+        "iters": eff_iters,
+        "max_gaussians": int(args.max_gaussians) if args.max_gaussians is not None else (900_000 if is_sl else 500_000),
+        "grow_grad2d": float(args.grow_grad2d) if args.grow_grad2d is not None else (0.00075 if is_sl else 0.0008),
+        "refine_every": int(args.refine_every) if getattr(args, "refine_every", None) is not None else (150 if is_sl else 100),
+        "reset_every": int(args.reset_every) if getattr(args, "reset_every", None) is not None else 3_000,
+        "lambda_aniso": float(args.lambda_aniso) if args.lambda_aniso is not None else (0.0005 if is_sl else 0.003),
+        "exposure_comp": bool(args.exposure_comp) if args.exposure_comp is not None else is_sl,
+        "prune_min_opacity": float(args.prune_min_opacity) if args.prune_min_opacity is not None else (0.015 if is_sl else 0.05),
+        "prune_max_anisotropy": float(args.prune_max_anisotropy) if args.prune_max_anisotropy is not None else (40.0 if is_sl else 25.0),
+        "prune_min_px": float(args.prune_min_px) if getattr(args, "prune_min_px", None) is not None else (0.2 if is_sl else 0.5),
+        "min_opacity": float(args.min_opacity) if args.min_opacity is not None else (0.01 if is_sl else 0.02),
+        "cache_items": int(args.cache_items) if args.cache_items is not None else (2048 if is_sl else 1536),
+        "refine_stop_iter": eff_refine_stop,
+    }
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     manifest_path = Path(args.manifest).resolve()
     depth_path: Path | None = (
@@ -63,6 +89,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    eff = resolve_run_defaults(args)
+    eff_iters = int(eff["iters"])
+    eff_max_gs = int(eff["max_gaussians"])
+    eff_grow_grad2d = float(eff["grow_grad2d"])
+    eff_refine_every = int(eff["refine_every"])
+    eff_reset_every = int(eff["reset_every"])
+    eff_lambda_aniso = float(eff["lambda_aniso"])
+    eff_exposure_comp = bool(eff["exposure_comp"])
+    eff_prune_min_opa = float(eff["prune_min_opacity"])
+    eff_prune_max_aniso = float(eff["prune_max_anisotropy"])
+    eff_prune_min_px = float(eff["prune_min_px"])
+    eff_min_opa = float(eff["min_opacity"])
+    eff_cache_items = int(eff["cache_items"])
+    eff_refine_stop = eff["refine_stop_iter"]
+
     _check_gsplat_opacity_reset_patch()
     m1 = load_manifest(manifest_path)
     dm = load_depth_manifest(depth_path) if depth_path is not None else None
@@ -70,8 +111,9 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print(
         f"[M4] Loading dataset: {len(pm.poses)} keyframes, "
-        f"iters={args.iters} (stage1={args.stage1_iters}), "
-        f"max_gaussians={args.max_gaussians}, sh_degree={args.sh_degree}",
+        f"iters={eff_iters} (stage1={args.stage1_iters}), "
+        f"max_gaussians={eff_max_gs}, sh_degree={args.sh_degree}, "
+        f"exposure_comp={eff_exposure_comp}",
         flush=True,
     )
     dataset: StreamingSingleLensCropDataset | StreamingCubemapDataset | StreamingFisheyeDataset
@@ -84,7 +126,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             work_res=int(args.work_res) if args.work_res is not None else 1024,
             fov_deg=float(args.crop_fov_deg),
             tilt_deg=float(args.crop_tilt_deg),
-            max_cache_items=int(args.cache_items),
+            max_cache_items=eff_cache_items,
             max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
             use_drone_mask=bool(args.drone_mask),
             drone_mask_path=args.drone_mask_path,
@@ -96,7 +138,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             depth_path,
             poses_path,
             work_res=int(args.work_res) if args.work_res is not None else 960,
-            max_cache_items=int(args.cache_items),
+            max_cache_items=eff_cache_items,
             max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
         )
     else:
@@ -106,7 +148,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             poses_path,
             work_res=args.work_res,
             valid_frac=args.valid_frac,
-            max_cache_items=int(args.cache_items),
+            max_cache_items=eff_cache_items,
         )
     eff_init_mode = args.init_mode if args.init_mode is not None else (
         "landmarks" if is_pinhole_mode else "hybrid"
@@ -117,7 +159,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"depth={'on' if depth_path is not None else 'skipped'} | "
         f"depth_scale={dataset.depth_scale:.4f} | scene_scale={dataset.scene_scale_m:.2f} m | "
         f"r_scene={getattr(dataset, 'camera_radius_m', dataset.scene_scale_m):.2f} m | "
-        f"aa={args.rasterize_mode} | absgrad={args.absgrad} | sel_adam={args.selective_adam}",
+        f"aa={args.rasterize_mode} | absgrad={args.absgrad} | sel_adam={args.selective_adam} | "
+        f"grow={eff_grow_grad2d} | aniso={eff_lambda_aniso} | exp_comp={eff_exposure_comp}",
         flush=True,
     )
     if isinstance(dataset, (StreamingCubemapDataset, StreamingSingleLensCropDataset)) and bool(args.preload_cache):
@@ -125,24 +168,25 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[M4] Preload: {pre}", flush=True)
 
     cfg = TrainConfig(
-        total_iters=int(args.iters),
+        total_iters=eff_iters,
         stage1_iters=int(args.stage1_iters),
         sh_degree=int(args.sh_degree),
         sh_ramp_every=int(args.sh_ramp_every),
-        max_gaussians=int(args.max_gaussians),
+        max_gaussians=eff_max_gs,
         lambda_scale_reg=float(args.lambda_scale_reg),
         refine_start_iter=int(args.refine_start_iter),
-        refine_stop_iter=int(args.refine_stop_iter) if args.refine_stop_iter is not None else None,
-        reset_every=int(args.reset_every),
-        grow_grad2d=float(args.grow_grad2d),
+        refine_stop_iter=eff_refine_stop,
+        refine_every=eff_refine_every,
+        reset_every=eff_reset_every,
+        grow_grad2d=eff_grow_grad2d,
         lambda_depth=float(args.lambda_depth),
         lambda_normal=float(args.lambda_normal),
-        lambda_aniso=float(args.lambda_aniso),
+        lambda_aniso=eff_lambda_aniso,
         visdom_min_views=int(args.visdom_min_views),
         pose_refine_lr=(
             float(args.pose_refine_lr)
             if args.pose_refine_lr is not None
-            else (1e-4 if args.camera_mode == "single_lens" else 0.0)
+            else (5e-5 if args.camera_mode == "single_lens" else 0.0)
         ),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         init_mode=eff_init_mode,
@@ -154,7 +198,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         rasterize_mode=str(args.rasterize_mode),
         use_selective_adam=bool(args.selective_adam),
         consistent_scene_scale=is_pinhole_mode,
-        exposure_comp=bool(args.exposure_comp),
+        exposure_comp=eff_exposure_comp,
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -181,8 +225,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             model_out,
             dataset,
             min_views=int(args.prune_min_views),
-            min_opacity=float(args.prune_min_opacity),
-            max_anisotropy=float(args.prune_max_anisotropy),
+            min_px=eff_prune_min_px,
+            min_opacity=eff_prune_min_opa,
+            max_anisotropy=eff_prune_max_aniso,
             rasterize_mode=str(args.rasterize_mode),
             device=args.device,
         )
@@ -193,14 +238,15 @@ def cmd_run(args: argparse.Namespace) -> int:
                 model_out,
                 dataset,
                 iters=int(args.post_prune_polish),
-                lambda_aniso=max(float(args.lambda_aniso), 0.003),
+                lambda_aniso=eff_lambda_aniso,
+                exposure_state=train_res.exposure_state,
             )
             model_out = pol_res.model
             with torch.no_grad():
                 opa = model_out.activated_opacities()
                 sc = model_out.activated_scales()
                 aniso = sc.max(dim=-1).values / torch.clamp(sc.min(dim=-1).values, min=1e-6)
-                keep2 = (opa >= float(args.prune_min_opacity)) & (aniso <= float(args.prune_max_anisotropy))
+                keep2 = (opa >= eff_prune_min_opa) & (aniso <= eff_prune_max_aniso)
                 if int(keep2.sum().item()) > 100:
                     model_out = apply_visdom_mask_to_model(model_out, keep2)
             train_res.train_time_s = round(train_res.train_time_s + pol_res.train_time_s, 3)
@@ -218,17 +264,23 @@ def cmd_run(args: argparse.Namespace) -> int:
         rasterize_mode=str(args.rasterize_mode),
         device=args.device,
     )
+    exp_eval_txt = (
+        f" | exp_matched_PSNR={eval_summary.mean_psnr_exp_matched_db:.2f} dB"
+        f" exp_matched_SSIM={eval_summary.mean_ssim_exp_matched:.4f}"
+        if (eval_summary.mean_psnr_exp_matched_db is not None and eval_summary.mean_ssim_exp_matched is not None)
+        else ""
+    )
     print(
         f"[M4] Held-out eval ({eval_summary.num_views} views): "
         f"mean_PSNR={eval_summary.mean_psnr_db:.2f} dB "
         f"(min={eval_summary.min_psnr_db:.2f}, max={eval_summary.max_psnr_db:.2f}) | "
-        f"mean_SSIM={eval_summary.mean_ssim:.4f}",
+        f"mean_SSIM={eval_summary.mean_ssim:.4f}{exp_eval_txt}",
         flush=True,
     )
 
     t_exp = time.perf_counter()
-    ply_meta = export_ply(train_res.model, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
-    splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
+    ply_meta = export_ply(train_res.model, out_dir / "splat.ply", min_opacity=eff_min_opa)
+    splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
     export_s = round(time.perf_counter() - t_exp, 3)
 
@@ -512,7 +564,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_run.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_run.add_argument("--out", required=True, help="Output run directory")
-    p_run.add_argument("--iters", type=int, default=9000, help="Total training iterations (default: 9000)")
+    p_run.add_argument("--iters", type=int, default=None, help="Total training iterations (default: 20000 for single_lens, 9000 otherwise)")
     p_run.add_argument("--stage1-iters", type=int, default=1000, help="Stage 1 temporal growth iters (default: 1000)")
     p_run.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
     p_run.add_argument("--crop-fov-deg", type=float, default=90.0, help="Pin90 crop FOV in degrees for single_lens mode (default: 90.0)")
@@ -527,7 +579,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--refine-stop-iter", type=int, default=None, help="Optional Stage-2 densification stop iter")
     p_run.add_argument("--pause-refine-after-reset", type=int, default=500, help="Pause densification after opacity reset (default: 500)")
     p_run.add_argument("--refine-scale2d-stop-iter", type=int, default=0, help="Stop 2D-radius splitting iter (0 disables like splatfacto)")
-    p_run.add_argument("--grow-grad2d", type=float, default=0.0008, help="Densification gradient threshold (default: 0.0008 for absgrad)")
+    p_run.add_argument("--refine-every", type=int, default=None, help="Densification interval (default: 150 for single_lens, 100 otherwise)")
+    p_run.add_argument("--grow-grad2d", type=float, default=None, help="Densification gradient threshold (default: 0.00075 for single_lens, 0.0008 otherwise)")
     p_run.add_argument("--absgrad", action=argparse.BooleanOptionalAction, default=True, help="Enable AbsGS absgrad densification (default: True)")
     p_run.add_argument("--revised-opacity", action=argparse.BooleanOptionalAction, default=True, help="Enable revised opacity splitting heuristic (default: True)")
     p_run.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default="antialiased", help="Mip-Splatting antialiased rasterization (default: antialiased)")
@@ -536,23 +589,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--work-res", type=int, default=None, help="Optional override working resolution")
     p_run.add_argument("--valid-frac", type=float, default=0.975, help="Active fisheye circle radius fraction (default: 0.975)")
     p_run.add_argument("--with-ut", action=argparse.BooleanOptionalAction, default=False, help="Enable 3DGUT eval3d fisheye + radial distortion; requires --pose-refine-lr 0 (default: False)")
-    p_run.add_argument("--pose-refine-lr", type=float, default=None, help="Live per-view/lens SE(3) pose refinement LR (default: 1e-4 for single_lens, 0.0 otherwise)")
+    p_run.add_argument("--pose-refine-lr", type=float, default=None, help="Live per-view/lens SE(3) pose refinement LR (default: 5e-5 for single_lens, 0.0 otherwise)")
     p_run.add_argument("--lambda-depth", type=float, default=0.0, help="Tier-1 depth prior weight (default: 0.0)")
     p_run.add_argument("--lambda-normal", type=float, default=0.0, help="Tier-1 normal smoothness weight (default: 0.0)")
-    p_run.add_argument("--lambda-aniso", type=float, default=0.003, help="Tier-1 anisotropy scale reg weight (default: 0.003)")
+    p_run.add_argument("--lambda-aniso", type=float, default=None, help="Tier-1 anisotropy scale reg weight (default: 0.0005 for single_lens, 0.003 otherwise)")
     p_run.add_argument("--visdom-min-views", type=int, default=0, help="VisDom min distinct views for in-loop pruning (default: 0; superseded by render-weight prune)")
-    p_run.add_argument("--cache-items", type=int, default=1536, help="Max CPU LRU cached images (default: 1536)")
+    p_run.add_argument("--cache-items", type=int, default=None, help="Max CPU LRU cached images (default: 2048 for single_lens, 1536 otherwise)")
     p_run.add_argument("--preload-cache", action=argparse.BooleanOptionalAction, default=True, help="Parallel-preload cubemap train views into RAM within RAM budget (default: True)")
-    p_run.add_argument("--max-gaussians", type=int, default=500_000, help="Maximum Gaussian cap (default: 500000)")
+    p_run.add_argument("--max-gaussians", type=int, default=None, help="Maximum Gaussian cap (default: 900000 for single_lens, 500000 otherwise)")
     p_run.add_argument("--sh-degree", type=int, default=3, help="Maximum SH degree (default: 3)")
-    p_run.add_argument("--reset-every", type=int, default=3000, help="Opacity reset interval in Stage 2 (default: 3000)")
-    p_run.add_argument("--min-opacity", type=float, default=0.02, help="Min opacity for export filtering (default: 0.02)")
+    p_run.add_argument("--reset-every", type=int, default=None, help="Opacity reset interval in Stage 2 (default: 3000)")
+    p_run.add_argument("--min-opacity", type=float, default=None, help="Min opacity for export filtering (default: 0.01 for single_lens, 0.02 otherwise)")
     p_run.add_argument("--vram-limit-mb", type=float, default=7200.0, help="Hard CUDA VRAM ceiling in MiB (default: 7200)")
-    p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=False, help="Enable per-keyframe affine exposure compensation (default: False)")
-    p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap)")
+    p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=None, help="Enable per-(kf, lens) affine exposure compensation (default: True for single_lens, False otherwise)")
+    p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap/single_lens)")
     p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
-    p_run.add_argument("--prune-min-opacity", type=float, default=0.05, help="Min opacity for haze pruning (default: 0.05)")
-    p_run.add_argument("--prune-max-anisotropy", type=float, default=25.0, help="Max scale anisotropy ratio for needle pruning (default: 25.0)")
+    p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")
+    p_run.add_argument("--prune-min-opacity", type=float, default=None, help="Min opacity for haze pruning (default: 0.015 for single_lens, 0.05 otherwise)")
+    p_run.add_argument("--prune-max-anisotropy", type=float, default=None, help="Max scale anisotropy ratio for needle pruning (default: 40.0 for single_lens, 25.0 otherwise)")
     p_run.add_argument("--post-prune-polish", type=int, default=1500, help="Post-prune polish iters (default: 1500)")
     p_run.add_argument("--device", default="cuda:0", help="Compute device (default: cuda:0)")
     p_run.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")

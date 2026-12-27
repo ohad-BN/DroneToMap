@@ -352,8 +352,9 @@ def prune_by_render_weight(
         wi = _view_weights(sample)
         wmax = torch.maximum(wmax, wi)
 
-    # Pass 2: count views contributing >= rel_thresh * wmax and >= min_px
-    thresh_map = torch.clamp(wmax * float(rel_thresh), min=float(min_px))
+    # Pass 2: count views contributing >= rel_thresh * wmax and >= min_px (scaled to downsampled area)
+    eff_min_px = float(min_px) / float(ds_factor * ds_factor)
+    thresh_map = torch.clamp(wmax * float(rel_thresh), min=eff_min_px)
     for kf_pos, view_id in train_views:
         sample = dataset.get_view(kf_pos, view_id, device=dev, need_depth=False)
         wi = _view_weights(sample)

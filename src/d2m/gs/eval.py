@@ -21,6 +21,8 @@ class EvalViewResult:
     lens_id: int
     psnr_db: float
     ssim: float
+    psnr_exp_matched_db: float | None = None
+    ssim_exp_matched: float | None = None
 
 
 @dataclass
@@ -32,6 +34,28 @@ class EvalSummary:
     max_psnr_db: float
     per_view: list[EvalViewResult]
     comparison_image_path: str | None = None
+    mean_psnr_exp_matched_db: float | None = None
+    mean_ssim_exp_matched: float | None = None
+
+
+def _fit_channel_affine(
+    pred: torch.Tensor,
+    gt: torch.Tensor,
+    mask: torch.Tensor | None,
+) -> torch.Tensor:
+    """Fit per-channel closed-form 1D affine exposure match ``a * pred + b ~= gt`` on valid pixels."""
+    use_mask = mask is not None and int(mask.sum().item()) >= 16
+    p_flat = pred[mask].float() if use_mask else pred.reshape(-1, 3).float()
+    g_flat = gt[mask].float() if use_mask else gt.reshape(-1, 3).float()
+    p_mean = p_flat.mean(dim=0)
+    g_mean = g_flat.mean(dim=0)
+    dp = p_flat - p_mean
+    dg = g_flat - g_mean
+    var_p = (dp * dp).mean(dim=0)
+    cov_pg = (dp * dg).mean(dim=0)
+    a = torch.clamp(cov_pg / (var_p + 1e-6), min=0.5, max=2.0)
+    b = torch.clamp(g_mean - a * p_mean, min=-0.35, max=0.35)
+    return (pred.float() * a + b).clamp(0.0, 1.0)
 
 
 def _to_u8_rgb(img: np.ndarray | torch.Tensor) -> np.ndarray:
@@ -159,8 +183,12 @@ def evaluate_heldout(
                 rasterize_mode=rasterize_mode,
             )
             pred_clamped = pred_rgb.clamp(0.0, 1.0)
+            gt_clamped = sample.rgb.clamp(0.0, 1.0)
             psnr_v = psnr_metric(pred_clamped, sample.rgb, mask=sample.mask)
-            ssim_v = float(ssim_score(pred_clamped, sample.rgb.clamp(0.0, 1.0), mask=sample.mask).item())
+            ssim_v = float(ssim_score(pred_clamped, gt_clamped, mask=sample.mask).item())
+            pred_matched = _fit_channel_affine(pred_clamped, gt_clamped, sample.mask)
+            psnr_m = psnr_metric(pred_matched, gt_clamped, mask=sample.mask)
+            ssim_m = float(ssim_score(pred_matched, gt_clamped, mask=sample.mask).item())
             results.append(
                 EvalViewResult(
                     kf_pos=int(kf_pos),
@@ -168,6 +196,8 @@ def evaluate_heldout(
                     lens_id=int(lens_id),
                     psnr_db=round(psnr_v, 4),
                     ssim=round(ssim_v, 5),
+                    psnr_exp_matched_db=round(psnr_m, 4),
+                    ssim_exp_matched=round(ssim_m, 5),
                 )
             )
             if out_comparison_path is not None:
@@ -175,6 +205,13 @@ def evaluate_heldout(
 
     psnrs = [r.psnr_db for r in results]
     ssims = [r.ssim for r in results]
+    psnrs_m = [r.psnr_exp_matched_db for r in results if r.psnr_exp_matched_db is not None]
+    ssims_m = [r.ssim_exp_matched for r in results if r.ssim_exp_matched is not None]
+    mean_psnr_db = float(sum(psnrs) / len(psnrs))
+    mean_ssim = float(sum(ssims) / len(ssims))
+    mean_psnr_m = float(sum(psnrs_m) / len(psnrs_m)) if psnrs_m else None
+    mean_ssim_m = float(sum(ssims_m) / len(ssims_m)) if ssims_m else None
+    show_exp_tag = mean_psnr_m is not None and (mean_psnr_m - mean_psnr_db) > 0.3
     comp_path_str: str | None = None
 
     if out_comparison_path is not None:
@@ -202,7 +239,12 @@ def evaluate_heldout(
                 lens_name = face_names[r.lens_id] if 0 <= r.lens_id < len(face_names) else f"f{r.lens_id}"
             else:
                 lens_name = "front" if r.lens_id == 0 else "rear"
-            label = f"{tag} kf={r.frame_idx} ({lens_name}) PSNR={r.psnr_db:.2f}dB SSIM={r.ssim:.3f}"
+            exp_txt = (
+                f" expPSNR={r.psnr_exp_matched_db:.2f}dB"
+                if (show_exp_tag and r.psnr_exp_matched_db is not None)
+                else ""
+            )
+            label = f"{tag} kf={r.frame_idx} ({lens_name}) PSNR={r.psnr_db:.2f}dB{exp_txt} SSIM={r.ssim:.3f}"
             gt_u8, pred_u8 = rendered_pairs[idx]
             panels.append((label, gt_u8, pred_u8))
 
@@ -211,10 +253,12 @@ def evaluate_heldout(
 
     return EvalSummary(
         num_views=len(results),
-        mean_psnr_db=round(float(sum(psnrs) / len(psnrs)), 4),
-        mean_ssim=round(float(sum(ssims) / len(ssims)), 5),
+        mean_psnr_db=round(mean_psnr_db, 4),
+        mean_ssim=round(mean_ssim, 5),
         min_psnr_db=round(float(min(psnrs)), 4),
         max_psnr_db=round(float(max(psnrs)), 4),
         per_view=results,
         comparison_image_path=comp_path_str,
+        mean_psnr_exp_matched_db=round(mean_psnr_m, 4) if mean_psnr_m is not None else None,
+        mean_ssim_exp_matched=round(mean_ssim_m, 5) if mean_ssim_m is not None else None,
     )

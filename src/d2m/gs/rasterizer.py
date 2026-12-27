@@ -29,7 +29,7 @@ def render_fisheye(
     rasterize_mode: str = "classic",
     background: torch.Tensor | None = None,
     near_plane: float = 0.1,
-    far_plane: float = 200.0,
+    far_plane: float = 1000.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, dict[str, Any]]:
     """Render one raw fisheye view using native ``gsplat.rasterization(camera_model='fisheye')``.
 

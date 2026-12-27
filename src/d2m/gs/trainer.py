@@ -106,6 +106,7 @@ class TrainResult:
     train_time_s: float
     peak_vram_mb: float
     visdom_pruned_count: int = 0
+    exposure_state: dict[str, Any] | None = None
 
 
 def build_optimizers(
@@ -186,8 +187,17 @@ def _assert_finite_model(model: GaussianModel) -> None:
             raise RuntimeError(f"Non-finite values detected in GaussianModel.{name}")
 
 
-def _apply_se3_delta(viewmat: torch.Tensor, delta6: torch.Tensor) -> torch.Tensor:
-    """Left-multiply a ``[1, 4, 4]`` w2c viewmat by a small float32 SE(3) tangent delta ``[6]``."""
+def _apply_se3_delta(
+    viewmat: torch.Tensor,
+    delta6: torch.Tensor,
+    R_crop: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Left-multiply a ``[1, 4, 4]`` w2c viewmat by a small float32 SE(3) tangent delta ``[6]``.
+
+    When *R_crop* is provided (e.g. ``single_lens`` mode where 5 crops share one physical lens
+    pose delta), conjugates ``(R_d, trans)`` from the physical lens frame into the crop frame so
+    ``T_crop_new == R_crop @ (T_delta_lens @ T_lens_from_world)``.
+    """
     omega = delta6[:3]
     trans = delta6[3:]
     theta_sq = torch.dot(omega, omega)
@@ -205,6 +215,10 @@ def _apply_se3_delta(viewmat: torch.Tensor, delta6: torch.Tensor) -> torch.Tenso
     sin_c = torch.where(theta < 1e-4, 1.0 - theta_sq / 6.0, torch.sin(theta) / theta)
     cos_c = torch.where(theta < 1e-4, 0.5 - theta_sq / 24.0, (1.0 - torch.cos(theta)) / (theta_sq + 1e-12))
     R_d = eye + sin_c * K + cos_c * (K @ K)
+
+    if R_crop is not None:
+        R_d = R_crop @ R_d @ R_crop.T
+        trans = R_crop @ trans
 
     R_new = R_d @ viewmat[0, :3, :3]
     t_new = R_d @ viewmat[0, :3, 3] + trans
@@ -239,6 +253,7 @@ class TemporalFisheyeGSTrainer:
         apply_tier1_reg: bool = False,
         visdom_prune_ctx: dict[str, Any] | None = None,
         pose_delta: torch.Tensor | None = None,
+        pose_R_crop: torch.Tensor | None = None,
         pose_opt: torch.optim.Optimizer | None = None,
         exp_params: tuple[torch.Tensor, torch.Tensor] | None = None,
         exp_opt: torch.optim.Optimizer | None = None,
@@ -248,7 +263,11 @@ class TemporalFisheyeGSTrainer:
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
         opacities = torch.sigmoid(params["opacities"])
         colors = _colors_from_params(params, active_sh, sh_degree)
-        eff_viewmat = _apply_se3_delta(sample.viewmat, pose_delta) if pose_delta is not None else sample.viewmat
+        eff_viewmat = (
+            _apply_se3_delta(sample.viewmat, pose_delta, R_crop=pose_R_crop)
+            if pose_delta is not None
+            else sample.viewmat
+        )
         cam_model = str(getattr(sample, "camera_model", "fisheye"))
         need_depth_render = bool(
             apply_tier1_reg and (self.config.lambda_depth > 0.0 or self.config.lambda_normal > 0.0)
@@ -695,6 +714,12 @@ class TemporalFisheyeGSTrainer:
             pose_lr_init = float(cfg.pose_refine_lr)
             pose_view_idx: dict[tuple[int, int], int] = {}
             is_single_lens_10 = len(getattr(dataset, "view_names", ())) == 10
+            r_crops_t: torch.Tensor | None = (
+                torch.from_numpy(dataset._R_crops).to(device=self.device, dtype=torch.float32)
+                if (is_single_lens_10 and hasattr(dataset, "_R_crops"))
+                else None
+            )
+            pose_start_step = max(cfg.refine_start_iter, 2000) if stage2_iters > 2500 else cfg.refine_start_iter
             if pose_lr_init > 0.0:
                 if is_single_lens_10:
                     phys_keys = sorted({(int(kf), 0 if int(cid) < 5 else 1) for kf, cid in train_views})
@@ -711,17 +736,26 @@ class TemporalFisheyeGSTrainer:
             exp_a_param: nn.Parameter | None = None
             exp_b_param: nn.Parameter | None = None
             exp_opt: torch.optim.Optimizer | None = None
-            exp_kf_idx: dict[int, int] = {}
+            exp_key_idx: dict[tuple[int, int], int] = {}
+            exp_cam_model = str(getattr(dataset, "camera_model", "fisheye"))
+
+            def _exp_key(kf: int, v_id: int) -> tuple[int, int]:
+                if is_single_lens_10:
+                    return (int(kf), 0 if int(v_id) < 5 else 1)
+                if exp_cam_model == "fisheye":
+                    return (int(kf), int(v_id))
+                return (int(kf), 0)
+
             if cfg.exposure_comp:
-                unique_kfs = sorted({int(kf) for kf, _v in train_views})
-                exp_kf_idx = {kf: i for i, kf in enumerate(unique_kfs)}
+                unique_exp_keys = sorted({_exp_key(kf, v) for kf, v in train_views})
+                exp_key_idx = {ek: i for i, ek in enumerate(unique_exp_keys)}
                 exp_a_param = nn.Parameter(
                     torch.eye(3, device=self.device, dtype=torch.float32)
                     .unsqueeze(0)
-                    .repeat(len(unique_kfs), 1, 1)
+                    .repeat(len(unique_exp_keys), 1, 1)
                 )
                 exp_b_param = nn.Parameter(
-                    torch.zeros(len(unique_kfs), 3, device=self.device, dtype=torch.float32)
+                    torch.zeros(len(unique_exp_keys), 3, device=self.device, dtype=torch.float32)
                 )
                 exp_opt = torch.optim.Adam([exp_a_param, exp_b_param], lr=1e-3, eps=1e-15)
             for step in range(stage2_iters):
@@ -749,11 +783,16 @@ class TemporalFisheyeGSTrainer:
                 )
                 p_delta = (
                     pose_deltas_param[pose_view_idx[(v_kf, v_lens)]]
-                    if (pose_deltas_param is not None and step >= cfg.refine_start_iter)
+                    if (pose_deltas_param is not None and step >= pose_start_step)
+                    else None
+                )
+                p_r_crop = (
+                    r_crops_t[int(v_lens)]
+                    if (p_delta is not None and r_crops_t is not None)
                     else None
                 )
                 e_pair = (
-                    (exp_a_param[exp_kf_idx[int(v_kf)]], exp_b_param[exp_kf_idx[int(v_kf)]])
+                    (exp_a_param[exp_key_idx[_exp_key(v_kf, v_lens)]], exp_b_param[exp_key_idx[_exp_key(v_kf, v_lens)]])
                     if (exp_a_param is not None and exp_b_param is not None)
                     else None
                 )
@@ -779,6 +818,7 @@ class TemporalFisheyeGSTrainer:
                     apply_tier1_reg=apply_tier1,
                     visdom_prune_ctx=v_ctx,
                     pose_delta=p_delta,
+                    pose_R_crop=p_r_crop,
                     pose_opt=pose_opt if p_delta is not None else None,
                     exp_params=e_pair,
                     exp_opt=exp_opt if e_pair is not None else None,
@@ -803,6 +843,15 @@ class TemporalFisheyeGSTrainer:
             model.sync_from_param_dict(params)
             _assert_finite_model(model)
             opacity_resets_fired = int(getattr(strategy, "opacity_resets_fired", 0))
+            exposure_state_out: dict[str, Any] | None = None
+            if exp_a_param is not None and exp_b_param is not None:
+                exposure_state_out = {
+                    "key_to_idx": dict(exp_key_idx),
+                    "exp_a": exp_a_param.detach().cpu().clone(),
+                    "exp_b": exp_b_param.detach().cpu().clone(),
+                    "is_single_lens_10": is_single_lens_10,
+                    "camera_model": exp_cam_model,
+                }
             del optimizers, state
             release_cuda_cache()
 
@@ -828,6 +877,7 @@ class TemporalFisheyeGSTrainer:
             train_time_s=train_time_s,
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
             visdom_pruned_count=visdom_pruned_total,
+            exposure_state=exposure_state_out,
         )
 
     def polish_model(
@@ -837,6 +887,7 @@ class TemporalFisheyeGSTrainer:
         *,
         iters: int = 1500,
         lambda_aniso: float = 0.003,
+        exposure_state: dict[str, Any] | None = None,
     ) -> TrainResult:
         """Short fixed-count polish pass (no densify/reset) to seal micro-gaps after pruning."""
         cfg = self.config
@@ -879,6 +930,32 @@ class TemporalFisheyeGSTrainer:
                     use_selective_adam=cfg.use_selective_adam,
                     consistent_scale=cfg.consistent_scene_scale,
                 )
+                exp_a_pol: torch.Tensor | None = None
+                exp_b_pol: torch.Tensor | None = None
+                exp_pol_idx: dict[tuple[int, int], int] = {}
+                pol_is_sl10 = False
+                pol_cam_model = str(getattr(dataset, "camera_model", "fisheye"))
+                if exposure_state is not None:
+                    exp_pol_idx = dict(exposure_state["key_to_idx"])
+                    exp_a_pol = exposure_state["exp_a"].detach().to(device=self.device, dtype=torch.float32)
+                    exp_b_pol = exposure_state["exp_b"].detach().to(device=self.device, dtype=torch.float32)
+                    pol_is_sl10 = bool(exposure_state.get("is_single_lens_10", False))
+                    pol_cam_model = str(exposure_state.get("camera_model", pol_cam_model))
+
+                def _pol_exp_pair(kf: int, v_id: int) -> tuple[torch.Tensor, torch.Tensor] | None:
+                    if exp_a_pol is None or exp_b_pol is None:
+                        return None
+                    if pol_is_sl10:
+                        k = (int(kf), 0 if int(v_id) < 5 else 1)
+                    elif pol_cam_model == "fisheye":
+                        k = (int(kf), int(v_id))
+                    else:
+                        k = (int(kf), 0)
+                    idx = exp_pol_idx.get(k)
+                    if idx is None:
+                        return None
+                    return (exp_a_pol[idx], exp_b_pol[idx])
+
                 lr_init = 2e-5 * r_scene
                 lr_final = 2e-6 * r_scene
                 for step in range(n_iters):
@@ -905,6 +982,8 @@ class TemporalFisheyeGSTrainer:
                         step=step,
                         lr_means=lr_t,
                         apply_tier1_reg=(cfg.lambda_aniso > 0.0),
+                        exp_params=_pol_exp_pair(v_kf, v_lens),
+                        exp_opt=None,
                         compute_metrics=need_m,
                     )
                     if need_m:
