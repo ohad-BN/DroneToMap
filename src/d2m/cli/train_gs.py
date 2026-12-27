@@ -28,6 +28,7 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
+from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.osv.schema import load_manifest
 from d2m.pose.schema import load_pose_manifest
@@ -73,8 +74,23 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"max_gaussians={args.max_gaussians}, sh_degree={args.sh_degree}",
         flush=True,
     )
-    dataset: StreamingCubemapDataset | StreamingFisheyeDataset
-    if args.camera_mode == "cubemap":
+    dataset: StreamingSingleLensCropDataset | StreamingCubemapDataset | StreamingFisheyeDataset
+    is_pinhole_mode = args.camera_mode in ("cubemap", "single_lens")
+    if args.camera_mode == "single_lens":
+        dataset = StreamingSingleLensCropDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=int(args.work_res) if args.work_res is not None else 1024,
+            fov_deg=float(args.crop_fov_deg),
+            tilt_deg=float(args.crop_tilt_deg),
+            max_cache_items=int(args.cache_items),
+            max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
+            use_drone_mask=bool(args.drone_mask),
+            drone_mask_path=args.drone_mask_path,
+            mask_out_dir=out_dir,
+        )
+    elif args.camera_mode == "cubemap":
         dataset = StreamingCubemapDataset(
             manifest_path,
             depth_path,
@@ -93,7 +109,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             max_cache_items=int(args.cache_items),
         )
     eff_init_mode = args.init_mode if args.init_mode is not None else (
-        "landmarks" if args.camera_mode == "cubemap" else "hybrid"
+        "landmarks" if is_pinhole_mode else "hybrid"
     )
     print(
         f"[M4] Split: {len(dataset.train_views)} train views / {len(dataset.eval_views)} held-out views | "
@@ -104,7 +120,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"aa={args.rasterize_mode} | absgrad={args.absgrad} | sel_adam={args.selective_adam}",
         flush=True,
     )
-    if isinstance(dataset, StreamingCubemapDataset) and bool(args.preload_cache):
+    if isinstance(dataset, (StreamingCubemapDataset, StreamingSingleLensCropDataset)) and bool(args.preload_cache):
         pre = dataset.preload_train_views()
         print(f"[M4] Preload: {pre}", flush=True)
 
@@ -133,7 +149,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         refine_scale2d_stop_iter=int(args.refine_scale2d_stop_iter) if args.refine_scale2d_stop_iter is not None else None,
         rasterize_mode=str(args.rasterize_mode),
         use_selective_adam=bool(args.selective_adam),
-        consistent_scene_scale=(args.camera_mode == "cubemap"),
+        consistent_scene_scale=is_pinhole_mode,
         exposure_comp=bool(args.exposure_comp),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
@@ -152,7 +168,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     do_rw_prune = (
         bool(args.prune_render_weight)
         if args.prune_render_weight is not None
-        else (args.camera_mode == "cubemap")
+        else is_pinhole_mode
     )
     prune_report: dict[str, Any] | None = None
     model_out = train_res.model
@@ -322,8 +338,22 @@ def cmd_prune(args: argparse.Namespace) -> int:
     dm = load_depth_manifest(depth_path) if depth_path is not None else None
     pm = load_pose_manifest(poses_path)
 
-    dataset: StreamingCubemapDataset | StreamingFisheyeDataset
-    if args.camera_mode == "cubemap":
+    dataset: StreamingSingleLensCropDataset | StreamingCubemapDataset | StreamingFisheyeDataset
+    if args.camera_mode == "single_lens":
+        dataset = StreamingSingleLensCropDataset(
+            manifest_path,
+            depth_path,
+            poses_path,
+            work_res=int(args.work_res),
+            fov_deg=float(args.crop_fov_deg),
+            tilt_deg=float(args.crop_tilt_deg),
+            max_cache_items=int(args.cache_items),
+            max_train_kfs=int(args.max_train_kfs) if args.max_train_kfs is not None else None,
+            use_drone_mask=bool(args.drone_mask),
+            drone_mask_path=args.drone_mask_path,
+            mask_out_dir=out_dir,
+        )
+    elif args.camera_mode == "cubemap":
         dataset = StreamingCubemapDataset(
             manifest_path,
             depth_path,
@@ -372,7 +402,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
             lambda_aniso=float(args.lambda_aniso),
             rasterize_mode=str(args.rasterize_mode),
             use_selective_adam=True,
-            consistent_scene_scale=(args.camera_mode == "cubemap"),
+            consistent_scene_scale=(args.camera_mode in ("cubemap", "single_lens")),
             seed=int(args.seed),
         )
         trainer = TemporalFisheyeGSTrainer(cfg, device=args.device)
@@ -480,7 +510,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--out", required=True, help="Output run directory")
     p_run.add_argument("--iters", type=int, default=9000, help="Total training iterations (default: 9000)")
     p_run.add_argument("--stage1-iters", type=int, default=1000, help="Stage 1 temporal growth iters (default: 1000)")
-    p_run.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
+    p_run.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
+    p_run.add_argument("--crop-fov-deg", type=float, default=90.0, help="Pin90 crop FOV in degrees for single_lens mode (default: 90.0)")
+    p_run.add_argument("--crop-tilt-deg", type=float, default=52.0, help="Ring crop tilt from optical axis in degrees (default: 52.0)")
+    p_run.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True, help="Auto-mask static drone fuselage/prop guards in single_lens mode (default: True)")
+    p_run.add_argument("--drone-mask-path", default=None, help="Optional precomputed drone_mask.npz path")
     p_run.add_argument("--init-mode", choices=["landmarks", "hybrid"], default=None, help="Gaussian init mode (default: landmarks for cubemap, hybrid for fisheye)")
     p_run.add_argument("--max-train-kfs", type=int, default=None, help="Optional cap on evenly spaced training keyframes (eval untouched)")
     p_run.add_argument("--sky-shell-points", type=int, default=2000, help="Fibonacci sky shell points for landmark init (default: 2000)")
@@ -526,7 +560,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_prune.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_prune.add_argument("--out", required=True, help="Output directory")
-    p_prune.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap")
+    p_prune.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap")
+    p_prune.add_argument("--crop-fov-deg", type=float, default=90.0)
+    p_prune.add_argument("--crop-tilt-deg", type=float, default=52.0)
+    p_prune.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True)
+    p_prune.add_argument("--drone-mask-path", default=None)
     p_prune.add_argument("--work-res", type=int, default=960)
     p_prune.add_argument("--max-train-kfs", type=int, default=55)
     p_prune.add_argument("--min-views", type=int, default=2)

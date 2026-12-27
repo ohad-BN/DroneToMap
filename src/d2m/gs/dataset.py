@@ -29,6 +29,7 @@ class FisheyeFrameSample:
     radial: torch.Tensor      # [1, 4] float32 (k1, k2, 0, 0)
     mask: torch.Tensor        # [H, W] bool active fisheye circle
     camera_model: str = "fisheye"
+    all_valid_mask: bool = False
 
 
 def _camera_centers_from_w2c(w2c: np.ndarray) -> np.ndarray:

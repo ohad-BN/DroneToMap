@@ -157,6 +157,7 @@ class StreamingCubemapDataset:
         self._rgb_paths: list[tuple[Path, Path]] = list(self.fisheye_ds._rgb_paths)
 
         self.camera_model: str = "pinhole"
+        self.view_names: tuple[str, ...] = FACE_NAMES
         self.fov_deg: float = float(fov_deg)
         self.width: int = int(work_res)
         self.height: int = int(work_res)
@@ -469,4 +470,5 @@ class StreamingCubemapDataset:
             radial=rad_t,
             mask=mask_t,
             camera_model="pinhole",
+            all_valid_mask=True,
         )

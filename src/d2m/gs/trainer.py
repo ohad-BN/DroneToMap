@@ -289,7 +289,7 @@ class TemporalFisheyeGSTrainer:
             sample.rgb,
             sample.mask,
             lambda_ssim=self.config.lambda_ssim,
-            all_valid=(cam_model == "pinhole"),
+            all_valid=bool(getattr(sample, "all_valid_mask", False)),
         )
         loss = photo_loss
         if exp_reg is not None:

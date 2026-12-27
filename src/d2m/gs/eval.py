@@ -191,11 +191,14 @@ def evaluate_heldout(
                 chosen.append((tag, idx))
 
         ds_cam_model = str(getattr(dataset, "camera_model", "fisheye"))
+        custom_names = getattr(dataset, "view_names", None)
         face_names = ("h0", "h90", "h180", "h270", "up", "down")
         panels: list[tuple[str, np.ndarray, np.ndarray]] = []
         for tag, idx in chosen:
             r = results[idx]
-            if ds_cam_model == "pinhole":
+            if custom_names is not None and 0 <= r.lens_id < len(custom_names):
+                lens_name = str(custom_names[r.lens_id])
+            elif ds_cam_model == "pinhole":
                 lens_name = face_names[r.lens_id] if 0 <= r.lens_id < len(face_names) else f"f{r.lens_id}"
             else:
                 lens_name = "front" if r.lens_id == 0 else "rear"
