@@ -131,6 +131,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             use_drone_mask=bool(args.drone_mask),
             drone_mask_path=args.drone_mask_path,
             mask_out_dir=out_dir,
+            nvme_cache_dir=args.nvme_cache_dir,
         )
     elif args.camera_mode == "cubemap":
         dataset = StreamingCubemapDataset(
@@ -163,9 +164,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"grow={eff_grow_grad2d} | aniso={eff_lambda_aniso} | exp_comp={eff_exposure_comp}",
         flush=True,
     )
+    preload_info: dict[str, Any] | None = None
     if isinstance(dataset, (StreamingCubemapDataset, StreamingSingleLensCropDataset)) and bool(args.preload_cache):
-        pre = dataset.preload_train_views()
-        print(f"[M4] Preload: {pre}", flush=True)
+        preload_info = dataset.preload_train_views()
+        print(f"[M4] Preload: {preload_info}", flush=True)
 
     cfg = TrainConfig(
         total_iters=eff_iters,
@@ -199,6 +201,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         use_selective_adam=bool(args.selective_adam),
         consistent_scene_scale=is_pinhole_mode,
         exposure_comp=eff_exposure_comp,
+        exp_anchor_weight=float(getattr(args, "exp_anchor_weight", 0.05)),
+        exp_offdiag_weight=float(getattr(args, "exp_offdiag_weight", 1.0)),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -331,9 +335,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         "schema_version": "1.0",
         "run_id": out_dir.name,
         "dataset": dataset_name,
+        "camera_mode": str(args.camera_mode),
         "work_res": dataset.width,
         "depth_scale": round(dataset.depth_scale, 5),
         "scene_scale_m": round(dataset.scene_scale_m, 4),
+        "preload": preload_info,
+        "sampson_median_px": pm.stats.sampson_median_px,
+        "sampson_p90_px": pm.stats.sampson_p90_px,
+        "cross_lens_overlap_px": pm.stats.cross_lens_overlap_px,
+        "exp_matched_psnr_db": eval_summary.mean_psnr_exp_matched_db,
+        "exp_matched_ssim": eval_summary.mean_ssim_exp_matched,
+        "exposure_anchor": {
+            "enabled": bool(eff_exposure_comp),
+            "exp_anchor_weight": float(cfg.exp_anchor_weight),
+            "exp_offdiag_weight": float(cfg.exp_offdiag_weight),
+        },
         "train": {
             "total_iters": train_res.total_iters,
             "stage1_iters": train_res.stage1_iters,
@@ -408,6 +424,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
             use_drone_mask=bool(args.drone_mask),
             drone_mask_path=args.drone_mask_path,
             mask_out_dir=out_dir,
+            nvme_cache_dir=args.nvme_cache_dir,
         )
     elif args.camera_mode == "cubemap":
         dataset = StreamingCubemapDataset(
@@ -595,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--lambda-aniso", type=float, default=None, help="Tier-1 anisotropy scale reg weight (default: 0.0005 for single_lens, 0.003 otherwise)")
     p_run.add_argument("--visdom-min-views", type=int, default=0, help="VisDom min distinct views for in-loop pruning (default: 0; superseded by render-weight prune)")
     p_run.add_argument("--cache-items", type=int, default=None, help="Max CPU LRU cached images (default: 2048 for single_lens, 1536 otherwise)")
+    p_run.add_argument("--nvme-cache-dir", default=None, help="Optional NVMe directory for single_lens crop ring-buffer fallback when RAM is constrained")
     p_run.add_argument("--preload-cache", action=argparse.BooleanOptionalAction, default=True, help="Parallel-preload cubemap train views into RAM within RAM budget (default: True)")
     p_run.add_argument("--max-gaussians", type=int, default=None, help="Maximum Gaussian cap (default: 900000 for single_lens, 500000 otherwise)")
     p_run.add_argument("--sh-degree", type=int, default=3, help="Maximum SH degree (default: 3)")
@@ -602,6 +620,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--min-opacity", type=float, default=None, help="Min opacity for export filtering (default: 0.01 for single_lens, 0.02 otherwise)")
     p_run.add_argument("--vram-limit-mb", type=float, default=7200.0, help="Hard CUDA VRAM ceiling in MiB (default: 7200)")
     p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=None, help="Enable per-(kf, lens) affine exposure compensation (default: True for single_lens, False otherwise)")
+    p_run.add_argument("--exp-anchor-weight", type=float, default=0.05, help="Canonical zero-mean exposure anchor loss weight (default: 0.05)")
+    p_run.add_argument("--exp-offdiag-weight", type=float, default=1.0, help="Off-diagonal exposure matrix penalty weight (default: 1.0)")
     p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap/single_lens)")
     p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
     p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")
@@ -633,6 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--lambda-aniso", type=float, default=0.003)
     p_prune.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default="antialiased")
     p_prune.add_argument("--cache-items", type=int, default=450)
+    p_prune.add_argument("--nvme-cache-dir", default=None, help="Optional NVMe directory for single_lens crop ring-buffer fallback")
     p_prune.add_argument("--device", default="cuda:0")
     p_prune.add_argument("--seed", type=int, default=42)
     p_prune.set_defaults(func=cmd_prune)

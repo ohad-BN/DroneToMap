@@ -74,6 +74,8 @@ class TrainConfig:
     use_selective_adam: bool = False
     consistent_scene_scale: bool = False
     exposure_comp: bool = False
+    exp_anchor_weight: float = 0.05
+    exp_offdiag_weight: float = 1.0
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -256,6 +258,7 @@ class TemporalFisheyeGSTrainer:
         pose_R_crop: torch.Tensor | None = None,
         pose_opt: torch.optim.Optimizer | None = None,
         exp_params: tuple[torch.Tensor, torch.Tensor] | None = None,
+        exp_all_params: tuple[torch.Tensor, torch.Tensor] | None = None,
         exp_opt: torch.optim.Optimizer | None = None,
         compute_metrics: bool = True,
     ) -> tuple[float, float, int]:
@@ -300,8 +303,21 @@ class TemporalFisheyeGSTrainer:
         if exp_params is not None:
             exp_a, exp_b = exp_params
             pred_rgb = torch.einsum("hwc,dc->hwd", pred_rgb, exp_a) + exp_b
-            eye3 = torch.eye(3, device=exp_a.device, dtype=exp_a.dtype)
-            exp_reg = 1e-2 * ((exp_a - eye3).pow(2).mean() + exp_b.pow(2).mean())
+            if exp_opt is not None:
+                eye3 = torch.eye(3, device=exp_a.device, dtype=exp_a.dtype)
+                exp_reg = 1e-2 * ((exp_a - eye3).pow(2).mean() + exp_b.pow(2).mean())
+                if self.config.exp_offdiag_weight > 0.0:
+                    offdiag_mask = 1.0 - eye3
+                    exp_reg = exp_reg + float(self.config.exp_offdiag_weight) * (
+                        (exp_a * offdiag_mask).pow(2).sum()
+                    )
+                if exp_all_params is not None and self.config.exp_anchor_weight > 0.0:
+                    all_a, all_b = exp_all_params
+                    mean_a = all_a.mean(dim=0)
+                    mean_b = all_b.mean(dim=0)
+                    exp_reg = exp_reg + float(self.config.exp_anchor_weight) * (
+                        (mean_a - eye3).pow(2).mean() + mean_b.pow(2).mean()
+                    )
 
         photo_loss, _l1, _ssim = masked_photometric_loss(
             pred_rgb,
@@ -821,6 +837,11 @@ class TemporalFisheyeGSTrainer:
                     pose_R_crop=p_r_crop,
                     pose_opt=pose_opt if p_delta is not None else None,
                     exp_params=e_pair,
+                    exp_all_params=(
+                        (exp_a_param, exp_b_param)
+                        if (exp_a_param is not None and exp_b_param is not None)
+                        else None
+                    ),
                     exp_opt=exp_opt if e_pair is not None else None,
                     compute_metrics=need_m,
                 )
