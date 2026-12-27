@@ -29,13 +29,13 @@ const PRESETS: Preset[] = [
   },
   {
     label: "Balanced",
-    desc: "Best quality/speed · 768px · Tier-2",
+    desc: "Best quality/speed · 768px · 600k GS",
     sliceStart: 10,
     sliceEnd: 40,
     workRes: 768,
     maxGaussians: 600_000,
-    repairBlindspots: true,
-    repairBackend: "telea_depth",
+    repairBlindspots: false,
+    repairBackend: "none",
   },
   {
     label: "High Detail",
@@ -44,8 +44,8 @@ const PRESETS: Preset[] = [
     sliceEnd: 60,
     workRes: 1024,
     maxGaussians: 1_200_000,
-    repairBlindspots: true,
-    repairBackend: "telea_depth",
+    repairBlindspots: false,
+    repairBackend: "none",
   },
 ];
 
@@ -61,8 +61,8 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [sliceEnd, setSliceEnd] = useState(40);
   const [workRes, setWorkRes] = useState(768);
   const [maxGaussians, setMaxGaussians] = useState(600_000);
-  const [repairBlindspots, setRepairBlindspots] = useState(true);
-  const [repairBackend, setRepairBackend] = useState<RepairBackend>("telea_depth");
+  const [repairBlindspots, setRepairBlindspots] = useState(false);
+  const [repairBackend, setRepairBackend] = useState<RepairBackend>("none");
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [activePreset, setActivePreset] = useState("Balanced");
@@ -306,7 +306,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                         <div className="flex items-center justify-between sm:col-span-2">
                           <span className="inline-flex items-center gap-2 text-xs text-[#cbd5e1]">
                             <Sparkles className="h-3.5 w-3.5 text-[#f2c230]" />
-                            Tier-2 Blindspot Repair (decoupled M5 pass)
+                            Tier-2 Blindspot Repair (legacy fisheye M5 — opt-in)
                           </span>
                           <input
                             type="checkbox"

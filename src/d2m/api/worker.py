@@ -441,11 +441,32 @@ class JobOrchestrator:
         with self._state_lock:
             return self._stopping or (job_id in self._cancel_requested)
 
+    def _read_bench_psnr(self, bench_path: Path) -> float | None:
+        if not bench_path.is_file():
+            return None
+        try:
+            data = json.loads(bench_path.read_text(encoding="utf-8"))
+            q = data.get("quality") if isinstance(data, dict) else None
+            val = q.get("psnr_onpath_db") if isinstance(q, dict) else None
+            return float(val) if val is not None else None
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+            return None
+
     def _active_scene_dir(self, job: JobRecord) -> Path:
+        train_dir = self.store.stage_dir(job.job_id, "train")
         blindspots_dir = self.store.stage_dir(job.job_id, "blindspots")
-        if (blindspots_dir / "splat.ply").is_file() and (blindspots_dir / "path.json").is_file():
+        bs_ready = (blindspots_dir / "splat.ply").is_file() and (blindspots_dir / "path.json").is_file()
+        tr_ready = (train_dir / "splat.ply").is_file() and (train_dir / "path.json").is_file()
+        if not bs_ready:
+            return train_dir
+        if job.mock_mode or not tr_ready:
             return blindspots_dir
-        return self.store.stage_dir(job.job_id, "train")
+        # Non-degrading guard: never let legacy fisheye M5 overwrite a sharper M4 scene.
+        tr_psnr = self._read_bench_psnr(train_dir / "train_benchmark.json")
+        bs_psnr = self._read_bench_psnr(blindspots_dir / "m5_benchmark.json")
+        if tr_psnr is not None and (bs_psnr is None or bs_psnr < tr_psnr):
+            return train_dir
+        return blindspots_dir
 
     def _build_stage_command(
         self,
@@ -490,6 +511,8 @@ class JobOrchestrator:
                 str(req.slice_start_s),
                 "--end",
                 str(req.slice_end_s),
+                "--resize",
+                "2560",
                 "--no-plots",
             ]
         if stage_name == "depth":
@@ -502,22 +525,26 @@ class JobOrchestrator:
                 str(req.work_res),
             ]
         if stage_name == "pose":
-            return resolve_cli_command("d2m-pose", "d2m.cli.pose_solve") + [
+            depth_manifest = depth_dir / "depth_manifest.json"
+            cmd = resolve_cli_command("d2m-pose", "d2m.cli.pose_solve") + [
                 "solve",
                 str(extract_dir / "manifest.json"),
-                "--depth",
-                str(depth_dir / "depth_manifest.json"),
                 "--out",
                 str(pose_dir),
                 "--work-res",
-                str(req.work_res),
+                str(min(int(req.work_res), 1024)),
             ]
+            if depth_manifest.is_file():
+                cmd += ["--depth", str(depth_manifest)]
+            return cmd
         if stage_name == "train":
-            return resolve_cli_command("d2m-train", "d2m.cli.train_gs") + [
+            depth_manifest = depth_dir / "depth_manifest.json"
+            dur_s = max(1.0, float(req.slice_end_s - req.slice_start_s))
+            max_train_kfs = max(45, min(180, int(round(dur_s / 0.9))))
+            cache_items = max(1536, max_train_kfs * 6 + 64)
+            cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + [
                 "run",
                 str(extract_dir / "manifest.json"),
-                "--depth",
-                str(depth_dir / "depth_manifest.json"),
                 "--poses",
                 str(pose_dir / "poses.json"),
                 "--out",
@@ -526,7 +553,15 @@ class JobOrchestrator:
                 str(req.work_res),
                 "--max-gaussians",
                 str(req.max_gaussians),
+                "--max-train-kfs",
+                str(max_train_kfs),
+                "--cache-items",
+                str(cache_items),
+                "--preload-cache",
             ]
+            if depth_manifest.is_file():
+                cmd += ["--depth", str(depth_manifest)]
+            return cmd
         if stage_name == "blindspots":
             return resolve_cli_command("d2m-blindspots", "d2m.cli.blindspots") + [
                 "refine",
@@ -689,6 +724,28 @@ class JobOrchestrator:
 
             if stage_cp.status == "completed":
                 self.store.append_log(job_id, f"[resume] Skipping completed stage '{stage_name}'")
+                continue
+
+            if stage_name == "depth" and not current_job.mock_mode and (
+                not current_job.request.repair_blindspots
+                or current_job.request.repair_backend == "none"
+            ):
+                now = time.time()
+
+                def _skip_depth(j: JobRecord, sn: StageName = stage_name) -> None:
+                    st = _find_stage(j, sn)
+                    st.status = "skipped"
+                    st.started_ts = now
+                    st.finished_ts = now
+                    st.elapsed_s = 0.0
+                    st.exit_code = 0
+                    j.progress_pct = _compute_progress(j.stages)
+
+                self.store.update(job_id, _skip_depth)
+                self.store.append_log(
+                    job_id,
+                    "[stage] Skipping 'depth' (unused by landmark-init pinhole/cubemap training).",
+                )
                 continue
 
             if stage_name == "blindspots" and (

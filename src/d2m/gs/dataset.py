@@ -11,6 +11,7 @@ import torch
 
 from d2m.depth.model import load_depth_manifest, load_depth_npz
 from d2m.gs.camera import FisheyeCameraSet, load_fisheye_cameras
+from d2m.osv.schema import load_manifest
 from d2m.pose.rig import active_circle_mask, project_kb
 
 
@@ -57,8 +58,8 @@ class StreamingFisheyeDataset:
     def __init__(
         self,
         manifest_json: Path | str,
-        depth_manifest_json: Path | str,
-        poses_json: Path | str,
+        depth_manifest_json: Path | str | None = None,
+        poses_json: Path | str | None = None,
         *,
         work_res: int | None = None,
         valid_frac: float | None = None,
@@ -69,12 +70,17 @@ class StreamingFisheyeDataset:
         min_depth_m: float = 0.3,
         max_depth_m: float = 60.0,
     ) -> None:
+        if poses_json is None:
+            raise ValueError("poses_json is required for StreamingFisheyeDataset.")
         self.manifest_path = Path(manifest_json).resolve()
-        self.depth_manifest_path = Path(depth_manifest_json).resolve()
         self.poses_path = Path(poses_json).resolve()
-
         self.cameras: FisheyeCameraSet = load_fisheye_cameras(self.poses_path)
-        self.depth_manifest = load_depth_manifest(self.depth_manifest_path)
+
+        has_depth = depth_manifest_json is not None and Path(depth_manifest_json).is_file()
+        self.depth_manifest_path: Path | None = (
+            Path(depth_manifest_json).resolve() if has_depth and depth_manifest_json is not None else None
+        )
+        self.depth_manifest = load_depth_manifest(self.depth_manifest_path) if self.depth_manifest_path is not None else None
 
         # Optional sibling M3 sparse landmarks for hybrid/landmark init and depth-scale anchoring.
         sparse_path = self.poses_path.parent / "sparse_points.npz"
@@ -120,28 +126,47 @@ class StreamingFisheyeDataset:
         self._max_depth_cache_items = self.max_cache_items
         self._depth_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
 
-        # Align depth manifest entries to camera keyframe order by frame_idx.
-        depth_by_idx = {int(e.frame_idx): e for e in self.depth_manifest.entries}
+        # Align entries to camera keyframe order by frame_idx (depth optional for landmark-init modes).
         self._rgb_paths: list[tuple[Path, Path]] = []
         self._depth_paths: list[tuple[Path, Path]] = []
         self._frame_indices: list[int] = []
-        depth_dir = self.depth_manifest_path.parent
         manifest_dir = self.manifest_path.parent
 
-        for raw_idx in self.cameras.frame_idx.tolist():
-            fidx = int(raw_idx)
-            if fidx not in depth_by_idx:
-                raise KeyError(
-                    f"frame_idx={fidx} from poses.json missing in depth manifest {self.depth_manifest_path}"
-                )
-            entry = depth_by_idx[fidx]
-            front_rgb = _resolve_existing_path(entry.front_rgb_path, manifest_dir, depth_dir)
-            rear_rgb = _resolve_existing_path(entry.rear_rgb_path, manifest_dir, depth_dir)
-            front_d = _resolve_existing_path(entry.front_depth_path, depth_dir)
-            rear_d = _resolve_existing_path(entry.rear_depth_path, depth_dir)
-            self._rgb_paths.append((front_rgb, rear_rgb))
-            self._depth_paths.append((front_d, rear_d))
-            self._frame_indices.append(fidx)
+        if self.depth_manifest is not None and self.depth_manifest_path is not None:
+            depth_by_idx = {int(e.frame_idx): e for e in self.depth_manifest.entries}
+            depth_dir = self.depth_manifest_path.parent
+            for raw_idx in self.cameras.frame_idx.tolist():
+                fidx = int(raw_idx)
+                if fidx not in depth_by_idx:
+                    raise KeyError(
+                        f"frame_idx={fidx} from poses.json missing in depth manifest {self.depth_manifest_path}"
+                    )
+                entry = depth_by_idx[fidx]
+                front_rgb = _resolve_existing_path(entry.front_rgb_path, manifest_dir, depth_dir)
+                rear_rgb = _resolve_existing_path(entry.rear_rgb_path, manifest_dir, depth_dir)
+                front_d = _resolve_existing_path(entry.front_depth_path, depth_dir)
+                rear_d = _resolve_existing_path(entry.rear_depth_path, depth_dir)
+                self._rgb_paths.append((front_rgb, rear_rgb))
+                self._depth_paths.append((front_d, rear_d))
+                self._frame_indices.append(fidx)
+        else:
+            m1 = load_manifest(self.manifest_path)
+            kf_by_idx = {int(k.frame_idx): k for k in m1.keyframes}
+            for raw_idx in self.cameras.frame_idx.tolist():
+                fidx = int(raw_idx)
+                if fidx not in kf_by_idx:
+                    raise KeyError(
+                        f"frame_idx={fidx} from poses.json missing in M1 manifest {self.manifest_path}"
+                    )
+                kf = kf_by_idx[fidx]
+                if not kf.front_path or not kf.rear_path:
+                    raise FileNotFoundError(
+                        f"Keyframe frame_idx={fidx} missing front_path/rear_path in {self.manifest_path}"
+                    )
+                front_rgb = _resolve_existing_path(kf.front_path, manifest_dir)
+                rear_rgb = _resolve_existing_path(kf.rear_path, manifest_dir)
+                self._rgb_paths.append((front_rgb, rear_rgb))
+                self._frame_indices.append(fidx)
 
         n_kf = len(self._frame_indices)
         centers = _camera_centers_from_w2c(self.cameras.w2c_bot)
@@ -166,7 +191,9 @@ class StreamingFisheyeDataset:
         ]
 
         # Global metric depth scale anchoring relative Depth Anything V2 maps to M3 coordinates.
-        self.depth_scale: float = self._estimate_depth_scale(default_median_depth_m)
+        self.depth_scale: float = (
+            self._estimate_depth_scale(default_median_depth_m) if self._depth_paths else 1.0
+        )
 
     def _estimate_depth_scale(self, default_median_depth_m: float) -> float:
         ratios: list[float] = []
@@ -264,6 +291,8 @@ class StreamingFisheyeDataset:
         return rgb_u8
 
     def _load_cpu_depth(self, kf_pos: int, lens_id: int) -> np.ndarray:
+        if not self._depth_paths:
+            raise RuntimeError("Depth maps requested, but dataset has no depth_manifest_json.")
         key = (int(kf_pos), int(lens_id))
         if key in self._depth_cache:
             self._depth_cache.move_to_end(key)

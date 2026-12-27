@@ -22,47 +22,55 @@ A complete local-first spatial reconstruction product taking raw **DJI `.OSV` 36
 
 ```mermaid
 flowchart TD
-    M0["M0: Workspace, CUDA Env & Benchmark Harness"] --> M1["M1: Standalone DJI Studio Bypass (osv-extract)"]
-    M1 --> M2["M2: Depth Priors & (0,0)->(1,0) Parallax Warping"]
-    M1 --> M3["M3: IMU-Seeded Joint Pose & Dual-Fisheye Calibration"]
+    M0["M0: Workspace, CUDA Env & Benchmark Harness (PASS)"] --> M1["M1: Standalone DJI Studio Bypass (PASS)"]
+    M1 --> M2["M2: Depth Priors & Parallax Warping (PASS)"]
+    M1 --> M3["M3: IMU-Seeded Joint Pose & Calib (PASS)"]
     M2 --> M3
-    M2 --> M4["M4: Native Temporal 3DGS Engine (CUDA / gsplat)"]
+    M2 --> M4["M4: Temporal 3DGS Engine (PASS)"]
     M3 --> M4
-    M4 --> M5["M5: Two-Tier Blindspot & Off-Path Quality Engine"]
-    M4 --> M6["M6: CUDA Foveated ('Tunnel Vision') Renderer"]
-    M1 --> M7["M7: Backend Service & GPU Job Orchestrator"]
+    M4 --> M5["M5: Two-Tier Blindspot Engine (PASS)"]
+    M4 --> M6["M6: CUDA Foveated Renderer (PASS)"]
+    M1 --> M7["M7: Backend Service & Job Orchestrator (PASS)"]
     M5 --> M7
     M6 --> M7
-    M7 --> M8["M8: Frontend Web App & Interactive 6DOF Viewer"]
-    M5 --> M9["M9: E2E Validation, Regression Suite & Release"]
+    M7 --> M8["M8: Frontend Web App & 6DOF Viewer (PASS)"]
+    M3 --> M9["M9: Dual-Lens Rig Engine v2 & GPU Saturation (ACTIVE)"]
+    M4 --> M9
     M6 --> M9
     M8 --> M9
+    M9 --> M10["M10: API/UI v2, Auto-Tuning & Non-Degrading M5"]
+    M5 --> M10
+    M8 --> M10
+    M9 --> M11["M11: E2E Validation, Regression Suite & Release"]
+    M10 --> M11
 ```
 
 **Parallelizable opportunities (once interfaces are frozen):**
-* **Track A (Core Reconstruction):** `M0 → M1 → M2 → M3 → M4 → M5 → M6`
-* **Track B (API & UI Shell):** After `M1` freezes `manifest.json` and `benchmark.json` schemas, agents can build mock-backed `M7` API scaffolding and `M8` dashboard/viewer shells in parallel with `M4–M6`, then swap mock artifacts for live CUDA outputs.
+* **Track A (Core Reconstruction):** `M0 → M1 → M2 → M3 → M4 → M5 → M6 → M9`
+* **Track B (API & UI Shell):** After `M1` freezes `manifest.json` and `benchmark.json` schemas, agents can build mock-backed `M7` API scaffolding and `M8` dashboard/viewer shells in parallel with `M4–M6`, then swap mock artifacts for live CUDA outputs (`M10`).
 
 ---
 
 ## 3. Milestone Index
 
-| ID | Milestone | Track | Primary Deliverable | Key Exit Gate |
-|---|---|---|---|---|
-| **M0** | Workspace, CUDA Env & Benchmark Harness | Foundation | Reproducible env + `osv_slice` + `benchmark.py` | CUDA smoke pass + `e6` comparator green |
-| **M1** | Standalone DJI Studio Bypass (`osv-extract`) | Ingestion / CLI | Dual-fisheye demux + ~4 kHz IMU parser + Gyro Veto | Zero DJI Studio; verified `.OSV` extraction |
-| **M2** | Depth Priors & `(0,0)→(1,0)` Warping Engine | Core Math | `Depth Anything V2` `fp16` + parallax warp + masks | Clean unprojection/reprojection + `< 2.5 GB` VRAM |
-| **M3** | IMU-Seeded Joint Pose & Calibration Solver | Core Geometry | Joint pose + soft height + dual-fisheye extrinsics | Closure `< 0.25 m`, rot err `< 0.2°`, fast vs COLMAP |
-| **M4** | Native Temporal 3DGS Engine (`gsplat`) | Core CUDA | Fisheye/tangent-plane `t-1→t` incremental 3DGS | `< 7.2 GB` VRAM, SH2 `.d3sh`/`.ply`/`.spz` export |
-| **M5** | Two-Tier Blindspot & Off-Path Engine | Quality | `VisDom` + depth/normal reg + optional `Difix3D+` | Beats `~19 dB` off-path baseline, fewer floaters |
-| **M6** | CUDA Foveated ("Tunnel Vision") Renderer | Performance | Eccentricity-adaptive SH/tile CUDA renderer + toggle | **60–120+ FPS** foveated ON vs OFF speedup |
-| **M7** | Backend Service & GPU Job Orchestrator | Backend | FastAPI + WS/SSE + VRAM-locked resumable queue | Full CLI pipeline driven via REST/WS reliably |
-| **M8** | Frontend Web App & Interactive 6DOF Viewer | Frontend | Vite+React+TS dashboard + 6DOF viewer + HUD | Smooth E2E UI flow + foveation/compare toggles |
-| **M9** | E2E Validation, Benchmarks & Release | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
+| ID | Milestone | Status | Track | Primary Deliverable | Key Exit Gate |
+|---|---|---|---|---|---|
+| **M0** | Workspace, CUDA Env & Benchmark Harness | **PASS** | Foundation | Reproducible env + `osv_slice` + `benchmark.py` | CUDA smoke pass + `e6` comparator green |
+| **M1** | Standalone DJI Studio Bypass (`osv-extract`) | **PASS** | Ingestion / CLI | Dual-fisheye demux + ~4 kHz IMU parser + Gyro Veto | Zero DJI Studio; verified `.OSV` extraction |
+| **M2** | Depth Priors & `(0,0)→(1,0)` Warping Engine | **PASS** | Core Math | `Depth Anything V2` `fp16` + parallax warp + masks | Clean unprojection/reprojection + `< 2.5 GB` VRAM |
+| **M3** | IMU-Seeded Joint Pose & Calibration Solver | **PASS** | Core Geometry | Joint pose + soft height + dual-fisheye extrinsics | Closure `< 0.25 m`, rot err `< 0.2°`, fast vs COLMAP |
+| **M4** | Native Temporal 3DGS Engine (`gsplat`) | **PASS** | Core CUDA | Fisheye/cubemap 3DGS + Q1–Q5 upgrades | `< 7.2 GB` VRAM, `.splat`/`.ply` export |
+| **M5** | Two-Tier Blindspot & Off-Path Engine | **PASS** | Quality | `VisDom` + depth/normal reg + optional `Difix3D+` | Beats `~19 dB` off-path baseline, fewer floaters |
+| **M6** | CUDA Foveated ("Tunnel Vision") Renderer | **PASS** | Performance | Eccentricity-adaptive SH/tile CUDA renderer + toggle | **60–120+ FPS** foveated ON vs OFF speedup |
+| **M7** | Backend Service & GPU Job Orchestrator | **PASS** | Backend | FastAPI + WS/SSE + VRAM-locked resumable queue | Full CLI pipeline driven via REST/WS reliably |
+| **M8** | Frontend Web App & Interactive 6DOF Viewer | **PASS** | Frontend | Vite+React+TS dashboard + 6DOF viewer + HUD | Smooth E2E UI flow + foveation/compare toggles |
+| **M9** | **Unstitched Dual-Lens Rig Engine v2 & GPU Saturation** | **ACTIVE** | Core Quality & Speed | `docs/RENDER_QUALITY_AND_GPU_REDESIGN.md` (10 single-lens `1024px` crops + drone mask + 4-term Rig-BA + RAM cache) | **`>= 88%` GPU util**, `<= 0.35 px` Sampson, **`>= 27.5 dB / 0.88 SSIM`**, `<= 24 min` (120 s) |
+| **M10** | Pipeline API/UI v2, Auto-Tuning & Non-Degrading M5 | **PLANNED** | Integration | `Quick 768` / `Standard 1024` / `Ultra 1280` presets + `6 GB RTX` auto-tiering + unstitched M5 port | Zero regressions on `8 GB`/`6 GB` GPUs + UI matches M9 outputs |
+| **M11** | E2E Validation, Benchmarks & Release | **PLANNED** | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
 
 ---
 
-## 4. Detailed Milestone Specifications (`M0`–`M9`)
+## 4. Detailed Milestone Specifications (`M0`–`M11`)
 
 ---
 
@@ -452,10 +460,63 @@ flowchart TD
 
 ---
 
-### M9 — End-to-End Validation, Regression Suite & Product Release
+### M9 — Unstitched Dual-Lens Rig Engine v2, Resolution Sweet-Spot & GPU Saturation
+
+> **Master Plan, Benchmarks, Testing Strategy & Review Rubric:** **[`docs/RENDER_QUALITY_AND_GPU_REDESIGN.md`](RENDER_QUALITY_AND_GPU_REDESIGN.md)**
+
+* **Goal:** Eliminate the root causes discovered in the `0006` forensic audit (`29.2–32.8 px` horizon seam jump + drone body blending, `1.03–4.85 px` M3 epipolar error, `15.1%` GPU utilization from CPU cache thrashing, legacy M5 overwrite, `1.8×` lens exposure gap, and under-training/over-pruning) by pivoting to **10 unstitched single-lens `90°` pinhole crops per keyframe at the empirically benchmarked `1024×1024` sweet spot** (`11.38 px/deg`, `+42%` sharper than base `drone360`, **`4.86×` faster** than `Native-3DGUT @ 2240px` at identical angular density!).
+* **Depends On:** M0–M8 (`M0_REPORT.md` – `M8_REPORT.md`, status: `PASS`).
+* **Required Docs & Skills:** `docs/RENDER_QUALITY_AND_GPU_REDESIGN.md`, `docs/MILESTONE_PLAYBOOK.md`, `.agents/skills/temporal-360-gs-and-warping/SKILL.md`, `.agents/skills/foveated-cuda-and-benchmarking/SKILL.md`.
+* **Target Components:** `src/d2m/osv/drone_mask.py`, `src/d2m/gs/single_lens_crops.py`, `src/d2m/pose/{rig,schema,ba}.py`, `src/d2m/cli/{pose_solve,train_gs}.py`, `src/d2m/gs/{camera,cubemap,trainer,eval}.py`, `src/d2m/api/worker.py`, `frontend/src/components/LaunchJobModal.tsx`.
+
+#### Deliverables & Empirical Sweet Spot
+* **Standard ★ Default Sweet Spot (`RTX 4070 8 GB`):** M1 `--resize 2560` (`13.13 px/deg`), M2 **skipped (`0 s`)**, M3 `1024×1024` 4-term Rig-BA (`<= 0.35 px`), M4 `1024×1024` single-lens crops (`30k` iters, `1.0M–1.2M` GS, `3.81 GB` RAM, `~19.6 min` train, `~21–24 min` total for 120 s, `< 2.5 GB` peak VRAM).
+* Automatic static per-lens drone-body mask (`drone_mask.npz` + PNG overlays).
+* `StreamingSingleLensCropDataset` (`5` top + `5` bottom unstitched crops, `<= 25%` free RAM preload + NVMe ring-buffer fallback).
+* Independent `top_lens`/`bottom_lens` 4-term Kannala-Brandt `(f, cx, cy, k1..k4)` self-calibration, cross-lens tie-points, stratified tracks (`>= 40`/kf), sparse-LM Rig-BA, and live `SO(3)×ℝ³` pose refinement (`pose_refine_lr = 1e-4`).
+* Default per-`(kf, lens)` affine exposure compensation & `splatfacto`-parity detail/pruning (`grow_grad2d=0.00035`, `lambda_aniso=0.0005`, `prune_min_opacity=0.015`).
+
+#### Phase Breakdown (`M9.P1` – `M9.P5`)
+1. **Phase `M9.P1` — GPU Saturation Hotfix & Pipeline Cleanup:** Pre-pinned H2D staging, remove per-step `.item()` flushes, M1 `--resize 2560`, skip unused M2 depth, guard `worker.py._active_scene_dir()`, default `repairBlindspots: false`.
+2. **Phase `M9.P2` — Static Drone-Body Mask & Unstitched 10-Crop RAM Dataset:** Build `drone_mask.py`, `single_lens_crops.py`, `--camera-mode single_lens`, and masked eval.
+3. **Phase `M9.P3` — True Dual-Lens 4-Term Self-Calibration & Sub-`0.35 px` Rig-BA:** Independent `k1..k4`, cross-lens overlap ties, weak priors (`lambda_rot=0.2, lambda_xy=0.02`), `scipy` sparse LM (optional `pycolmap` Ceres fast-path), live `pose_refine_lr=1e-4`.
+4. **Phase `M9.P4` — `splatfacto`-Parity Detail, Exposure Comp & Visual Proof Benchmark:** Tune `30k` / `1.2M` GS / exposure comp and verify visually on `0005` (30 s cars/trees) & `0006` (120 s).
+5. **Phase `M9.P5` — Review Level, Full L1–L5 Verification & `M9_REPORT.md` Closeout.**
+
+#### Quantitative & Visual Exit Gates
+* Median GPU utilization **`>= 88%`** during Stage 2; `120 s` end-to-end **`<= 24 min`** (`<= 4,500 MB` peak VRAM).
+* **`0 px` cross-lens seam** and **`0%` drone-body pixels** supervised.
+* Independent SIFT median Sampson error **`<= 0.35 px`** across all 10 crops; cross-lens overlap residual **`<= 1.0 px`**.
+* Held-out **`PSNR >= 27.5 dB`** & **`SSIM >= 0.88`** on `0005` & `0006`; sharp cars, solar panels, windows, and foliage in `eval_comparison.jpg` & live viewer (`>= 120 FPS @ 1080p`, `foveated=off`).
+
+---
+
+### M10 — Pipeline API/UI v2, Cross-Hardware Auto-Tuning & Non-Degrading Blindspot Upgrade
+
+* **Goal:** Wire M9's validated unstitched dual-lens engine seamlessly into the FastAPI backend (`M7`) and React web app (`M8`) with honest resolution/ETA presets, automatic RAM/VRAM tiering for both `8 GB RTX 4070` and `6 GB RTX` laptops (`devenav`), an optional non-degrading unstitched M5 blindspot post-pass, and polished live-viewer SH2/playback verification.
+* **Depends On:** M5, M8, M9 (`M9_REPORT.md` status: `PASS`).
+* **Target Components:** `src/d2m/api/worker.py`, `src/d2m/api/schemas.py`, `src/d2m/cli/blindspots.py`, `frontend/src/components/LaunchJobModal.tsx`, `frontend/src/pages/`.
+
+#### Deliverables & Interface Contracts
+* **Three Honest UI Presets** backed by live hardware detection:
+  * **`Quick / Low-VRAM`:** M1 `2048px`, M3/M4 `768px`, `20k` iters, `600k` GS (`~11–13 min` for 120 s, `< 1.5 GB` VRAM).
+  * **`Standard ★` (Default):** M1 `2560px`, M3/M4 `1024px`, `30k` iters, `1.0M–1.2M` GS (`~21–24 min` for 120 s, `< 2.5 GB` VRAM).
+  * **`Ultra Detail`:** M1 `3200px`, M3 `1024px`, M4 `1280px`, `30k` iters, `1.2M` GS (`~32–36 min` for 120 s, `< 3.0 GB` VRAM).
+* Automatic **RAM/VRAM preflight & NVMe ring-buffer fallback** tested for constrained laptops (`<= 25%` free RAM rule).
+* Migrated **`d2m-blindspots refine` v2** operating on `StreamingSingleLensCropDataset` with a strict **non-degrading guard** (automatically keeps M4 if held-out PSNR/SSIM drops).
+* Verified live viewer playback, flight-path line, speed controls, `foveated=off` crisp default, and real-time VRAM/FPS HUD.
+
+#### Quantitative Exit Gates
+* All 3 presets launch cleanly from the UI, report accurate live ETAs & stage progress (M2 skipped when unused), and never let M5 degrade or overwrite a sharper M4 model.
+* `Quick 768` preset verified under `< 1,600 MB` VRAM and NVMe fallback verified cleanly.
+* `pytest`, `vitest`, `tsc --noEmit`, and `vite build` all green.
+
+---
+
+### M11 — End-to-End Validation, Regression Suite & Product Release
 
 * **Goal:** Prove the complete product beats `drone360-gaussian-splatting` across **all three real `.OSV` files** in `../data/` (`6.02 GB`, `7.54 GB`, `8.59 GB`), lock in automated regression tests, deliver a reproducible one-click Windows setup & launcher, and publish final documentation/demo artifacts.
-* **Depends On:** M5, M6, M8 (all prior milestones closed with passing `M<N>_REPORT.md`).
+* **Depends On:** M9, M10 (all prior milestones closed with passing `M<N>_REPORT.md`).
 * **Required Docs & Skills:** All project docs & skills (`PROJECT_BRIEF.md`, `ROADMAP.md`, `MILESTONE_PLAYBOOK.md`, all 4 skills).
 * **Target Components:** Release scripts (`scripts/`), full benchmark suite, `docs/FINAL_BENCHMARK_REPORT.md`, user quickstart `README.md`.
 
@@ -465,14 +526,14 @@ flowchart TD
   * `DJI_20261125163926_0006_D.OSV` (7.54 GB)
   * `DJI_20261207143158_0008_D.OSV` (8.59 GB)
 * `docs/FINAL_BENCHMARK_REPORT.md` containing consolidated table + plots comparing **Legacy `drone360`** vs **New Product** (speedup factor, PSNR on/off-path, SSIM, LPIPS, path closure, Gaussian count, peak VRAM, foveated ON/OFF FPS).
-* One-click Windows launcher script (`scripts/launch_app.ps1` / `.bat`) starting Backend (M7) + Frontend (M8) cleanly, plus clean setup/check script for a fresh Windows + NVIDIA machine.
+* One-click Windows launcher script (`scripts/launch_app.ps1` / `.bat`) starting Backend (M7/M10) + Frontend (M8/M10) cleanly, plus clean setup/check script for a fresh Windows + NVIDIA machine.
 * Final `README.md` with architecture diagram, quickstart, CLI usage (`osv-extract`), API docs link, hardware requirements, known limits, and screenshots/demo captures.
 
 #### Suggested Phase Breakdown
-1. **Phase 9.1 — Full-Dataset Benchmark Campaign:** Run end-to-end pipeline on all 3 full `.OSV` files (with resumable checkpoints), capture VRAM/time/PSNR/FPS metrics and screenshots.
-2. **Phase 9.2 — Regression Test Consolidation & Bottleneck Polish:** Fix any long-flight edge cases (multi-GB streaming, OOM spikes, visual glitches), verify full `pytest` + frontend test suite.
-3. **Phase 9.3 — Reproducible Setup & One-Click Launcher:** Write `setup.ps1`, `check_env.ps1`, and `launch_app.ps1`; verify cold start from clean check.
-4. **Phase 9.4 — Final Report, Demo Assets & Product README:** Author `FINAL_BENCHMARK_REPORT.md`, `README.md`, and final walkthrough summary for professor/demo presentation.
+1. **Phase 11.1 — Full-Dataset Benchmark Campaign:** Run end-to-end pipeline on all 3 full `.OSV` files (with resumable checkpoints), capture VRAM/time/PSNR/FPS metrics and screenshots.
+2. **Phase 11.2 — Regression Test Consolidation & Bottleneck Polish:** Fix any long-flight edge cases (multi-GB streaming, OOM spikes, visual glitches), verify full `pytest` + frontend test suite.
+3. **Phase 11.3 — Reproducible Setup & One-Click Launcher:** Write `setup.ps1`, `check_env.ps1`, and `launch_app.ps1`; verify cold start from clean check.
+4. **Phase 11.4 — Final Report, Demo Assets & Product README:** Author `FINAL_BENCHMARK_REPORT.md`, `README.md`, and final walkthrough summary for professor/demo presentation.
 
 #### Required Tests & Verification
 * **Unit:** Full `pytest` suite + frontend unit/typecheck suite green.
@@ -489,5 +550,5 @@ flowchart TD
 * Clean `README.md` + `FINAL_BENCHMARK_REPORT.md` + working one-click launcher ready for presentation.
 
 #### Known Pitfalls & Guardrails
-* Budget disk space before running all 3 full `.OSV` extractions (keyframes + depth maps + checkpoints for 22+ GB of source video!). Add cleanup flags (`--keep-keyframes`) and disk-space preflight check.
+* Budget disk space before running all 3 full `.OSV` extractions (keyframes + checkpoints for 22+ GB of source video!). Add cleanup flags (`--keep-keyframes`) and disk-space preflight check.
 * Report honest failure cases (e.g., open moving water, extreme blur, unlit glass reflections) if encountered in any flight — never hide regressions.

@@ -1,9 +1,14 @@
 """6-face virtual pinhole cubemap dataset synthesized from calibrated dual-fisheye frames."""
 from __future__ import annotations
 
+import ctypes
 import math
+import os
+import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import cv2  # type: ignore
 import numpy as np
@@ -11,6 +16,38 @@ import torch
 
 from d2m.gs.camera import FisheyeCameraSet
 from d2m.gs.dataset import FisheyeFrameSample, StreamingFisheyeDataset
+
+
+def _available_system_ram_bytes() -> int:
+    """Return available host RAM in bytes without extra dependencies (0 if unknown)."""
+    try:
+        if os.name == "nt":
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return int(stat.ullAvailPhys)
+        else:
+            meminfo = Path("/proc/meminfo")
+            if meminfo.is_file():
+                for line in meminfo.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) * 1024
+    except (OSError, ValueError, AttributeError):
+        pass
+    return 0
 
 # Orthonormal right-handed (det = +1) rotations relative to top_lens frame.
 # Rows are [right, down, forward] in standard OpenCV pinhole camera convention.
@@ -67,18 +104,23 @@ class StreamingCubemapDataset:
     def __init__(
         self,
         manifest_json: Path | str,
-        depth_manifest_json: Path | str,
-        poses_json: Path | str,
+        depth_manifest_json: Path | str | None = None,
+        poses_json: Path | str | None = None,
         *,
         work_res: int = 768,
         fov_deg: float = 96.0,
-        max_cache_items: int = 768,
+        max_cache_items: int = 1536,
         max_train_kfs: int | None = None,
         holdout_mod: int = 10,
         holdout_rem: int = 5,
     ) -> None:
+        if poses_json is None:
+            raise ValueError("poses_json is required for StreamingCubemapDataset.")
         self.manifest_path = Path(manifest_json).resolve()
-        self.depth_manifest_path = Path(depth_manifest_json).resolve()
+        has_depth = depth_manifest_json is not None and Path(depth_manifest_json).is_file()
+        self.depth_manifest_path: Path | None = (
+            Path(depth_manifest_json).resolve() if has_depth and depth_manifest_json is not None else None
+        )
         self.poses_path = Path(poses_json).resolve()
 
         self.fisheye_ds = StreamingFisheyeDataset(
@@ -197,12 +239,14 @@ class StreamingCubemapDataset:
         self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
         self._w2c_faces: dict[tuple[int, int], np.ndarray] = {}
         self._dev_static: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self._pinned_rgb_buf: torch.Tensor | None = None
 
     @property
     def cache_size(self) -> int:
         return len(self._cache)
 
-    def _synthesize_keyframe_faces(self, kf_pos: int) -> None:
+    def _render_keyframe_faces(self, kf_pos: int) -> list[tuple[int, np.ndarray]]:
+        """Thread-safe pure synthesis of all 6 cubemap faces for *kf_pos* (no cache mutation)."""
         front_path, rear_path = self._rgb_paths[kf_pos]
         bgr_t = cv2.imread(str(front_path), cv2.IMREAD_COLOR)
         if bgr_t is None:
@@ -220,6 +264,7 @@ class StreamingCubemapDataset:
         rgb_t = cv2.cvtColor(bgr_t, cv2.COLOR_BGR2RGB)
         rgb_b = cv2.cvtColor(bgr_b, cv2.COLOR_BGR2RGB)
 
+        faces: list[tuple[int, np.ndarray]] = []
         for face_id in range(6):
             if face_id == 4:
                 m1_t, m2_t = self._maps_top[face_id]
@@ -263,12 +308,71 @@ class StreamingCubemapDataset:
                 w_top = self._blend_w_top[face_id]
                 blended = samp_t.astype(np.float32) * w_top + samp_b.astype(np.float32) * (1.0 - w_top)
                 face_u8 = np.clip(np.rint(blended), 0.0, 255.0).astype(np.uint8)
+            faces.append((face_id, np.ascontiguousarray(face_u8, dtype=np.uint8)))
+        return faces
 
+    def _synthesize_keyframe_faces(self, kf_pos: int) -> None:
+        for face_id, face_u8 in self._render_keyframe_faces(int(kf_pos)):
             key = (int(kf_pos), int(face_id))
-            self._cache[key] = np.ascontiguousarray(face_u8, dtype=np.uint8)
+            self._cache[key] = face_u8
             self._cache.move_to_end(key)
             while len(self._cache) > self.max_cache_items:
                 self._cache.popitem(last=False)
+
+    def preload_train_views(
+        self,
+        *,
+        max_workers: int | None = None,
+        max_ram_frac: float = 0.25,
+    ) -> dict[str, Any]:
+        """Parallel-preload all training cubemap faces into RAM if within cache & RAM budgets."""
+        n_views = len(self.train_views)
+        bytes_per_view = int(self.height) * int(self.width) * 3
+        needed_bytes = n_views * bytes_per_view
+        if n_views > self.max_cache_items:
+            return {
+                "preloaded": 0,
+                "needed_mb": round(needed_bytes / (1024 ** 2), 1),
+                "skipped_reason": f"train_views ({n_views}) > max_cache_items ({self.max_cache_items})",
+            }
+        avail_ram = _available_system_ram_bytes()
+        if avail_ram > 0 and needed_bytes > int(avail_ram * float(max_ram_frac)):
+            return {
+                "preloaded": 0,
+                "needed_mb": round(needed_bytes / (1024 ** 2), 1),
+                "avail_ram_mb": round(avail_ram / (1024 ** 2), 1),
+                "skipped_reason": f"needed_bytes exceeds {int(max_ram_frac * 100)}% of available RAM",
+            }
+
+        kfs_to_load = [
+            int(kf_pos)
+            for kf_pos in self.train_kf_positions
+            if not all((int(kf_pos), fid) in self._cache for fid in range(6))
+        ]
+        t0 = time.perf_counter()
+        if kfs_to_load:
+            workers = max(1, min(int(max_workers or min(8, os.cpu_count() or 4)), len(kfs_to_load)))
+            if workers == 1:
+                results = [(kf, self._render_keyframe_faces(kf)) for kf in kfs_to_load]
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    rendered = list(ex.map(self._render_keyframe_faces, kfs_to_load))
+                results = list(zip(kfs_to_load, rendered))
+            for kf_pos, faces in results:
+                for face_id, face_u8 in faces:
+                    key = (int(kf_pos), int(face_id))
+                    self._cache[key] = face_u8
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > self.max_cache_items:
+                        self._cache.popitem(last=False)
+        elapsed_s = round(time.perf_counter() - t0, 3)
+        return {
+            "preloaded": len(self._cache),
+            "kfs_synthesized": len(kfs_to_load),
+            "ram_mb": round((len(self._cache) * bytes_per_view) / (1024 ** 2), 1),
+            "elapsed_s": elapsed_s,
+            "skipped_reason": None,
+        }
 
     def _load_face_rgb(self, kf_pos: int, face_id: int) -> np.ndarray:
         key = (int(kf_pos), int(face_id))
@@ -306,13 +410,15 @@ class StreamingCubemapDataset:
 
         rgb_u8 = self._load_face_rgb(kf_pos, fid)
         if dev.type == "cuda":
-            rgb_t = (
-                torch.from_numpy(rgb_u8)
-                .pin_memory()
-                .to(device=dev, non_blocking=True)
-                .float()
-                .mul_(1.0 / 255.0)
-            )
+            if (
+                self._pinned_rgb_buf is None
+                or tuple(self._pinned_rgb_buf.shape) != (self.height, self.width, 3)
+            ):
+                self._pinned_rgb_buf = torch.empty(
+                    (self.height, self.width, 3), dtype=torch.uint8, pin_memory=True
+                )
+            self._pinned_rgb_buf.copy_(torch.from_numpy(rgb_u8))
+            rgb_t = self._pinned_rgb_buf.to(device=dev, non_blocking=True).float().mul_(1.0 / 255.0)
         else:
             rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).mul_(1.0 / 255.0)
 

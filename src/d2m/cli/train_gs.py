@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import time
 from dataclasses import asdict
@@ -32,15 +33,38 @@ from d2m.osv.schema import load_manifest
 from d2m.pose.schema import load_pose_manifest
 
 
+def _check_gsplat_opacity_reset_patch() -> bool:
+    """Verify gsplat 1.5.3 opacity-reset precedence bug ('0 & step > 0') is patched."""
+    try:
+        from gsplat.strategy.default import DefaultStrategy
+
+        src = inspect.getsource(DefaultStrategy.step_post_backward)
+        if "0 & step > 0" in src:
+            print(
+                "[WARN] gsplat opacity-reset precedence bug detected ('0 & step > 0'). "
+                "Re-apply d2m opacity-reset patch!",
+                flush=True,
+            )
+            return False
+        return True
+    except Exception:
+        return True
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     manifest_path = Path(args.manifest).resolve()
-    depth_path = Path(args.depth).resolve()
+    depth_path: Path | None = (
+        Path(args.depth).resolve()
+        if args.depth is not None and Path(args.depth).is_file()
+        else None
+    )
     poses_path = Path(args.poses).resolve()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    _check_gsplat_opacity_reset_patch()
     m1 = load_manifest(manifest_path)
-    dm = load_depth_manifest(depth_path)
+    dm = load_depth_manifest(depth_path) if depth_path is not None else None
     pm = load_pose_manifest(poses_path)
 
     print(
@@ -74,11 +98,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(
         f"[M4] Split: {len(dataset.train_views)} train views / {len(dataset.eval_views)} held-out views | "
         f"mode={args.camera_mode} | init={eff_init_mode} | res={dataset.width}x{dataset.height} | "
+        f"depth={'on' if depth_path is not None else 'skipped'} | "
         f"depth_scale={dataset.depth_scale:.4f} | scene_scale={dataset.scene_scale_m:.2f} m | "
         f"r_scene={getattr(dataset, 'camera_radius_m', dataset.scene_scale_m):.2f} m | "
         f"aa={args.rasterize_mode} | absgrad={args.absgrad} | sel_adam={args.selective_adam}",
         flush=True,
     )
+    if isinstance(dataset, StreamingCubemapDataset) and bool(args.preload_cache):
+        pre = dataset.preload_train_views()
+        print(f"[M4] Preload: {pre}", flush=True)
 
     cfg = TrainConfig(
         total_iters=int(args.iters),
@@ -185,11 +213,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     export_s = round(time.perf_counter() - t_exp, 3)
 
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
-    depth_s = float(dm.depth_s)
+    depth_s = float(dm.depth_s) if dm is not None else 0.0
+    dm_vram_mb = float(dm.peak_vram_mb) if dm is not None else 0.0
     pose_s = float(pm.stats.elapsed_s)
     opt_s = float(train_res.train_time_s)
     total_s = round(depth_s + pose_s + opt_s + export_s, 3)
-    peak_vram_mb = max(float(train_res.peak_vram_mb), float(dm.peak_vram_mb), float(pm.stats.peak_vram_mb))
+    peak_vram_mb = max(float(train_res.peak_vram_mb), dm_vram_mb, float(pm.stats.peak_vram_mb))
 
     dataset_name = m1.source_files[0].file_name if m1.source_files else manifest_path.parent.name
     bench = BenchmarkRecord(
@@ -280,13 +309,17 @@ def cmd_prune(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     ply_path = Path(args.ply).resolve()
     manifest_path = Path(args.manifest).resolve()
-    depth_path = Path(args.depth).resolve()
+    depth_path: Path | None = (
+        Path(args.depth).resolve()
+        if args.depth is not None and Path(args.depth).is_file()
+        else None
+    )
     poses_path = Path(args.poses).resolve()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     m1 = load_manifest(manifest_path)
-    dm = load_depth_manifest(depth_path)
+    dm = load_depth_manifest(depth_path) if depth_path is not None else None
     pm = load_pose_manifest(poses_path)
 
     dataset: StreamingCubemapDataset | StreamingFisheyeDataset
@@ -396,7 +429,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
         slice_start_s=m1.slice_start_s,
         slice_end_s=m1.slice_end_s,
         stage_times=StageTimes(
-            depth_s=float(dm.depth_s),
+            depth_s=float(dm.depth_s) if dm is not None else 0.0,
             pose_s=float(pm.stats.elapsed_s),
             opt_s=round(float(report["elapsed_s"]) + polish_s, 3),
             export_s=0.0,
@@ -442,7 +475,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Train a dual-fisheye 3DGS model and export .ply/.splat/path.json")
     p_run.add_argument("manifest", help="Path to M1 manifest.json")
-    p_run.add_argument("--depth", required=True, help="Path to M2 depth_manifest.json")
+    p_run.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_run.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_run.add_argument("--out", required=True, help="Output run directory")
     p_run.add_argument("--iters", type=int, default=9000, help="Total training iterations (default: 9000)")
@@ -470,7 +503,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--lambda-normal", type=float, default=0.0, help="Tier-1 normal smoothness weight (default: 0.0)")
     p_run.add_argument("--lambda-aniso", type=float, default=0.003, help="Tier-1 anisotropy scale reg weight (default: 0.003)")
     p_run.add_argument("--visdom-min-views", type=int, default=0, help="VisDom min distinct views for in-loop pruning (default: 0; superseded by render-weight prune)")
-    p_run.add_argument("--cache-items", type=int, default=384, help="Max CPU LRU cached images (default: 384)")
+    p_run.add_argument("--cache-items", type=int, default=1536, help="Max CPU LRU cached images (default: 1536)")
+    p_run.add_argument("--preload-cache", action=argparse.BooleanOptionalAction, default=True, help="Parallel-preload cubemap train views into RAM within RAM budget (default: True)")
     p_run.add_argument("--max-gaussians", type=int, default=500_000, help="Maximum Gaussian cap (default: 500000)")
     p_run.add_argument("--sh-degree", type=int, default=3, help="Maximum SH degree (default: 3)")
     p_run.add_argument("--reset-every", type=int, default=3000, help="Opacity reset interval in Stage 2 (default: 3000)")
@@ -489,7 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune = sub.add_parser("prune", help="Prune an existing splat.ply by exact blending-weight support, haze & anisotropy")
     p_prune.add_argument("--ply", required=True, help="Input splat.ply path")
     p_prune.add_argument("--manifest", required=True, help="Path to M1 manifest.json")
-    p_prune.add_argument("--depth", required=True, help="Path to M2 depth_manifest.json")
+    p_prune.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_prune.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_prune.add_argument("--out", required=True, help="Output directory")
     p_prune.add_argument("--camera-mode", choices=["cubemap", "fisheye"], default="cubemap")

@@ -242,6 +242,7 @@ class TemporalFisheyeGSTrainer:
         pose_opt: torch.optim.Optimizer | None = None,
         exp_params: tuple[torch.Tensor, torch.Tensor] | None = None,
         exp_opt: torch.optim.Optimizer | None = None,
+        compute_metrics: bool = True,
     ) -> tuple[float, float, int]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
         scales_lin = torch.exp(torch.clamp(params["scales"], min=-12.0, max=4.0))
@@ -318,7 +319,7 @@ class TemporalFisheyeGSTrainer:
                 )
             if self.config.lambda_aniso > 0.0:
                 loss = loss + self.config.lambda_aniso * anisotropy_scale_loss(scales_lin)
-        if not bool(torch.isfinite(loss).item()):
+        if compute_metrics and not bool(torch.isfinite(loss).item()):
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
 
         loss.backward()
@@ -421,9 +422,11 @@ class TemporalFisheyeGSTrainer:
                     strategy.grow_scale3d = saved_grow_3d
                     strategy.grow_scale2d = saved_grow_s2d
 
-        loss_val = float(photo_loss.detach().item())
-        psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
-        return loss_val, psnr_val, visdom_pruned_step
+        if compute_metrics:
+            loss_val = float(photo_loss.detach().item())
+            psnr_val = psnr_metric(pred_rgb.detach(), sample.rgb, mask=sample.mask)
+            return loss_val, psnr_val, visdom_pruned_step
+        return float("nan"), float("nan"), visdom_pruned_step
 
     def train(self, dataset: _DatasetLike) -> TrainResult:
         cfg = self.config
@@ -599,6 +602,7 @@ class TemporalFisheyeGSTrainer:
                     for _ in range(n_run):
                         v_kf, v_lens = rng.choice(recent_views)
                         sample = dataset.get_view(v_kf, v_lens, device=self.device)
+                        need_m = (s1_done < 10) or (s1_done % 100 == 0) or (s1_done == stage1_iters - 1)
                         loss_v, _psnr_v, _vp = self._run_step(
                             params,
                             optimizers,
@@ -606,8 +610,10 @@ class TemporalFisheyeGSTrainer:
                             active_sh=0,
                             sh_degree=cfg.sh_degree,
                             step=s1_done,
+                            compute_metrics=need_m,
                         )
-                        losses_all.append(loss_v)
+                        if need_m:
+                            losses_all.append(loss_v)
                         s1_done += 1
                     if s1_done >= stage1_iters:
                         break
@@ -743,6 +749,12 @@ class TemporalFisheyeGSTrainer:
                     if (exp_a_param is not None and exp_b_param is not None)
                     else None
                 )
+                need_m = (
+                    (step < 10)
+                    or ((step + 1) % 100 == 0)
+                    or (step >= stage2_iters - tail_window)
+                    or ((step + 1) == stage2_iters)
+                )
                 loss_v, psnr_v, vp_step = self._run_step(
                     params,
                     optimizers,
@@ -762,11 +774,13 @@ class TemporalFisheyeGSTrainer:
                     pose_opt=pose_opt if p_delta is not None else None,
                     exp_params=e_pair,
                     exp_opt=exp_opt if e_pair is not None else None,
+                    compute_metrics=need_m,
                 )
                 visdom_pruned_total += vp_step
-                losses_all.append(loss_v)
-                if step >= stage2_iters - tail_window:
-                    psnrs_tail.append(psnr_v)
+                if need_m:
+                    losses_all.append(loss_v)
+                    if step >= stage2_iters - tail_window:
+                        psnrs_tail.append(psnr_v)
                 if (step + 1) % 1000 == 0 or (step + 1) == stage2_iters:
                     resets_now = int(getattr(strategy, "opacity_resets_fired", 0))
                     print(
@@ -785,11 +799,11 @@ class TemporalFisheyeGSTrainer:
             release_cuda_cache()
 
         train_time_s = round(time.perf_counter() - t0, 3)
-        start_win = max(1, min(10, len(losses_all) // 4))
-        end_win = max(1, min(20, len(losses_all) // 4))
-        train_loss_start = float(sum(losses_all[:start_win]) / start_win)
-        train_loss_end = float(sum(losses_all[-end_win:]) / end_win)
-        train_psnr_end = float(sum(psnrs_tail) / max(1, len(psnrs_tail)))
+        start_win = max(1, min(10, max(1, len(losses_all) // 4)))
+        end_win = max(1, min(20, max(1, len(losses_all) // 4)))
+        train_loss_start = float(sum(losses_all[:start_win]) / start_win) if losses_all else 0.0
+        train_loss_end = float(sum(losses_all[-end_win:]) / end_win) if losses_all else 0.0
+        train_psnr_end = float(sum(psnrs_tail) / max(1, len(psnrs_tail))) if psnrs_tail else 0.0
 
         return TrainResult(
             model=model,
@@ -868,6 +882,12 @@ class TemporalFisheyeGSTrainer:
                         if is_streaming
                         else dataset.get_view(v_kf, v_lens, device=self.device)
                     )
+                    need_m = (
+                        (step < 10)
+                        or ((step + 1) % 100 == 0)
+                        or (step >= n_iters - tail_w)
+                        or ((step + 1) == n_iters)
+                    )
                     loss_v, psnr_v, _ = self._run_step(
                         params,
                         optimizers,
@@ -877,10 +897,12 @@ class TemporalFisheyeGSTrainer:
                         step=step,
                         lr_means=lr_t,
                         apply_tier1_reg=(cfg.lambda_aniso > 0.0),
+                        compute_metrics=need_m,
                     )
-                    losses.append(loss_v)
-                    if step >= n_iters - tail_w:
-                        psnrs_tail.append(psnr_v)
+                    if need_m:
+                        losses.append(loss_v)
+                        if step >= n_iters - tail_w:
+                            psnrs_tail.append(psnr_v)
                     if (step + 1) % 500 == 0 or (step + 1) == n_iters:
                         print(
                             f"[Q4 Polish] step {step + 1}/{n_iters} | GS={params['means'].shape[0]} | "
@@ -897,8 +919,8 @@ class TemporalFisheyeGSTrainer:
             cfg.lambda_normal = orig_norm
 
         elapsed = round(time.perf_counter() - t0, 3)
-        start_w = max(1, min(10, len(losses) // 4))
-        end_w = max(1, min(20, len(losses) // 4))
+        start_w = max(1, min(10, max(1, len(losses) // 4)))
+        end_w = max(1, min(20, max(1, len(losses) // 4)))
         return TrainResult(
             model=model,
             total_iters=n_iters,
@@ -908,9 +930,9 @@ class TemporalFisheyeGSTrainer:
             final_gaussians=model.num_gaussians,
             temporal_seeded_gaussians=0,
             opacity_resets_fired=0,
-            train_loss_start=round(float(sum(losses[:start_w]) / start_w), 6),
-            train_loss_end=round(float(sum(losses[-end_w:]) / end_w), 6),
-            train_psnr_end=round(float(sum(psnrs_tail) / max(1, len(psnrs_tail))), 3),
+            train_loss_start=round(float(sum(losses[:start_w]) / start_w), 6) if losses else 0.0,
+            train_loss_end=round(float(sum(losses[-end_w:]) / end_w), 6) if losses else 0.0,
+            train_psnr_end=round(float(sum(psnrs_tail) / max(1, len(psnrs_tail))), 3) if psnrs_tail else 0.0,
             train_time_s=elapsed,
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
         )
