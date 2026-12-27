@@ -41,8 +41,8 @@ flowchart TD
     M9 --> M10["M10: API/UI v2, Auto-Tuning & Non-Degrading M5 (PASS w/ caveats)"]
     M5 --> M10
     M8 --> M10
-    M9 --> M11["M11: E2E Validation, Regression Suite & Release (NEXT)"]
-    M10 --> M11
+    M10 --> M10_5["M10.5: Smart Ultra+ Chunked 3DGS & Class Hero Demo (NEXT)"]
+    M10_5 --> M11["M11: E2E Validation, Regression Suite & Release"]
 ```
 
 **Parallelizable opportunities (once interfaces are frozen):**
@@ -66,7 +66,8 @@ flowchart TD
 | **M8** | Frontend Web App & Interactive 6DOF Viewer | **PASS** | Frontend | Vite+React+TS dashboard + 6DOF viewer + HUD | Smooth E2E UI flow + foveation/compare toggles |
 | **M9** | **Unstitched Dual-Lens Rig Engine v2 & GPU Saturation** | **PASS w/ caveats** | Core Quality & Speed | `docs/milestones/M9_REPORT.md` (10 single-lens `1024px` crops + drone mask + 4-term Rig-BA + RAM cache) | **`91–93%` GPU**, `0.255–0.318 px` Sampson, `20m` (120 s), `240 FPS` @ 1080p (`23.35 dB` exp) |
 | **M10** | Pipeline API/UI v2, Auto-Tuning & Non-Degrading M5 | **PASS w/ caveats** | Integration | `docs/milestones/M10_REPORT.md` (`quick`/`standard`/`ultra` + exposure anchor + non-degrading M5 + UI v2) | `Quick 768` **`1.10 GB` / `9m 52s`**, `Ultra` **`21.45/23.52 dB`**, roof floater gone, **`209.4 FPS`** @ 1080p |
-| **M11** | E2E Validation, Benchmarks & Release | **NEXT** | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
+| **M10.5** | **Smart `Ultra+` Chunked 3DGS & 25 s Class Hero Demo** | **NEXT** | Core Quality & Demo | `docs/milestones/M10_5_PLAN.md` (`chunked.py` + sky-downweight + `ultra_plus` default + `m10_5_hero_0006_25s`) | `kf=588` **`>= 23.5 raw / 24.5 exp dB`**, zero chunk seam, `>= 100 FPS` @ 1080p (`< 4.5 GB` VRAM) |
+| **M11** | E2E Validation, Benchmarks & Release | **PLANNED** | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
 
 ---
 
@@ -510,6 +511,22 @@ flowchart TD
 * All 3 presets launch cleanly from the UI, report accurate live ETAs & stage progress (M2 skipped when unused), and never let M5 degrade or overwrite a sharper M4 model.
 * `Quick 768` preset verified under `< 1,600 MB` VRAM and NVMe fallback verified cleanly.
 * `pytest`, `vitest`, `tsc --noEmit`, and `vite build` all green.
+
+---
+
+### M10.5 — Smart `Ultra+` (Chunked Spatial 3DGS, Sky-Downweight & 25 s Class Hero Demo)
+
+* **Goal:** Close the gap between `M10 Ultra` (`19.19 dB` soft solar panels) and the verified `kf=588` `1536px` full-power proof (`25.18 raw / 26.32 exp dB`, `+5.99 dB`, `2.27 GB` VRAM) by making **Smart Chunked `Ultra+`** the default tier on `8 GB+` GPUs (`>= 16 GB` free RAM) and shipping a pinned, one-click **`25 s` Class Hero Demo** (`0006` `15–40 s` @ `1536px`).
+* **Depends On:** `M9`, `M10` (`M10_REPORT.md`).
+* **Plan Document:** `docs/milestones/M10_5_PLAN.md`.
+* **Target Components:** `src/d2m/gs/{chunked,trainer}.py`, `src/d2m/foveated/renderer.py`, `src/d2m/cli/train_gs.py`, `src/d2m/api/{schemas,tiers,worker}.py`, `frontend/src/components/{LaunchJobModal,AppShell}.tsx`, `frontend/src/pages/DatasetsPage.tsx`.
+
+#### Deliverables & Locked Tier Behavior
+* **`ultra_plus` (`Ultra+ ★`, Default on `>= 7 GB` VRAM & `>= 16 GB` free RAM):** `1536px` (`<= 35 s` Hero Mode, `22 m` chunks, `2.2M` merged GS, `~18–24 min`, `< 4.0 GB` VRAM) or `1280px` (`> 35 s`, `25 m` chunks, `3.2M` merged GS, `~36–46 min` for `60 s`, `< 4.8 GB` VRAM), with sky-downweight importance sampling and exact 3D Voronoi nearest-core ownership merge + global seam polish. `6 GB RTX` (`devenav`) remains on `Quick / 6 GB`.
+* **Built-In Class Presentation Demo:** `C:\d2m_cache\runs\m10_5_hero_0006_25s` (`DJI_20261125163926_0006_D.OSV` `15.0–40.0 s`, `84` kfs, `43.7 m`, `2` overlapping chunks @ `1536px`), pinned in `DatasetsPage.tsx` and `AppShell.tsx`.
+
+#### Quantitative Exit Gates
+* `m10_5_hero_0006_25s` completes in `<= 28 min`, peak VRAM `< 4,500 MB`, held-out `kf=588 bot_down >= 23.5 raw / 24.5 exp dB` (`SSIM >= 0.80`), overall `>= +2.0 dB` raw vs `M10 Ultra`, zero chunk-seam double-walls, and `>= 100 FPS` `off` / `>= 140 FPS` `balanced` @ `1080p`.
 
 ---
 
