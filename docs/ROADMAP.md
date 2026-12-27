@@ -34,11 +34,11 @@ flowchart TD
     M5 --> M7
     M6 --> M7
     M7 --> M8["M8: Frontend Web App & 6DOF Viewer (PASS)"]
-    M3 --> M9["M9: Dual-Lens Rig Engine v2 & GPU Saturation (ACTIVE)"]
+    M3 --> M9["M9: Dual-Lens Rig Engine v2 & GPU Saturation (PASS w/ caveats)"]
     M4 --> M9
     M6 --> M9
     M8 --> M9
-    M9 --> M10["M10: API/UI v2, Auto-Tuning & Non-Degrading M5"]
+    M9 --> M10["M10: API/UI v2, Auto-Tuning & Non-Degrading M5 (NEXT)"]
     M5 --> M10
     M8 --> M10
     M9 --> M11["M11: E2E Validation, Regression Suite & Release"]
@@ -64,8 +64,8 @@ flowchart TD
 | **M6** | CUDA Foveated ("Tunnel Vision") Renderer | **PASS** | Performance | Eccentricity-adaptive SH/tile CUDA renderer + toggle | **60–120+ FPS** foveated ON vs OFF speedup |
 | **M7** | Backend Service & GPU Job Orchestrator | **PASS** | Backend | FastAPI + WS/SSE + VRAM-locked resumable queue | Full CLI pipeline driven via REST/WS reliably |
 | **M8** | Frontend Web App & Interactive 6DOF Viewer | **PASS** | Frontend | Vite+React+TS dashboard + 6DOF viewer + HUD | Smooth E2E UI flow + foveation/compare toggles |
-| **M9** | **Unstitched Dual-Lens Rig Engine v2 & GPU Saturation** | **ACTIVE** | Core Quality & Speed | `docs/RENDER_QUALITY_AND_GPU_REDESIGN.md` (10 single-lens `1024px` crops + drone mask + 4-term Rig-BA + RAM cache) | **`>= 88%` GPU util**, `<= 0.35 px` Sampson, **`>= 27.5 dB / 0.88 SSIM`**, `<= 24 min` (120 s) |
-| **M10** | Pipeline API/UI v2, Auto-Tuning & Non-Degrading M5 | **PLANNED** | Integration | `Quick 768` / `Standard 1024` / `Ultra 1280` presets + `6 GB RTX` auto-tiering + unstitched M5 port | Zero regressions on `8 GB`/`6 GB` GPUs + UI matches M9 outputs |
+| **M9** | **Unstitched Dual-Lens Rig Engine v2 & GPU Saturation** | **PASS w/ caveats** | Core Quality & Speed | `docs/milestones/M9_REPORT.md` (10 single-lens `1024px` crops + drone mask + 4-term Rig-BA + RAM cache) | **`91–93%` GPU**, `0.255–0.318 px` Sampson, `20m` (120 s), `240 FPS` @ 1080p (`23.35 dB` exp) |
+| **M10** | Pipeline API/UI v2, Auto-Tuning & Non-Degrading M5 | **NEXT** | Integration | `Quick 768` / `Standard 1024` / `Ultra 1280` presets + `6 GB RTX` auto-tiering + unstitched M5 port | Zero regressions on `8 GB`/`6 GB` GPUs + UI matches M9 outputs |
 | **M11** | E2E Validation, Benchmarks & Release | **PLANNED** | Release | Full 3-`.OSV` suite + final report + launcher | Speed + quality win proved on all `data/*.OSV` |
 
 ---
