@@ -139,7 +139,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         lambda_normal=float(args.lambda_normal),
         lambda_aniso=float(args.lambda_aniso),
         visdom_min_views=int(args.visdom_min_views),
-        pose_refine_lr=float(args.pose_refine_lr),
+        pose_refine_lr=(
+            float(args.pose_refine_lr)
+            if args.pose_refine_lr is not None
+            else (1e-4 if args.camera_mode == "single_lens" else 0.0)
+        ),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         init_mode=eff_init_mode,
         sky_shell_points=int(args.sky_shell_points),
@@ -532,7 +536,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--work-res", type=int, default=None, help="Optional override working resolution")
     p_run.add_argument("--valid-frac", type=float, default=0.975, help="Active fisheye circle radius fraction (default: 0.975)")
     p_run.add_argument("--with-ut", action=argparse.BooleanOptionalAction, default=False, help="Enable 3DGUT eval3d fisheye + radial distortion; requires --pose-refine-lr 0 (default: False)")
-    p_run.add_argument("--pose-refine-lr", type=float, default=0.0, help="Live per-view SE(3) pose refinement LR (0 disables, default: 0.0)")
+    p_run.add_argument("--pose-refine-lr", type=float, default=None, help="Live per-view/lens SE(3) pose refinement LR (default: 1e-4 for single_lens, 0.0 otherwise)")
     p_run.add_argument("--lambda-depth", type=float, default=0.0, help="Tier-1 depth prior weight (default: 0.0)")
     p_run.add_argument("--lambda-normal", type=float, default=0.0, help="Tier-1 normal smoothness weight (default: 0.0)")
     p_run.add_argument("--lambda-aniso", type=float, default=0.003, help="Tier-1 anisotropy scale reg weight (default: 0.003)")

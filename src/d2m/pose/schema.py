@@ -43,6 +43,8 @@ class LensIntrinsics(BaseModel):
     cy: FiniteFloat
     k1: FiniteFloat = 0.0
     k2: FiniteFloat = 0.0
+    k3: FiniteFloat = 0.0
+    k4: FiniteFloat = 0.0
 
 
 class LensExtrinsic(BaseModel):
@@ -88,6 +90,10 @@ class PoseSolveStats(BaseModel):
     peak_vram_mb: NonNegFloat = 0.0
     warp_mae_before: NonNegFloat | None = None
     warp_mae_after: NonNegFloat | None = None
+    sampson_median_px: NonNegFloat | None = None
+    sampson_p90_px: NonNegFloat | None = None
+    cross_lens_overlap_px: NonNegFloat | None = None
+    cross_lens_matches: int = Field(default=0, ge=0)
 
 
 class PoseRigManifest(BaseModel):

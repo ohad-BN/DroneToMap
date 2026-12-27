@@ -18,16 +18,21 @@ from d2m.bench.schema import (
 )
 from d2m.depth.model import load_depth_manifest, load_depth_npz
 from d2m.depth.scale import align_scale_to_pair_median
+from d2m.osv.drone_mask import compute_static_drone_masks, resize_mask
 from d2m.osv.schema import load_manifest
 from d2m.pose.ba import run_joint_bundle_adjustment
 from d2m.pose.features import (
     FrameFeatures,
     PairwiseEdge,
     build_multiview_tracks,
+    calibrate_initial_fov_from_equator,
+    compute_single_lens_sampson_report,
     estimate_relative_pose_bearing,
+    extract_cross_lens_equator_matches,
     extract_rootsift,
     find_loop_closure_candidates,
     match_features_mutual,
+    select_stratified_tracks,
 )
 from d2m.pose.handeye import (
     evaluate_temporal_warp_mae,
@@ -120,10 +125,43 @@ def cmd_solve(args: argparse.Namespace) -> int:
         raise RuntimeError(f"Need at least 2 keyframes to solve poses, got {n_cams}.")
 
     work_res = int(args.work_res)
-    f_init = work_res * (0.5 / np.radians(95.0))  # equidistant 190 deg FOV init
+    # 0. Static drone-body mask (prevents fuselage/prop guards from polluting RootSIFT & cross-lens ties)
+    mask_top_res: np.ndarray | None = None
+    mask_bot_res: np.ndarray | None = None
+    drone_mask_npz: Path | None = None
+    if bool(args.drone_mask) and n_cams >= 2:
+        dm_res = compute_static_drone_masks(manifest_path, out_dir=out_dir)
+        mask_top_res = resize_mask(dm_res["mask_top"], work_res, work_res)
+        mask_bot_res = resize_mask(dm_res["mask_bot"], work_res, work_res)
+        if dm_res.get("npz_path"):
+            drone_mask_npz = Path(dm_res["npz_path"])
+
+    # 0b. Data-driven initial fisheye FOV from equator overlap phase correlation
+    fov_sample_idx = np.linspace(0, n_cams - 1, min(6, n_cams), dtype=int)
+    fov_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+    for si in fov_sample_idx:
+        k = kfs[int(si)]
+        if k.front_path and k.rear_path and (src_root / k.front_path).exists() and (src_root / k.rear_path).exists():
+            im_t = cv2.imread(str(src_root / k.front_path))
+            im_b = cv2.imread(str(src_root / k.rear_path))
+            if im_t is not None and im_b is not None:
+                fov_pairs.append((im_t, im_b))
+    # Initial nominal back-to-back rig rotation (matches Avata 360 top/bottom orientation)
+    r_bt_nom = np.diag([-1.0, 1.0, -1.0]).astype(np.float32)
+    fov_init_deg, init_eq_dy = calibrate_initial_fov_from_equator(fov_pairs, r_bt_nom)
+    f_init = work_res * (0.5 / np.radians(fov_init_deg * 0.5))
     cx_init = (work_res - 1) * 0.5
     cy_init = (work_res - 1) * 0.5
-    intr_init = {"f": float(f_init), "cx": float(cx_init), "cy": float(cy_init), "k1": 0.0, "k2": 0.0}
+    intr_init = {
+        "f": float(f_init),
+        "cx": float(cx_init),
+        "cy": float(cy_init),
+        "k1": 0.0,
+        "k2": 0.0,
+        "k3": 0.0,
+        "k4": 0.0,
+    }
+    print(f"[M3] Initial FOV from equator overlap: {fov_init_deg:.2f} deg (f={f_init:.2f}, dy={init_eq_dy:.2f} px)", flush=True)
 
     # Center local ENU around keyframe 0 (avoids ~636 m float precision loss!)
     enu_origin = np.array(kfs[0].enu_pos_m, dtype=np.float64) if kfs[0].enu_pos_m else np.zeros(3)
@@ -159,9 +197,11 @@ def cmd_solve(args: argparse.Namespace) -> int:
                 continue
             im = cv2.imread(str(src_root / rel_path))
             im = cv2.resize(im, (work_res, work_res), interpolation=cv2.INTER_AREA)
+            cm = mask_top_res if lid == 0 else mask_bot_res
             uv, br, desc = extract_rootsift(
                 im, valid_frac=0.94, max_features=args.max_features,
                 f=intr_init["f"], cx=intr_init["cx"], cy=intr_init["cy"],
+                custom_mask=cm,
             )
             feats[lid].append(FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc))
             if len(uv) > 0:
@@ -235,11 +275,28 @@ def cmd_solve(args: argparse.Namespace) -> int:
     except ValueError:
         R_cb_top_init = default_top_zenith_R_cam_from_body()
 
-    # 5. Build multi-view tracks & triangulate initial 3D landmarks for BA
+    # 4b. Extract drone-masked cross-lens equator tie-points
+    r_bt_init = (R_cb_bot_init @ R_cb_top_init.T).astype(np.float32)
+    tie_idx = np.linspace(0, n_cams - 1, min(16, n_cams), dtype=int)
+    tie_pairs: list[tuple[int, np.ndarray, np.ndarray]] = []
+    for ti in tie_idx:
+        k = kfs[int(ti)]
+        if k.front_path and k.rear_path and (src_root / k.front_path).exists() and (src_root / k.rear_path).exists():
+            im_t = cv2.imread(str(src_root / k.front_path))
+            im_b = cv2.imread(str(src_root / k.rear_path))
+            if im_t is not None and im_b is not None:
+                tie_pairs.append((int(ti), im_t, im_b))
+    cross_ties = extract_cross_lens_equator_matches(
+        tie_pairs, r_bt_init, intr_init, intr_init, work_res,
+        mask_top=mask_top_res, mask_bot=mask_bot_res,
+    )
+    print(f"[M3] Cross-lens equator tie-points: {len(cross_ties)} across {len(tie_pairs)} keyframes", flush=True)
+
+    # 5. Build multi-view tracks & select stratified balanced subset for BA
     all_raw_tracks = build_multiview_tracks(edges, min_track_len=2)
-    # Prefer longest tracks (most multi-view constraints)
-    all_raw_tracks.sort(key=len, reverse=True)
-    ba_tracks = all_raw_tracks[: args.max_tracks]
+    ba_tracks = select_stratified_tracks(
+        all_raw_tracks, n_cams, max_tracks=args.max_tracks, min_obs_per_cam=args.min_obs_per_cam
+    )
 
     rig_init = DualFisheyeRig(
         torch.tensor(R_cb_top_init, dtype=torch.float64),
@@ -266,8 +323,12 @@ def cmd_solve(args: argparse.Namespace) -> int:
     )
     print(f"[M3] Triangulated {len(tri['xyz'])} BA landmarks from {len(ba_tracks)} tracks ({len(all_raw_tracks)} total).")
 
-    # 6. Two-stage Joint Visual-Inertial BA on CUDA
-    print(f"[M3] Running two-stage Joint BA on {args.device} (soft lambda_z={args.soft_height_weight})...")
+    # 6. Two-stage Joint Dual-Fisheye Rig BA with Schur-LM polish on CUDA
+    print(
+        f"[M3] Running Dual-Lens 4-Term Rig-BA (Schur-LM) on {args.device} "
+        f"(lambda_rot={args.lambda_rot}, lambda_xy={args.lambda_xy}, lambda_z={args.soft_height_weight})...",
+        flush=True,
+    )
     ba_res = run_joint_bundle_adjustment(
         R_wb_init,
         t_wb_init,
@@ -276,12 +337,19 @@ def cmd_solve(args: argparse.Namespace) -> int:
         tri["xyz"],
         tri["tracks"],
         intr_init,
+        intrinsics_top_init=intr_init,
+        intrinsics_bot_init=intr_init,
+        cross_lens_ties=cross_ties,
+        independent_intrinsics=True,
+        use_schur_lm=True,
+        lm_iters=20,
+        lambda_cross_lens=2.0,
         device=args.device,
         stage_a_iters=args.stage_a_iters,
         stage_b_iters=args.stage_b_iters,
         outlier_px=2.0,
-        lambda_rot=50.0,
-        lambda_xy=2.0,
+        lambda_rot=args.lambda_rot,
+        lambda_xy=args.lambda_xy,
         lambda_z=args.soft_height_weight,
         lbfgs_polish_iters=35,
     )
@@ -326,7 +394,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
     w2c_top_out = rig_out.world_to_cam_4x4(torch.tensor(ba_res["R_wb"]), torch.tensor(ba_res["t_wb"]), 0).numpy()
     w2c_bot_out = rig_out.world_to_cam_4x4(torch.tensor(ba_res["R_wb"]), torch.tensor(ba_res["t_wb"]), 1).numpy()
 
-    intr = ba_res["intrinsics"]
+    intr_top = ba_res.get("intrinsics_top", ba_res["intrinsics"])
+    intr_bot = ba_res.get("intrinsics_bot", ba_res["intrinsics"])
     elapsed_s = round(time.perf_counter() - t0, 3)
     st = ba_res["stats"]
 
@@ -345,8 +414,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
     pose_manifest = PoseRigManifest(
         source_manifest=str(manifest_path),
         enu_origin_m=(float(enu_origin[0]), float(enu_origin[1]), float(enu_origin[2])),
-        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, **intr),
-        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, **intr),
+        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, **intr_top),
+        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, **intr_bot),
         top_extrinsic=LensExtrinsic(lens_id=0, R_cam_from_body_3x3=_mat3_tuple(ba_res["R_cb_top"])),
         bottom_extrinsic=LensExtrinsic(
             lens_id=1,
@@ -368,9 +437,12 @@ def cmd_solve(args: argparse.Namespace) -> int:
             peak_vram_mb=st["peak_vram_mb"],
             warp_mae_before=warp_before,
             warp_mae_after=warp_after,
+            cross_lens_overlap_px=st.get("cross_lens_reproj_px"),
+            cross_lens_matches=int(st.get("cross_lens_matches", 0)),
         ),
     )
-    save_pose_manifest(pose_manifest, out_dir / "poses.json")
+    poses_json_path = out_dir / "poses.json"
+    save_pose_manifest(pose_manifest, poses_json_path)
 
     np.savez_compressed(
         out_dir / "cameras.npz",
@@ -378,9 +450,17 @@ def cmd_solve(args: argparse.Namespace) -> int:
         w2c_top=w2c_top_out,
         w2c_bot=w2c_bot_out,
         enu_origin_m=enu_origin,
-        intrinsics=np.array([intr["f"], intr["cx"], intr["cy"], intr["k1"], intr["k2"]], dtype=np.float64),
+        intrinsics=np.array([intr_bot["f"], intr_bot["cx"], intr_bot["cy"], intr_bot["k1"], intr_bot["k2"]], dtype=np.float64),
+        intrinsics_top=np.array(
+            [intr_top["f"], intr_top["cx"], intr_top["cy"], intr_top["k1"], intr_top["k2"], intr_top.get("k3", 0.0), intr_top.get("k4", 0.0)],
+            dtype=np.float64,
+        ),
+        intrinsics_bot=np.array(
+            [intr_bot["f"], intr_bot["cx"], intr_bot["cy"], intr_bot["k1"], intr_bot["k2"], intr_bot.get("k3", 0.0), intr_bot.get("k4", 0.0)],
+            dtype=np.float64,
+        ),
     )
-    # Post-BA dense colored triangulation using refined poses & intrinsics (Phase Q2)
+    # Post-BA dense colored triangulation using independent refined poses & intrinsics
     def _median_rgb_for_tracks(track_list: list[list[tuple[int, int, float, float]]]) -> np.ndarray:
         if not track_list:
             return np.zeros((0, 3), dtype=np.float32)
@@ -406,7 +486,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
         dense_tri = triangulate_tracks_midpoint(
             all_raw_tracks[: int(args.dense_landmarks_cap)],
             {0: w2c_top_out, 1: w2c_bot_out},
-            {0: intr, 1: intr},
+            {0: intr_top, 1: intr_bot},
             min_depth_m=0.3,
             max_depth_m=120.0,
             max_reproj_px=1.5,
@@ -420,6 +500,16 @@ def cmd_solve(args: argparse.Namespace) -> int:
         xyz=dense_xyz.astype(np.float32),
         rgb=dense_rgb.astype(np.float32),
     )
+
+    sampson_summary: dict[str, Any] | None = None
+    if bool(args.sampson_check):
+        sampson_summary = compute_single_lens_sampson_report(
+            manifest_path, poses_json_path, work_res=work_res, drone_mask_path=drone_mask_npz
+        )
+        pose_manifest.stats.sampson_median_px = sampson_summary["median_px"]
+        pose_manifest.stats.sampson_p90_px = sampson_summary["p90_px"]
+        save_pose_manifest(pose_manifest, poses_json_path)
+
     _save_diagnostics_plot(times_s, t_wb_init, ba_res["t_wb"], out_dir / "pose_diagnostics.png")
 
     bench = BenchmarkRecord(
@@ -436,16 +526,21 @@ def cmd_solve(args: argparse.Namespace) -> int:
             reproj_error_px=st["mean_reproj_px"],
         ),
         peak_vram_mb=st["peak_vram_mb"],
-        notes=f"IMU-seeded Joint Dual-Fisheye BA (soft lambda_z={args.soft_height_weight}), {len(loop_edges)} loop closures.",
+        notes=f"Dual-Lens 4-Term Schur-LM Rig-BA (lambda_rot={args.lambda_rot}, lambda_xy={args.lambda_xy}, lambda_z={args.soft_height_weight}), {len(loop_edges)} loops, {len(cross_ties)} cross-lens ties.",
     )
     save_benchmark(bench, out_dir / "pose_benchmark.json")
 
     print("=== d2m-pose solve complete ===")
-    print(f"Keyframes   : {n_cams} | Landmarks: {st['landmark_count']} | Loops: {len(loop_edges)}")
+    print(f"Keyframes   : {n_cams} | Landmarks: {st['landmark_count']} | Loops: {len(loop_edges)} | CrossTies: {len(cross_ties)}")
     print(f"Dense RGB   : {len(dense_xyz)} colored landmarks")
-    print(f"Reproj err  : mean={st['mean_reproj_px']} px | p95={st['p95_reproj_px']} px")
+    print(f"Reproj err  : mean={st['mean_reproj_px']} px | p95={st['p95_reproj_px']} px | cross_lens={st.get('cross_lens_reproj_px')} px")
+    if sampson_summary is not None:
+        print(f"Sampson 10c : median={sampson_summary['median_px']} px | p90={sampson_summary['p90_px']} px")
+        for cn, cs in sampson_summary["per_crop"].items():
+            print(f"  {cn:8s}  : med={cs['median_px']:.4f} px | p90={cs['p90_px']:.4f} px ({cs['pairs']} pairs)")
     print(f"Rot consist : {st['rot_consistency_deg']} deg")
-    print(f"Intrinsics  : f={intr['f']:.2f} cx={intr['cx']:.2f} cy={intr['cy']:.2f} k1={intr['k1']:.5f} k2={intr['k2']:.5f}")
+    print(f"Top intr    : f={intr_top['f']:.2f} cx={intr_top['cx']:.2f} cy={intr_top['cy']:.2f} k1={intr_top['k1']:.5f} k2={intr_top['k2']:.5f} k3={intr_top.get('k3',0):.5f} k4={intr_top.get('k4',0):.5f}")
+    print(f"Bot intr    : f={intr_bot['f']:.2f} cx={intr_bot['cx']:.2f} cy={intr_bot['cy']:.2f} k1={intr_bot['k1']:.5f} k2={intr_bot['k2']:.5f} k3={intr_bot.get('k3',0):.5f} k4={intr_bot.get('k4',0):.5f}")
     if warp_before is not None and warp_after is not None:
         print(f"Warp check  : MAE {warp_before:.3f} -> {warp_after:.3f} ({warp_after - warp_before:+.3f})")
     print(f"Elapsed     : {elapsed_s:.2f} s | Peak VRAM: {st['peak_vram_mb']:.2f} MB")
@@ -460,13 +555,18 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("manifest", type=Path)
     ps.add_argument("--depth", type=Path, default=None)
     ps.add_argument("--out", required=True, type=Path)
-    ps.add_argument("--work-res", type=int, default=768)
+    ps.add_argument("--work-res", type=int, default=1024)
     ps.add_argument("--max-features", type=int, default=3000)
-    ps.add_argument("--max-tracks", type=int, default=6000)
+    ps.add_argument("--max-tracks", type=int, default=8000)
+    ps.add_argument("--min-obs-per-cam", type=int, default=40)
     ps.add_argument("--dense-landmarks-cap", type=int, default=30000)
     ps.add_argument("--match-window", type=int, default=3)
     ps.add_argument("--loop-radius", type=float, default=5.0)
-    ps.add_argument("--soft-height-weight", type=float, default=0.1)
+    ps.add_argument("--lambda-rot", type=float, default=0.2)
+    ps.add_argument("--lambda-xy", type=float, default=0.02)
+    ps.add_argument("--soft-height-weight", type=float, default=0.02)
+    ps.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True)
+    ps.add_argument("--sampson-check", action=argparse.BooleanOptionalAction, default=True)
     ps.add_argument("--stage-a-iters", type=int, default=250)
     ps.add_argument("--stage-b-iters", type=int, default=200)
     ps.add_argument("--max-frames", type=int, default=None)

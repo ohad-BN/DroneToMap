@@ -111,6 +111,8 @@ def _unproject_kb_np(
     cy: float,
     k1: float,
     k2: float,
+    k3: float = 0.0,
+    k4: float = 0.0,
     n_iters: int = 8,
 ) -> np.ndarray:
     dx = (u - cx) / f
@@ -122,8 +124,10 @@ def _unproject_kb_np(
     for _ in range(n_iters):
         t2 = theta * theta
         t4 = t2 * t2
-        poly = theta * (1.0 + k1 * t2 + k2 * t4) - theta_d
-        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4
+        t6 = t4 * t2
+        t8 = t4 * t4
+        poly = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t6 + k4 * t8) - theta_d
+        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4 + 7.0 * k3 * t6 + 9.0 * k4 * t8
         theta -= poly / (dpoly if abs(dpoly) > 1e-6 else 1.0)
     dir_x = dx / theta_d
     dir_y = dy / theta_d
@@ -141,6 +145,8 @@ def _project_kb_np(
     cy: float,
     k1: float,
     k2: float,
+    k3: float = 0.0,
+    k4: float = 0.0,
     max_theta_rad: float = math.radians(105.0),
 ) -> tuple[float, float, bool]:
     x = float(p_c[0])
@@ -154,7 +160,8 @@ def _project_kb_np(
     if theta > max_theta_rad:
         return 0.0, 0.0, False
     t2 = theta * theta
-    theta_d = theta * (1.0 + k1 * t2 + k2 * t2 * t2)
+    t4 = t2 * t2
+    theta_d = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t4 * t2 + k4 * t4 * t4)
     if r_xy < 1e-12:
         ux = uy = 0.0
     else:
@@ -196,6 +203,7 @@ def triangulate_tracks_midpoint(
                 float(u), float(v),
                 float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
                 float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
+                float(intr.get("k3", 0.0)), float(intr.get("k4", 0.0)),
             )
 
             o_w = -(R_cw.T @ t_cw)
@@ -228,6 +236,7 @@ def triangulate_tracks_midpoint(
                 p_c,
                 float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
                 float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
+                float(intr.get("k3", 0.0)), float(intr.get("k4", 0.0)),
             )
             if not p_ok:
                 valid = False

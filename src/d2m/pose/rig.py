@@ -103,19 +103,25 @@ def project_kb(
     cy: torch.Tensor | float,
     k1: torch.Tensor | float = 0.0,
     k2: torch.Tensor | float = 0.0,
+    k3: torch.Tensor | float = 0.0,
+    k4: torch.Tensor | float = 0.0,
     *,
     max_theta_rad: float = math.radians(105.0),
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Differentiable Kannala-Brandt fisheye projection: ``theta_d = theta*(1 + k1*theta^2 + k2*theta^4)``.
+    """Differentiable 4-term Kannala-Brandt fisheye projection (OPENCV_FISHEYE).
 
+    ``theta_d = theta * (1 + k1*theta^2 + k2*theta^4 + k3*theta^6 + k4*theta^8)``.
     Returns ``(uv [..., 2], radial_dist [...], valid_mask [...])``.
     """
     x, y, z = pts_cam[..., 0], pts_cam[..., 1], pts_cam[..., 2]
     r_xy = torch.sqrt(torch.clamp(x * x + y * y, min=1e-24))
     radial = torch.sqrt(torch.clamp(x * x + y * y + z * z, min=1e-24))
     theta = torch.atan2(r_xy, z)
-    theta2 = theta * theta
-    theta_d = theta * (1.0 + k1 * theta2 + k2 * (theta2 * theta2))
+    t2 = theta * theta
+    t4 = t2 * t2
+    t6 = t4 * t2
+    t8 = t4 * t4
+    theta_d = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t6 + k4 * t8)
 
     on_axis = r_xy < 1e-12
     safe_rxy = torch.where(on_axis, torch.ones_like(r_xy), r_xy)
@@ -137,10 +143,12 @@ def unproject_kb(
     cy: torch.Tensor | float,
     k1: torch.Tensor | float = 0.0,
     k2: torch.Tensor | float = 0.0,
+    k3: torch.Tensor | float = 0.0,
+    k4: torch.Tensor | float = 0.0,
     *,
     n_iters: int = 8,
 ) -> torch.Tensor:
-    """Invert Kannala-Brandt fisheye projection via Newton-Raphson to unit bearing vectors ``[..., 3]``."""
+    """Invert 4-term Kannala-Brandt projection via Newton-Raphson to unit bearing vectors ``[..., 3]``."""
     dx = (uv[..., 0] - cx) / f
     dy = (uv[..., 1] - cy) / f
     theta_d = torch.sqrt(torch.clamp(dx * dx + dy * dy, min=1e-24))
@@ -150,8 +158,10 @@ def unproject_kb(
     for _ in range(n_iters):
         t2 = theta * theta
         t4 = t2 * t2
-        poly = theta * (1.0 + k1 * t2 + k2 * t4) - theta_d
-        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4
+        t6 = t4 * t2
+        t8 = t4 * t4
+        poly = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t6 + k4 * t8) - theta_d
+        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4 + 7.0 * k3 * t6 + 9.0 * k4 * t8
         theta = theta - poly / torch.where(dpoly.abs() > 1e-6, dpoly, torch.ones_like(dpoly))
 
     safe_td = torch.where(on_axis, torch.ones_like(theta_d), theta_d)

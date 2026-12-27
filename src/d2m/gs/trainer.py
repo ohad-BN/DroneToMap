@@ -694,10 +694,18 @@ class TemporalFisheyeGSTrainer:
             pose_opt: torch.optim.Optimizer | None = None
             pose_lr_init = float(cfg.pose_refine_lr)
             pose_view_idx: dict[tuple[int, int], int] = {}
+            is_single_lens_10 = len(getattr(dataset, "view_names", ())) == 10
             if pose_lr_init > 0.0:
-                pose_view_idx = {v: i for i, v in enumerate(train_views)}
+                if is_single_lens_10:
+                    phys_keys = sorted({(int(kf), 0 if int(cid) < 5 else 1) for kf, cid in train_views})
+                    key_to_i = {pk: i for i, pk in enumerate(phys_keys)}
+                    pose_view_idx = {v: key_to_i[(int(v[0]), 0 if int(v[1]) < 5 else 1)] for v in train_views}
+                    n_pose_params = len(phys_keys)
+                else:
+                    pose_view_idx = {v: i for i, v in enumerate(train_views)}
+                    n_pose_params = len(train_views)
                 pose_deltas_param = nn.Parameter(
-                    torch.zeros(len(train_views), 6, device=self.device, dtype=torch.float32)
+                    torch.zeros(n_pose_params, 6, device=self.device, dtype=torch.float32)
                 )
                 pose_opt = torch.optim.Adam([pose_deltas_param], lr=pose_lr_init, eps=1e-15)
             exp_a_param: nn.Parameter | None = None

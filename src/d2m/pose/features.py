@@ -46,8 +46,11 @@ def extract_rootsift(
     cy: float | None = None,
     k1: float = 0.0,
     k2: float = 0.0,
+    k3: float = 0.0,
+    k4: float = 0.0,
+    custom_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract RootSIFT keypoints strictly inside the active fisheye circle.
+    """Extract RootSIFT keypoints strictly inside the active fisheye circle (and optional mask).
 
     Returns ``(uv [K, 2], bearings [K, 3], descriptors [K, 128])``.
     """
@@ -58,6 +61,11 @@ def extract_rootsift(
     )
     h, w = gray.shape[:2]
     mask_bool = active_circle_mask(w, h, valid_frac=valid_frac)
+    if custom_mask is not None:
+        cm = np.asarray(custom_mask, dtype=bool)
+        if cm.shape != (h, w):
+            cm = cv2.resize(cm.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+        mask_bool = mask_bool & cm
     mask_u8 = (mask_bool.astype(np.uint8)) * 255
 
     sift = cv2.SIFT_create(nfeatures=max_features)
@@ -78,7 +86,7 @@ def extract_rootsift(
     cx_v = (w - 1) * 0.5 if cx is None else cx
     cy_v = (h - 1) * 0.5 if cy is None else cy
     with torch.no_grad():
-        bearings_t = unproject_kb(torch.from_numpy(uv).double(), f, cx_v, cy_v, k1, k2)
+        bearings_t = unproject_kb(torch.from_numpy(uv).double(), f, cx_v, cy_v, k1, k2, k3, k4)
     bearings = bearings_t.numpy().astype(np.float32)
     return uv, bearings, desc_root
 
@@ -264,3 +272,371 @@ def build_multiview_tracks(
         if not collision and len(obs) >= min_track_len:
             tracks.append(obs)
     return tracks
+
+
+def select_stratified_tracks(
+    all_tracks: list[list[tuple[int, int, float, float]]],
+    n_cams: int,
+    *,
+    max_tracks: int = 8000,
+    min_obs_per_cam: int = 40,
+) -> list[list[tuple[int, int, float, float]]]:
+    """Select up to *max_tracks* longest tracks while guaranteeing balanced coverage per keyframe."""
+    if not all_tracks or max_tracks <= 0:
+        return []
+    ordered = sorted(all_tracks, key=len, reverse=True)
+    counts = [0] * max(0, int(n_cams))
+    chosen: list[list[tuple[int, int, float, float]]] = []
+    chosen_idx: set[int] = set()
+
+    # Pass 1: prioritize tracks touching under-observed keyframes.
+    for idx, tr in enumerate(ordered):
+        if len(chosen) >= max_tracks:
+            break
+        if any(0 <= int(kf) < n_cams and counts[int(kf)] < min_obs_per_cam for kf, _lid, _u, _v in tr):
+            chosen.append(tr)
+            chosen_idx.add(idx)
+            for kf, _lid, _u, _v in tr:
+                ki = int(kf)
+                if 0 <= ki < n_cams:
+                    counts[ki] += 1
+
+    # Pass 2: fill remaining budget with longest remaining tracks.
+    if len(chosen) < max_tracks:
+        for idx, tr in enumerate(ordered):
+            if len(chosen) >= max_tracks:
+                break
+            if idx not in chosen_idx:
+                chosen.append(tr)
+    return chosen
+
+
+def _kb4_project_np_grid(
+    dirs_lens: np.ndarray,
+    f_kb: float,
+    cx_kb: float,
+    cy_kb: float,
+    k1: float = 0.0,
+    k2: float = 0.0,
+    k3: float = 0.0,
+    k4: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    x = dirs_lens[..., 0]
+    y = dirs_lens[..., 1]
+    z = dirs_lens[..., 2]
+    r_xy = np.sqrt(x * x + y * y)
+    theta = np.arctan2(r_xy, z)
+    t2 = theta * theta
+    t4 = t2 * t2
+    th_d = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t4 * t2 + k4 * t4 * t4)
+    scale = np.where(r_xy > 1e-8, th_d / np.maximum(r_xy, 1e-8), 1.0)
+    u = (f_kb * x * scale + cx_kb).astype(np.float32)
+    v = (f_kb * y * scale + cy_kb).astype(np.float32)
+    return u, v
+
+
+_HORIZ_R_TOP = np.array(
+    [
+        [[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]],
+        [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+        [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]],
+        [[-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]],
+    ],
+    dtype=np.float32,
+)
+
+
+def calibrate_initial_fov_from_equator(
+    rgb_pairs: list[tuple[np.ndarray, np.ndarray]],
+    r_bot_from_top: np.ndarray,
+    *,
+    mask_top: np.ndarray | None = None,
+    mask_bot: np.ndarray | None = None,
+    fov_range: tuple[float, float] = (186.0, 204.0),
+) -> tuple[float, float]:
+    """Find initial full fisheye FOV [deg] minimizing top-vs-bottom equator shift via phase correlation.
+
+    Returns ``(best_fov_deg, median_abs_dy_px_at_1024)``.
+    """
+    if not rgb_pairs:
+        return 195.0, 0.0
+    h0, w0 = rgb_pairs[0][0].shape[:2]
+    cx0, cy0 = (w0 - 1) * 0.5, (h0 - 1) * 0.5
+    r_bt = np.asarray(r_bot_from_top, dtype=np.float32)
+
+    strip_w, strip_h = 384, 96
+    f_pin = (strip_w * 0.5) / math.tan(math.radians(46.0))
+    yy, xx = np.mgrid[0:strip_h, 0:strip_w].astype(np.float32)
+    dirs_face = np.stack(
+        [(xx - (strip_w - 1) * 0.5) / f_pin, (yy - (strip_h - 1) * 0.5) / f_pin, np.ones_like(xx)],
+        axis=-1,
+    )
+    dirs_face /= np.linalg.norm(dirs_face, axis=-1, keepdims=True)
+    dirs_top_all = [dirs_face @ _HORIZ_R_TOP[fid] for fid in range(4)]
+    dirs_bot_all = [dt @ r_bt.T for dt in dirs_top_all]
+
+    del mask_top, mask_bot  # Phase correlation uses full band MAE + shift robustly.
+
+    def _score_fov(fov_deg: float) -> tuple[float, float]:
+        f_kb = (w0 * 0.5) / math.radians(fov_deg * 0.5)
+        dys: list[float] = []
+        maes: list[float] = []
+        for fid in range(4):
+            ut, vt = _kb4_project_np_grid(dirs_top_all[fid], f_kb, cx0, cy0)
+            ub, vb = _kb4_project_np_grid(dirs_bot_all[fid], f_kb, cx0, cy0)
+            for rgb_t, rgb_b in rgb_pairs:
+                st = cv2.remap(rgb_t, ut, vt, cv2.INTER_LINEAR)
+                sb = cv2.remap(rgb_b, ub, vb, cv2.INTER_LINEAR)
+                gt = cv2.cvtColor(st, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                gb = cv2.cvtColor(sb, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                (_dx, dy), resp = cv2.phaseCorrelate(gt, gb)
+                if resp > 0.05:
+                    dys.append(abs(float(dy)) * (1024.0 / float(strip_w)))
+                maes.append(float(np.mean(np.abs(gt - gb))))
+        med_dy = float(np.median(dys)) if dys else 999.0
+        mean_mae = float(np.mean(maes)) if maes else 999.0
+        return med_dy, mean_mae
+
+    lo, hi = float(fov_range[0]), float(fov_range[1])
+    best_fov = 195.0
+    best_cost = float("inf")
+    best_dy = 999.0
+    for fov in np.arange(lo, hi + 0.01, 1.0):
+        dy, mae = _score_fov(float(fov))
+        cost = dy + 0.1 * mae
+        if cost < best_cost:
+            best_cost = cost
+            best_fov = float(fov)
+            best_dy = dy
+
+    for fov in np.arange(max(lo, best_fov - 1.0), min(hi, best_fov + 1.0) + 0.01, 0.25):
+        dy, mae = _score_fov(float(fov))
+        cost = dy + 0.1 * mae
+        if cost < best_cost:
+            best_cost = cost
+            best_fov = float(fov)
+            best_dy = dy
+
+    return round(best_fov, 3), round(best_dy, 3)
+
+
+def extract_cross_lens_equator_matches(
+    rgb_pairs_with_kf: list[tuple[int, np.ndarray, np.ndarray]],
+    r_bot_from_top: np.ndarray,
+    intr_top: dict[str, float],
+    intr_bot: dict[str, float],
+    work_res: int,
+    *,
+    mask_top: np.ndarray | None = None,
+    mask_bot: np.ndarray | None = None,
+    max_per_kf: int = 80,
+) -> list[tuple[int, float, float, float, float]]:
+    """Extract drone-masked cross-lens tie-points ``(kf_pos, u_t, v_t, u_b, v_b)`` in the equator overlap band."""
+    if not rgb_pairs_with_kf:
+        return []
+    r_bt = np.asarray(r_bot_from_top, dtype=np.float32)
+    h0, w0 = rgb_pairs_with_kf[0][1].shape[:2]
+    sx = float(w0) / float(work_res)
+    sy = float(h0) / float(work_res)
+
+    mt_s = (
+        cv2.resize(mask_top.astype(np.uint8), (w0, h0), interpolation=cv2.INTER_NEAREST) > 0
+        if mask_top is not None
+        else np.ones((h0, w0), dtype=bool)
+    )
+    mb_s = (
+        cv2.resize(mask_bot.astype(np.uint8), (w0, h0), interpolation=cv2.INTER_NEAREST) > 0
+        if mask_bot is not None
+        else np.ones((h0, w0), dtype=bool)
+    )
+
+    strip_w, strip_h = 512, 160
+    f_pin = (strip_w * 0.5) / math.tan(math.radians(46.0))
+    yy, xx = np.mgrid[0:strip_h, 0:strip_w].astype(np.float32)
+    dirs_face = np.stack(
+        [(xx - (strip_w - 1) * 0.5) / f_pin, (yy - (strip_h - 1) * 0.5) / f_pin, np.ones_like(xx)],
+        axis=-1,
+    )
+    dirs_face /= np.linalg.norm(dirs_face, axis=-1, keepdims=True)
+
+    maps_t: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    maps_b: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    for fid in range(4):
+        dt = dirs_face @ _HORIZ_R_TOP[fid]
+        db = dt @ r_bt.T
+        ut, vt = _kb4_project_np_grid(
+            dt,
+            float(intr_top["f"]) * sx,
+            float(intr_top["cx"]) * sx,
+            float(intr_top["cy"]) * sy,
+            float(intr_top.get("k1", 0.0)),
+            float(intr_top.get("k2", 0.0)),
+            float(intr_top.get("k3", 0.0)),
+            float(intr_top.get("k4", 0.0)),
+        )
+        ub, vb = _kb4_project_np_grid(
+            db,
+            float(intr_bot["f"]) * sx,
+            float(intr_bot["cx"]) * sx,
+            float(intr_bot["cy"]) * sy,
+            float(intr_bot.get("k1", 0.0)),
+            float(intr_bot.get("k2", 0.0)),
+            float(intr_bot.get("k3", 0.0)),
+            float(intr_bot.get("k4", 0.0)),
+        )
+        uti = np.clip(np.rint(ut).astype(np.int32), 0, w0 - 1)
+        vti = np.clip(np.rint(vt).astype(np.int32), 0, h0 - 1)
+        ubi = np.clip(np.rint(ub).astype(np.int32), 0, w0 - 1)
+        vbi = np.clip(np.rint(vb).astype(np.int32), 0, h0 - 1)
+        valid_t = mt_s[vti, uti] & (ut >= 0) & (ut < w0) & (vt >= 0) & (vt < h0)
+        valid_b = mb_s[vbi, ubi] & (ub >= 0) & (ub < w0) & (vb >= 0) & (vb < h0)
+        maps_t.append((ut, vt, valid_t))
+        maps_b.append((ub, vb, valid_b))
+
+    sift = cv2.SIFT_create(nfeatures=400)
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    raw_matches: list[tuple[int, float, float, float, float, float, float]] = []
+
+    for kf_pos, rgb_t, rgb_b in rgb_pairs_with_kf:
+        kf_items: list[tuple[int, float, float, float, float, float, float]] = []
+        for fid in range(4):
+            ut, vt, vmt = maps_t[fid]
+            ub, vb, vmb = maps_b[fid]
+            st = cv2.remap(rgb_t, ut, vt, cv2.INTER_LINEAR)
+            sb = cv2.remap(rgb_b, ub, vb, cv2.INTER_LINEAR)
+            gt = cv2.cvtColor(st, cv2.COLOR_BGR2GRAY)
+            gb = cv2.cvtColor(sb, cv2.COLOR_BGR2GRAY)
+            k1, d1 = sift.detectAndCompute(gt, (vmt.astype(np.uint8) * 255))
+            k2, d2 = sift.detectAndCompute(gb, (vmb.astype(np.uint8) * 255))
+            if not k1 or not k2 or d1 is None or d2 is None or len(k1) < 5 or len(k2) < 5:
+                continue
+            d1f = d1.astype(np.float32)
+            d1f /= np.maximum(d1f.sum(axis=1, keepdims=True), 1e-7)
+            d1r = np.sqrt(d1f)
+            d2f = d2.astype(np.float32)
+            d2f /= np.maximum(d2f.sum(axis=1, keepdims=True), 1e-7)
+            d2r = np.sqrt(d2f)
+            m12 = bf.knnMatch(d1r, d2r, k=2)
+            best12 = {p[0].queryIdx: p[0].trainIdx for p in m12 if len(p) == 2 and p[0].distance < 0.72 * p[1].distance}
+            m21 = bf.knnMatch(d2r, d1r, k=2)
+            for p in m21:
+                if len(p) == 2 and p[0].distance < 0.72 * p[1].distance:
+                    q2, t1 = p[0].queryIdx, p[0].trainIdx
+                    if best12.get(t1) != q2:
+                        continue
+                    x1, y1 = k1[t1].pt
+                    x2, y2 = k2[q2].pt
+                    xi1, yi1 = int(np.clip(round(x1), 0, strip_w - 1)), int(np.clip(round(y1), 0, strip_h - 1))
+                    xi2, yi2 = int(np.clip(round(x2), 0, strip_w - 1)), int(np.clip(round(y2), 0, strip_h - 1))
+                    if not (vmt[yi1, xi1] and vmb[yi2, xi2]):
+                        continue
+                    ut_w = float(ut[yi1, xi1]) / sx
+                    vt_w = float(vt[yi1, xi1]) / sy
+                    ub_w = float(ub[yi2, xi2]) / sx
+                    vb_w = float(vb[yi2, xi2]) / sy
+                    kf_items.append((int(kf_pos), ut_w, vt_w, ub_w, vb_w, x2 - x1, y2 - y1))
+        if kf_items:
+            raw_matches.extend(kf_items[:max_per_kf])
+
+    if len(raw_matches) < 6:
+        return [(a, b, c, d, e) for a, b, c, d, e, _dx, _dy in raw_matches]
+
+    dxs = np.array([m[5] for m in raw_matches], dtype=np.float64)
+    dys = np.array([m[6] for m in raw_matches], dtype=np.float64)
+    mdx, mdy = float(np.median(dxs)), float(np.median(dys))
+    kept: list[tuple[int, float, float, float, float]] = []
+    for a, b, c, d, e, dx, dy in raw_matches:
+        if abs(dx - mdx) < 12.0 and abs(dy - mdy) < 12.0:
+            kept.append((a, b, c, d, e))
+    return kept
+
+
+def compute_single_lens_sampson_report(
+    manifest_path: Path | str,
+    poses_path: Path | str,
+    *,
+    max_pairs_per_crop: int = 10,
+    work_res: int = 1024,
+    drone_mask_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Independent SIFT Sampson epipolar check across all 10 unstitched single-lens crops."""
+    from d2m.gs.single_lens_crops import CROP_NAMES, StreamingSingleLensCropDataset
+
+    ds = StreamingSingleLensCropDataset(
+        manifest_path,
+        None,
+        poses_path,
+        work_res=work_res,
+        use_drone_mask=True,
+        drone_mask_path=drone_mask_path,
+        max_cache_items=240,
+    )
+    n_kfs = len(ds._frame_indices)
+    sift = cv2.SIFT_create(nfeatures=1200)
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    K = ds.K.astype(np.float64)
+    Kinv = np.linalg.inv(K)
+
+    step_kf = 2 if n_kfs >= 6 else 1
+    stride = max(1, (n_kfs - step_kf) // max(1, max_pairs_per_crop))
+    pair_kfs = list(range(0, max(1, n_kfs - step_kf), stride))[:max_pairs_per_crop]
+
+    per_crop: dict[str, dict[str, Any]] = {}
+    all_pair_meds: list[float] = []
+    all_pair_p90s: list[float] = []
+
+    for cid in range(10):
+        cname = CROP_NAMES[cid]
+        crop_mask_u8 = ds._crop_masks_np[cid].astype(np.uint8) * 255
+        meds: list[float] = []
+        p90s: list[float] = []
+        for kf in pair_kfs:
+            kf2 = min(kf + step_kf, n_kfs - 1)
+            if kf2 <= kf:
+                continue
+            s1 = ds.get_view(kf, cid, device="cpu")
+            s2 = ds.get_view(kf2, cid, device="cpu")
+            im1 = (s1.rgb.numpy() * 255.0).clip(0, 255).astype(np.uint8)
+            im2 = (s2.rgb.numpy() * 255.0).clip(0, 255).astype(np.uint8)
+            k1, d1 = sift.detectAndCompute(cv2.cvtColor(im1, cv2.COLOR_RGB2GRAY), crop_mask_u8)
+            k2, d2 = sift.detectAndCompute(cv2.cvtColor(im2, cv2.COLOR_RGB2GRAY), crop_mask_u8)
+            if d1 is None or d2 is None or len(d1) < 20 or len(d2) < 20:
+                continue
+            ms = bf.knnMatch(d1, d2, k=2)
+            good = [p[0] for p in ms if len(p) == 2 and p[0].distance < 0.72 * p[1].distance]
+            if len(good) < 15:
+                continue
+            p1 = np.array([k1[m.queryIdx].pt for m in good], dtype=np.float64)
+            p2 = np.array([k2[m.trainIdx].pt for m in good], dtype=np.float64)
+            T1 = s1.viewmat[0].numpy().astype(np.float64)
+            T2 = s2.viewmat[0].numpy().astype(np.float64)
+            T21 = T2 @ np.linalg.inv(T1)
+            R, t = T21[:3, :3], T21[:3, 3]
+            if np.linalg.norm(t) < 0.05:
+                continue
+            tx = np.array([[0.0, -t[2], t[1]], [t[2], 0.0, -t[0]], [-t[1], t[0], 0.0]])
+            F = Kinv.T @ (tx @ R) @ Kinv
+            p1h = np.hstack([p1, np.ones((len(p1), 1))])
+            p2h = np.hstack([p2, np.ones((len(p2), 1))])
+            Fp1 = (F @ p1h.T).T
+            FTp2 = (F.T @ p2h.T).T
+            num = np.abs(np.sum(p2h * Fp1, axis=1))
+            den = np.sqrt(Fp1[:, 0] ** 2 + Fp1[:, 1] ** 2 + FTp2[:, 0] ** 2 + FTp2[:, 1] ** 2 + 1e-12)
+            err = num / den
+            _, inl = cv2.findFundamentalMat(p1, p2, cv2.FM_RANSAC, 1.5, 0.999)
+            if inl is not None and int(inl.sum()) >= 10:
+                inl_b = inl.ravel().astype(bool)
+                meds.append(float(np.median(err[inl_b])))
+                p90s.append(float(np.percentile(err[inl_b], 90)))
+        if meds:
+            cm = float(np.median(meds))
+            cp = float(np.median(p90s))
+            per_crop[cname] = {"pairs": len(meds), "median_px": round(cm, 4), "p90_px": round(cp, 4)}
+            all_pair_meds.append(cm)
+            all_pair_p90s.append(cp)
+
+    return {
+        "median_px": round(float(np.median(all_pair_meds)), 4) if all_pair_meds else None,
+        "p90_px": round(float(np.median(all_pair_p90s)), 4) if all_pair_p90s else None,
+        "per_crop": per_crop,
+    }
