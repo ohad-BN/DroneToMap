@@ -107,6 +107,29 @@ class FoveatedRenderer:
         """Switch foveated preset instantaneously without reallocating scene tensors."""
         self.config = FoveatedConfig.for_mode(mode)
 
+    def _composite_sky(
+        self,
+        rgb: torch.Tensor,
+        alpha: torch.Tensor,
+        viewmat: torch.Tensor,
+        K: torch.Tensor,
+        width: int,
+        height: int,
+    ) -> torch.Tensor:
+        if rgb.is_cuda and rgb.dtype == torch.float32:
+            from d2m.cuda_ops import fused_sky_composite, load_cuda_ops
+
+            if load_cuda_ops() is not None:
+                rays_cam = self.skybox.compute_camera_rays_cam(
+                    K, width, height, camera_model="pinhole", device=rgb.device
+                )
+                r_w2c = viewmat[0, :3, :3] if viewmat.ndim == 3 else viewmat[:3, :3]
+                return fused_sky_composite(
+                    rgb, alpha, rays_cam, r_w2c, self.skybox.faces_rgb, horizon_mask=True
+                )
+        sky_rgb = self.skybox.sample_view(viewmat, K, width, height, camera_model="pinhole", horizon_mask=True)
+        return rgb + (1.0 - alpha).unsqueeze(-1) * sky_rgb
+
     def _get_ring_color(self, device: torch.device) -> torch.Tensor:
         key = str(device)
         c = self._ring_color_cache.get(key)
@@ -173,10 +196,7 @@ class FoveatedRenderer:
                 )
                 out_rgb = renders[0, :, :, :3]
                 if self.skybox is not None:
-                    sky_rgb = self.skybox.sample_view(
-                        vm, K_full, w, h, camera_model="pinhole", horizon_mask=True
-                    )
-                    out_rgb = out_rgb + (1.0 - alpha_full[0, :, :, 0]).unsqueeze(-1) * sky_rgb
+                    out_rgb = self._composite_sky(out_rgb, alpha_full[0, :, :, 0], vm, K_full, w, h)
                 crop_box = (0, 0, w, h)
                 periph_gs = self.scene.num_gaussians
             else:
@@ -201,10 +221,7 @@ class FoveatedRenderer:
                     rasterize_mode=cfg.rasterize_mode,
                 )
                 if self.skybox is not None:
-                    sky_p = self.skybox.sample_view(
-                        vm, Kp, wp, hp, camera_model="pinhole", horizon_mask=True
-                    )
-                    rp_rgb = rp[0, :, :, :3] + (1.0 - ap[0, :, :, 0]).unsqueeze(-1) * sky_p
+                    rp_rgb = self._composite_sky(rp[0, :, :, :3], ap[0, :, :, 0], vm, Kp, wp, hp)
                     rp = rp_rgb.unsqueeze(0)
                 canvas = F.interpolate(
                     rp.permute(0, 3, 1, 2), size=(h, w), mode="bilinear", align_corners=False
@@ -246,12 +263,10 @@ class FoveatedRenderer:
                 inner_y = y0 - gy0
                 rf = rf_guard[0, inner_y : inner_y + hf, inner_x : inner_x + wf, :3]
                 if self.skybox is not None:
-                    sky_f = self.skybox.sample_view(
-                        vm, Kf_guard, gw, gh, camera_model="pinhole", horizon_mask=True
+                    rf_full = self._composite_sky(
+                        rf_guard[0, :, :, :3], af_guard[0, :, :, 0], vm, Kf_guard, gw, gh
                     )
-                    sky_inner = sky_f[inner_y : inner_y + hf, inner_x : inner_x + wf]
-                    af_inner = af_guard[0, inner_y : inner_y + hf, inner_x : inner_x + wf, 0]
-                    rf = rf + (1.0 - af_inner).unsqueeze(-1) * sky_inner
+                    rf = rf_full[inner_y : inner_y + hf, inner_x : inner_x + wf]
 
                 # 3. Smoothstep feather composite onto upsampled periphery.
                 region = canvas[y0 : y0 + hf, x0 : x0 + wf]

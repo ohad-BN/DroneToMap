@@ -432,7 +432,44 @@ class TemporalFisheyeGSTrainer:
             strategy.step_pre_backward(params, optimizers, state, step, meta)
 
         sky_reg: torch.Tensor | None = None
-        if skybox is not None:
+        exp_reg: torch.Tensor | None = None
+        used_fused_sb = False
+        if skybox is not None and pred_rgb.is_cuda and pred_rgb.dtype == torch.float32:
+            from d2m.cuda_ops import fused_sky_bilagrid, load_cuda_ops
+
+            if load_cuda_ops() is not None:
+                h_img, w_img = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+                rays_cam = skybox.compute_camera_rays_cam(
+                    sample.K, w_img, h_img,
+                    camera_model=cam_model, radial_coeffs=sample.radial,
+                    device=pred_rgb.device,
+                )
+                r_w2c = eff_viewmat[0, :3, :3] if eff_viewmat.ndim == 3 else eff_viewmat[:3, :3]
+                bg_slice = (
+                    bilagrid.grids[int(bg_key_idx)]
+                    if (bilagrid is not None and bg_key_idx is not None)
+                    else None
+                )
+                pred_rgb = fused_sky_bilagrid(
+                    pred_rgb, pred_alpha, rays_cam, r_w2c,
+                    skybox.faces_rgb, bg_slice,
+                    horizon_mask=True,
+                )
+                used_fused_sb = True
+                if skybox_opt is not None and float(self.config.skybox_tv_weight) > 0.0:
+                    sky_reg = float(self.config.skybox_tv_weight) * skybox.tv_loss()
+                if bilagrid is not None and bg_key_idx is not None and bg_opt is not None:
+                    tv_w = float(self.config.bilagrid_tv_weight)
+                    anc_w = float(self.config.bilagrid_anchor_weight)
+                    reg_terms: list[torch.Tensor] = []
+                    if tv_w > 0.0:
+                        reg_terms.append(tv_w * bilagrid.tv_loss(bg_key_idx))
+                    if anc_w > 0.0:
+                        reg_terms.append(anc_w * bilagrid.identity_anchor_loss(bg_key_idx))
+                    if reg_terms:
+                        exp_reg = sum(reg_terms)
+
+        if not used_fused_sb and skybox is not None:
             sky_rgb = skybox.sample_view(
                 eff_viewmat,
                 sample.K,
@@ -446,20 +483,19 @@ class TemporalFisheyeGSTrainer:
             if skybox_opt is not None and float(self.config.skybox_tv_weight) > 0.0:
                 sky_reg = float(self.config.skybox_tv_weight) * skybox.tv_loss()
 
-        exp_reg: torch.Tensor | None = None
-        if bilagrid is not None and bg_key_idx is not None:
+        if not used_fused_sb and bilagrid is not None and bg_key_idx is not None:
             pred_rgb = bilagrid(pred_rgb, bg_key_idx)
             if bg_opt is not None:
                 tv_w = float(self.config.bilagrid_tv_weight)
                 anc_w = float(self.config.bilagrid_anchor_weight)
-                reg_terms: list[torch.Tensor] = []
+                reg_terms = []
                 if tv_w > 0.0:
                     reg_terms.append(tv_w * bilagrid.tv_loss(bg_key_idx))
                 if anc_w > 0.0:
                     reg_terms.append(anc_w * bilagrid.identity_anchor_loss(bg_key_idx))
                 if reg_terms:
                     exp_reg = sum(reg_terms)
-        elif exp_params is not None:
+        elif not used_fused_sb and exp_params is not None:
             exp_a, exp_b = exp_params
             pred_rgb = torch.einsum("hwc,dc->hwd", pred_rgb, exp_a) + exp_b
             if exp_opt is not None:
@@ -523,8 +559,14 @@ class TemporalFisheyeGSTrainer:
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
 
         loss.backward()
+        use_masked_mcmc = False
+        if isinstance(strategy, MCMCStrategy) and params["means"].is_cuda:
+            from d2m.cuda_ops import load_cuda_ops, masked_adam_step
+
+            use_masked_mcmc = load_cuda_ops() is not None
+
         vis_mask: torch.Tensor | None = None
-        if any(isinstance(opt, SelectiveAdam) for opt in optimizers.values()):
+        if use_masked_mcmc or any(isinstance(opt, SelectiveAdam) for opt in optimizers.values()):
             n_gs = params["means"].shape[0]
             if "gaussian_ids" in meta:
                 vis_mask = torch.zeros(n_gs, dtype=torch.bool, device=params["means"].device)
@@ -537,6 +579,26 @@ class TemporalFisheyeGSTrainer:
         for opt in optimizers.values():
             if isinstance(opt, SelectiveAdam):
                 opt.step(visibility=vis_mask)
+            elif use_masked_mcmc and vis_mask is not None:
+                with torch.no_grad():
+                    for group in opt.param_groups:
+                        lr_g = float(group["lr"])
+                        b1, b2 = group["betas"]
+                        eps_g = float(group["eps"])
+                        for p in group["params"]:
+                            if p.grad is None:
+                                continue
+                            st = opt.state[p]
+                            if not st:
+                                st["step"] = torch.tensor(0.0, device=p.device, dtype=torch.float32)
+                                st["exp_avg"] = torch.zeros_like(p, memory_format=torch.contiguous_format)
+                                st["exp_avg_sq"] = torch.zeros_like(p, memory_format=torch.contiguous_format)
+                            st["step"] += 1.0
+                            step_i = int(st["step"].item())
+                            masked_adam_step(
+                                p, p.grad, st["exp_avg"], st["exp_avg_sq"], vis_mask,
+                                lr=lr_g, beta1=float(b1), beta2=float(b2), eps=eps_g, step_t=step_i,
+                            )
             else:
                 opt.step()
             opt.zero_grad(set_to_none=True)

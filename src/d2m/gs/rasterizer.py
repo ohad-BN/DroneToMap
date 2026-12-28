@@ -118,7 +118,23 @@ def ssim_score(
     mask: torch.Tensor | None = None,
     window_size: int = 11,
 ) -> torch.Tensor:
-    """Differentiable SSIM using cached separable 1D Gaussian filters (~4-5x faster than 2D conv)."""
+    """Differentiable SSIM (uses clean-room CUDA ``fused_ssim`` when available, else separable 1D conv)."""
+    if (
+        img1.is_cuda
+        and img2.is_cuda
+        and img1.dtype == torch.float32
+        and img2.dtype == torch.float32
+        and int(window_size) == 11
+    ):
+        from d2m.cuda_ops import fused_ssim_map, load_cuda_ops
+
+        if load_cuda_ops() is not None:
+            s_map = fused_ssim_map(img1, img2)
+            if mask is not None:
+                m = mask.to(dtype=s_map.dtype).unsqueeze(-1)
+                return (s_map * m).sum() / torch.clamp(m.sum() * 3.0, min=1.0)
+            return s_map.mean()
+
     x = img1.permute(2, 0, 1).unsqueeze(0)  # [1, 3, H, W]
     y = img2.permute(2, 0, 1).unsqueeze(0)
     c = x.shape[1]
