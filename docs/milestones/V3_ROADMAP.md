@@ -14,8 +14,8 @@
 **Goal:** Turn `DroneToMap(360MoreBetter)` from a passive 6DOF Gaussian Splatting viewer into a **complete, game-ready Drone Flight Simulator** inspired by **DJI Flight Simulator** and **DJI Virtual Flight** — featuring real physics (`N`/`S`/`M` modes, `yaw`/`pitch`/`roll`), Xbox controller support, real building hitboxes & voxel collisions, virtual courses & skill drills with a DJI-style OSD/HUD, and a **"Google Street View" real 360° footage inspector** — running **100% under our own `DroneToMap V2` engine**.
 
 ### Core Decisions
-1. **Stay on Our Own `DroneToMap V2` Engine (No Spirula Export for Now):**  
-   Quality on our own `V2 (M2.5)` engine is strong enough to build, test, and demo everything directly (both outdoor and indoor), with `123–339+ FPS @ 1080p` foveated rendering and low VRAM (`532–967 MB` render). We are **not** exporting through `spirula-studio`.
+1. **Stay on Our Own `DroneToMap V2` Engine (`d2m_v2`) Until Explicitly Told Otherwise:**  
+   Quality on our own `V2 (M2.5)` engine is strong enough to build, test, and demo everything directly (both outdoor and indoor), with `123–339+ FPS @ 1080p` foveated rendering and low VRAM (`532–967 MB` render). We are **not** exporting through `spirula-studio`, and **`devenav` is NOT ready** — stay 100% on `d2m_v2` until Ohad explicitly says to switch.
 2. **Engine-Agnostic Scene Bundle Contract (Seamless `devenav` Drop-In):**  
    Einav is upgrading reconstruction speed and quality (C/C++ hot paths, algorithms) on branch `devenav` in parallel. Every `V3` simulator feature talks strictly to the frozen **`scene_bundle.json`** contract (`splat.ply`, optional `skybox.npz`, `path.json`, `frames_index.json` with **`quat_wxyz`** body-to-ENU, plus auto-generated `collision_grid.bin`/`collision_meta.json`, optional `hitboxes.json`, and `course.json`). When `devenav` delivers a faster or sharper engine, **100% of `V3` transfers unchanged** with zero frontend or simulator rewrites.
 3. **Clean-Room Attribution:**  
