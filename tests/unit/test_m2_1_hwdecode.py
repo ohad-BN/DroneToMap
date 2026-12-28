@@ -55,9 +55,10 @@ def test_extract_single_stream_falls_back_to_cpu_on_cuda_failure(tmp_path: Path)
             osv, 0, [5], out_dir, work_dir, hwaccel="cuda"
         )
 
-    assert len(calls) == 2
-    assert "-hwaccel" in calls[0]
-    assert "-hwaccel" not in calls[1]
+    # 10-bit download, 8-bit download, then CPU.
+    assert len(calls) == 3
+    assert "-hwaccel" in calls[0] and "-hwaccel" in calls[1]
+    assert "-hwaccel" not in calls[2]
     assert paths == [out_dir / "frame_000005.jpg"]
     assert paths[0].is_file()
 

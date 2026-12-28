@@ -49,18 +49,28 @@ def filter_osv_inputs(paths: list[Path | str]) -> list[Path]:
     return clean
 
 
-def build_select_filter(frame_indices_1based: list[int], *, resize: int | None = None) -> str:
+def build_select_filter(
+    frame_indices_1based: list[int], *, resize: int | None = None, gpu_format: str | None = None
+) -> str:
     """Build an FFmpeg video filter string selecting exact 0-based frame indices.
 
     DJI telemetry field ``3.1.1`` is 1-based while FFmpeg ``n`` is 0-based, so ``n = frame_idx - 1``.
+    With *gpu_format* (``p010le`` for 10-bit video, ``nv12`` for 8-bit), decoded frames stay in
+    video memory and only the selected ones are downloaded.
     """
     if not frame_indices_1based:
         raise ValueError("frame_indices_1based must be non-empty.")
     uniq = sorted({int(f) for f in frame_indices_1based if int(f) >= 1})
     if not uniq:
         raise ValueError("All frame indices must be >= 1.")
-    expr = "+".join(f"eq(n\\,{f - 1})" for f in uniq)
+    # Nested groups: ffmpeg 9 rejects a flat sum of a few hundred terms as too deep.
+    terms = [f"eq(n\\,{f - 1})" for f in uniq]
+    while len(terms) > 32:
+        terms = ["(" + "+".join(terms[i : i + 32]) + ")" for i in range(0, len(terms), 32)]
+    expr = "+".join(terms)
     parts = [f"select='{expr}'"]
+    if gpu_format is not None:
+        parts.append(f"hwdownload,format={gpu_format}")
     if resize is not None:
         if resize <= 0:
             raise ValueError(f"resize must be positive, got {resize}")
@@ -78,8 +88,12 @@ def build_ffmpeg_extract_cmd(
     ffmpeg_bin: str = "ffmpeg",
     hwaccel: str = "none",
     legacy_options: bool = False,
+    frame_count: int | None = None,
 ) -> list[str]:
-    """Build argument-list FFmpeg command for exact selective raw fisheye extraction."""
+    """Build argument-list FFmpeg command for exact selective raw fisheye extraction.
+
+    *frame_count* stops decoding right after the last selected frame instead of at end of file.
+    """
     fmt = image_format.lower()
     if fmt not in ("jpg", "jpeg", "png"):
         raise ValueError(f"Unsupported image_format '{image_format}'. Expected 'jpg' or 'png'.")
@@ -93,7 +107,7 @@ def build_ffmpeg_extract_cmd(
         "-y",
     ]
     if hw == "cuda":
-        cmd.extend(["-hwaccel", "cuda"])
+        cmd.extend(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"])
     cmd.extend([
         "-i", str(osv_path),
         "-map", f"0:{stream_idx}",
@@ -103,6 +117,8 @@ def build_ffmpeg_extract_cmd(
             else ["-/filter:v", str(filter_script_path), "-fps_mode", "passthrough"]
         ),
     ])
+    if frame_count is not None:
+        cmd.extend(["-frames:v", str(int(frame_count))])
     if fmt in ("jpg", "jpeg"):
         cmd.extend(["-q:v", "2"])
     cmd.append(str(out_pattern))
@@ -144,12 +160,13 @@ def _extract_single_stream(
     stage_dir.mkdir(parents=True, exist_ok=True)
 
     filter_script = work_dir / f"select_s{stream_idx}.vf"
-    filter_script.write_text(build_select_filter(uniq, resize=resize), encoding="utf-8")
-
     out_pattern = stage_dir / f"seq_%06d.{ext}"
     eff_hw = _resolve_hwaccel(hwaccel, ffmpeg_bin)
 
-    def _run_once(mode: str) -> subprocess.CompletedProcess[str]:
+    def _run_once(mode: str, gpu_format: str | None = None) -> subprocess.CompletedProcess[str]:
+        filter_script.write_text(
+            build_select_filter(uniq, resize=resize, gpu_format=gpu_format), encoding="utf-8"
+        )
         # ffmpeg 7 introduced "-/filter:v"; later releases dropped "-filter_script" and "-vsync".
         for legacy in (False, True):
             proc = subprocess.run(
@@ -162,6 +179,7 @@ def _extract_single_stream(
                     ffmpeg_bin=ffmpeg_bin,
                     hwaccel=mode,
                     legacy_options=legacy,
+                    frame_count=len(uniq),
                 ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -175,7 +193,9 @@ def _extract_single_stream(
         return proc
 
     try:
-        proc = _run_once(eff_hw)
+        proc = _run_once(eff_hw, "p010le" if eff_hw == "cuda" else None)
+        if proc.returncode != 0 and eff_hw == "cuda":
+            proc = _run_once("cuda", "nv12")
         if proc.returncode != 0 and eff_hw == "cuda":
             print(
                 f"[osv-extract] WARN: CUDA hwaccel failed on stream {stream_idx}; retrying on CPU.",
