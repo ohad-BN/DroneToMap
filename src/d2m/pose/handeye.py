@@ -103,72 +103,44 @@ def solve_handeye_rotation(
     }
 
 
-def _unproject_kb_np(
-    u: float,
-    v: float,
-    f: float,
-    cx: float,
-    cy: float,
-    k1: float,
-    k2: float,
-    k3: float = 0.0,
-    k4: float = 0.0,
-    n_iters: int = 8,
-) -> np.ndarray:
-    dx = (u - cx) / f
-    dy = (v - cy) / f
-    theta_d = math.hypot(dx, dy)
-    if theta_d < 1e-12:
-        return np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    theta = theta_d
+def _intrinsics_table(intrinsics_by_lens: dict[int, dict[str, float]], lens: np.ndarray) -> np.ndarray:
+    """``[N, 7]`` rows ``(f, cx, cy, k1, k2, k3, k4)`` for each entry of *lens*."""
+    table = np.zeros((max(intrinsics_by_lens) + 1, 7), dtype=np.float64)
+    for lid, intr in intrinsics_by_lens.items():
+        table[lid] = [float(intr.get(k, 0.0)) for k in ("f", "cx", "cy", "k1", "k2", "k3", "k4")]
+    return table[lens]
+
+
+def _unproject_kb_np(uv: np.ndarray, intr: np.ndarray, n_iters: int = 8) -> np.ndarray:
+    """Unit rays ``[N, 3]`` of pixels *uv* ``[N, 2]`` with per-row intrinsics ``[N, 7]``."""
+    f, cx, cy, k1, k2, k3, k4 = intr.T
+    dx, dy = (uv[:, 0] - cx) / f, (uv[:, 1] - cy) / f
+    theta_d = np.hypot(dx, dy)
+    theta = theta_d.copy()
     for _ in range(n_iters):
         t2 = theta * theta
-        t4 = t2 * t2
-        t6 = t4 * t2
-        t8 = t4 * t4
-        poly = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t6 + k4 * t8) - theta_d
-        dpoly = 1.0 + 3.0 * k1 * t2 + 5.0 * k2 * t4 + 7.0 * k3 * t6 + 9.0 * k4 * t8
-        theta -= poly / (dpoly if abs(dpoly) > 1e-6 else 1.0)
-    dir_x = dx / theta_d
-    dir_y = dy / theta_d
-    sin_t = math.sin(theta)
-    cos_t = math.cos(theta)
-    rx, ry, rz = sin_t * dir_x, sin_t * dir_y, cos_t
-    inv_n = 1.0 / max(math.sqrt(rx * rx + ry * ry + rz * rz), 1e-12)
-    return np.array([rx * inv_n, ry * inv_n, rz * inv_n], dtype=np.float64)
+        poly = theta * (1.0 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4)))) - theta_d
+        slope = 1.0 + t2 * (3.0 * k1 + t2 * (5.0 * k2 + t2 * (7.0 * k3 + t2 * 9.0 * k4)))
+        theta -= poly / np.where(np.abs(slope) > 1e-6, slope, 1.0)
+    centre = theta_d < 1e-12
+    scale = np.where(centre, 0.0, np.sin(theta) / np.where(centre, 1.0, theta_d))
+    rays = np.stack([scale * dx, scale * dy, np.where(centre, 1.0, np.cos(theta))], axis=1)
+    return rays / np.maximum(np.linalg.norm(rays, axis=1, keepdims=True), 1e-12)
 
 
 def _project_kb_np(
-    p_c: np.ndarray,
-    f: float,
-    cx: float,
-    cy: float,
-    k1: float,
-    k2: float,
-    k3: float = 0.0,
-    k4: float = 0.0,
-    max_theta_rad: float = math.radians(105.0),
-) -> tuple[float, float, bool]:
-    x = float(p_c[0])
-    y = float(p_c[1])
-    z = float(p_c[2])
-    r_xy = math.hypot(x, y)
-    radial = math.sqrt(x * x + y * y + z * z)
-    if not math.isfinite(radial) or radial <= 1e-4:
-        return 0.0, 0.0, False
-    theta = math.atan2(r_xy, z)
-    if theta > max_theta_rad:
-        return 0.0, 0.0, False
+    p_c: np.ndarray, intr: np.ndarray, max_theta_rad: float = math.radians(105.0)
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels ``[N, 2]`` of camera-space points and whether each lies in the lens's field of view."""
+    f, cx, cy, k1, k2, k3, k4 = intr.T
+    r_xy = np.hypot(p_c[:, 0], p_c[:, 1])
+    radial = np.linalg.norm(p_c, axis=1)
+    theta = np.arctan2(r_xy, p_c[:, 2])
+    ok = np.isfinite(radial) & (radial > 1e-4) & (theta <= max_theta_rad)
     t2 = theta * theta
-    t4 = t2 * t2
-    theta_d = theta * (1.0 + k1 * t2 + k2 * t4 + k3 * t4 * t2 + k4 * t4 * t4)
-    if r_xy < 1e-12:
-        ux = uy = 0.0
-    else:
-        ux = x / r_xy
-        uy = y / r_xy
-    rad_px = f * theta_d
-    return cx + rad_px * ux, cy + rad_px * uy, True
+    theta_d = theta * (1.0 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4))))
+    scale = np.where(r_xy < 1e-12, 0.0, f * theta_d / np.where(r_xy < 1e-12, 1.0, r_xy))
+    return np.stack([cx + scale * p_c[:, 0], cy + scale * p_c[:, 1]], axis=1), ok
 
 
 def triangulate_tracks_midpoint(
@@ -182,111 +154,64 @@ def triangulate_tracks_midpoint(
     min_parallax_deg: float = 0.0,
 ) -> dict[str, Any]:
     """Closed-form multi-view ray-midpoint triangulation with depth & reprojection culling."""
-    landmarks_xyz: list[np.ndarray] = []
-    landmarks_reproj: list[float] = []
-    landmarks_obs_count: list[int] = []
-    kept_tracks: list[list[tuple[int, int, float, float]]] = []
+    lengths = np.array([len(tr) for tr in tracks], dtype=np.int64)
+    if not len(tracks) or not lengths.min():
+        tracks = [tr for tr in tracks if tr]
+        lengths = lengths[lengths > 0]
+    if not tracks:
+        return {
+            "xyz": np.zeros((0, 3), dtype=np.float64),
+            "reproj_err_px": np.zeros((0,), dtype=np.float64),
+            "obs_count": np.zeros((0,), dtype=np.int32),
+            "tracks": [],
+        }
+    obs = np.array([o for tr in tracks for o in tr], dtype=np.float64)
+    kf, lens, uv = obs[:, 0].astype(np.int64), obs[:, 1].astype(np.int64), obs[:, 2:4]
+    start = np.concatenate([[0], np.cumsum(lengths)[:-1]])
+    owner = np.repeat(np.arange(len(tracks)), lengths)
 
-    eye3 = np.eye(3, dtype=np.float64)
+    rot = np.empty((len(obs), 3, 3), dtype=np.float64)
+    trans = np.empty((len(obs), 3), dtype=np.float64)
+    for lid, w2c in w2c_by_lens.items():
+        sel = lens == lid
+        rot[sel], trans[sel] = w2c[kf[sel], :3, :3], w2c[kf[sel], :3, 3]
+    intr = _intrinsics_table(intrinsics_by_lens, lens)
 
-    for tr in tracks:
-        A = np.zeros((3, 3), dtype=np.float64)
-        b = np.zeros(3, dtype=np.float64)
-        obs_cams: list[tuple[np.ndarray, np.ndarray, dict[str, float], float, float]] = []
+    centres = -np.einsum("nji,nj->ni", rot, trans)
+    rays = np.einsum("nji,nj->ni", rot, _unproject_kb_np(uv, intr))
+    rays /= np.maximum(np.linalg.norm(rays, axis=1, keepdims=True), 1e-12)
+    proj = np.eye(3) - rays[:, :, None] * rays[:, None, :]
+    a = np.add.reduceat(proj, start, axis=0)
+    b = np.add.reduceat(np.einsum("nij,nj->ni", proj, centres), start, axis=0)
+    # A is symmetric and positive semi-definite, so its eigenvalues give the condition number.
+    eig = np.linalg.eigvalsh(a)
+    valid = eig[:, 0] * 1e6 >= eig[:, 2]
+    a[~valid] = np.eye(3)
+    xyz = np.linalg.solve(a, b[:, :, None])[:, :, 0]
 
-        for kf_pos, lens_id, u, v in tr:
-            T_cw = w2c_by_lens[lens_id][kf_pos]
-            R_cw = T_cw[:3, :3]
-            t_cw = T_cw[:3, 3]
-            intr = intrinsics_by_lens[lens_id]
+    p_c = np.einsum("nij,nj->ni", rot, xyz[owner]) + trans
+    dist = np.linalg.norm(p_c, axis=1)
+    uv_hat, in_view = _project_kb_np(p_c, intr)
+    err = np.hypot(*(uv_hat - uv).T)
+    good = in_view & (dist >= min_depth_m) & (dist <= max_depth_m) & (err <= max_reproj_px)
+    valid &= np.logical_and.reduceat(good, start)
 
-            ray_c = _unproject_kb_np(
-                float(u), float(v),
-                float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
-                float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
-                float(intr.get("k3", 0.0)), float(intr.get("k4", 0.0)),
-            )
+    if min_parallax_deg > 0.0:
+        # Reject a track only when all its ray pairs are narrower than min_parallax_deg.
+        to_point = xyz[owner] - centres
+        to_point /= np.maximum(np.linalg.norm(to_point, axis=1, keepdims=True), 1e-9)
+        limit = math.cos(math.radians(float(min_parallax_deg)))
+        for n in np.unique(lengths[valid & (lengths >= 2)]):
+            idx = np.flatnonzero(valid & (lengths == n))
+            v = to_point[start[idx][:, None] + np.arange(n)]
+            valid[idx] = np.einsum("tik,tjk->tij", v, v).min(axis=(1, 2)) <= limit
 
-            o_w = -(R_cw.T @ t_cw)
-            d_w = R_cw.T @ ray_c
-            d_w = d_w / max(float(np.linalg.norm(d_w)), 1e-12)
-            P = eye3 - np.outer(d_w, d_w)
-            A += P
-            b += P @ o_w
-            obs_cams.append((R_cw, t_cw, intr, float(u), float(v)))
-
-        cond = float(np.linalg.cond(A))
-        if not math.isfinite(cond) or cond > 1e6:
-            continue
-        try:
-            X = np.linalg.solve(A, b)
-        except np.linalg.LinAlgError:
-            continue
-        if not np.all(np.isfinite(X)):
-            continue
-
-        errs: list[float] = []
-        valid = True
-        unit_vecs: list[np.ndarray] = []
-        for R_cw, t_cw, intr, u, v in obs_cams:
-            p_c = R_cw @ X + t_cw
-            dist = float(np.linalg.norm(p_c))
-            if dist < min_depth_m or dist > max_depth_m:
-                valid = False
-                break
-            up, vp, p_ok = _project_kb_np(
-                p_c,
-                float(intr["f"]), float(intr["cx"]), float(intr["cy"]),
-                float(intr.get("k1", 0.0)), float(intr.get("k2", 0.0)),
-                float(intr.get("k3", 0.0)), float(intr.get("k4", 0.0)),
-            )
-            if not p_ok:
-                valid = False
-                break
-            err = math.hypot(up - u, vp - v)
-            if err > max_reproj_px:
-                valid = False
-                break
-            errs.append(err)
-            if min_parallax_deg > 0.0:
-                o_w = -(R_cw.T @ t_cw)
-                vec = X - o_w
-                vn = float(np.linalg.norm(vec))
-                if vn > 1e-9:
-                    unit_vecs.append(vec / vn)
-
-        if valid and min_parallax_deg > 0.0 and len(unit_vecs) >= 2:
-            cos_thresh = math.cos(math.radians(float(min_parallax_deg)))
-            # Reject track only when all ray pairs are narrower than min_parallax_deg.
-            min_cos = 1.0
-            for i_u in range(len(unit_vecs)):
-                for j_u in range(i_u + 1, len(unit_vecs)):
-                    c = float(np.dot(unit_vecs[i_u], unit_vecs[j_u]))
-                    if c < min_cos:
-                        min_cos = c
-            if min_cos > cos_thresh:
-                valid = False
-
-        if valid and errs:
-            landmarks_xyz.append(X)
-            landmarks_reproj.append(float(np.mean(errs)))
-            landmarks_obs_count.append(len(tr))
-            kept_tracks.append(tr)
-
-    if landmarks_xyz:
-        xyz = np.vstack(landmarks_xyz).astype(np.float64)
-        reproj = np.asarray(landmarks_reproj, dtype=np.float64)
-        counts = np.asarray(landmarks_obs_count, dtype=np.int32)
-    else:
-        xyz = np.zeros((0, 3), dtype=np.float64)
-        reproj = np.zeros((0,), dtype=np.float64)
-        counts = np.zeros((0,), dtype=np.int32)
-
+    keep = np.flatnonzero(valid)
     return {
-        "xyz": xyz,
-        "reproj_err_px": reproj,
-        "obs_count": counts,
-        "tracks": kept_tracks,
+        "xyz": xyz[keep],
+        "reproj_err_px": (np.add.reduceat(err, start) / lengths)[keep],
+        "obs_count": lengths[keep].astype(np.int32),
+        "tracks": [tracks[i] for i in keep],
     }
 
 

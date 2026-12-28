@@ -22,6 +22,10 @@ def test_pose_solve_dense_seed_defaults() -> None:
 def test_triangulate_tracks_midpoint_parallax_filter() -> None:
     intr = {"f": 300.0, "cx": 512.0, "cy": 512.0, "k1": 0.0, "k2": 0.0}
 
+    def project(T: np.ndarray, p: np.ndarray) -> tuple[float, float, bool]:
+        uv, ok = _project_kb_np((T[:3, :3] @ p + T[:3, 3])[None], np.array([[300.0, 512.0, 512.0, 0.0, 0.0, 0.0, 0.0]]))
+        return float(uv[0, 0]), float(uv[0, 1]), bool(ok[0])
+
     # Camera 0 at origin, camera 1 shifted by 1.0 m on X (wide parallax for close point)
     T0 = np.eye(4, dtype=np.float64)
     T1 = np.eye(4, dtype=np.float64)
@@ -29,14 +33,14 @@ def test_triangulate_tracks_midpoint_parallax_filter() -> None:
 
     # Wide-parallax point at (0.5, 0.0, 5.0) -> ~11.4 deg parallax
     p_wide = np.array([0.5, 0.0, 5.0], dtype=np.float64)
-    u0w, v0w, ok0w = _project_kb_np(T0[:3, :3] @ p_wide + T0[:3, 3], 300.0, 512.0, 512.0, 0.0, 0.0)
-    u1w, v1w, ok1w = _project_kb_np(T1[:3, :3] @ p_wide + T1[:3, 3], 300.0, 512.0, 512.0, 0.0, 0.0)
+    u0w, v0w, ok0w = project(T0, p_wide)
+    u1w, v1w, ok1w = project(T1, p_wide)
     assert ok0w and ok1w
 
     # Narrow-parallax point at (0.5, 0.0, 90.0) -> ~0.64 deg parallax (< 1.5 deg)
     p_narrow = np.array([0.5, 0.0, 90.0], dtype=np.float64)
-    u0n, v0n, ok0n = _project_kb_np(T0[:3, :3] @ p_narrow + T0[:3, 3], 300.0, 512.0, 512.0, 0.0, 0.0)
-    u1n, v1n, ok1n = _project_kb_np(T1[:3, :3] @ p_narrow + T1[:3, 3], 300.0, 512.0, 512.0, 0.0, 0.0)
+    u0n, v0n, ok0n = project(T0, p_narrow)
+    u1n, v1n, ok1n = project(T1, p_narrow)
     assert ok0n and ok1n
 
     tracks = [
