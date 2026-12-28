@@ -254,6 +254,13 @@ class StreamingSingleLensCropDataset:
             dirs_lens = dirs_crop @ self._R_crops[cid]
             f_kb, cx_kb, cy_kb, k1, k2, k3, k4 = intr_top if lid == 0 else intr_bot
             u, v, theta = _project_kb4_grid(dirs_lens, f_kb, cx_kb, cy_kb, k1, k2, k3, k4)
+            factory = self.cameras.factory_top if lid == 0 else self.cameras.factory_bot
+            if factory is not None:
+                # Rays past the usable circle are masked below; clamp them to keep the inversion defined.
+                u_raw, v_raw = factory.ideal_to_raw(u, v, w0)
+                usable = theta <= max_th_rad
+                u = np.where(usable, u_raw, -1.0).astype(np.float32)
+                v = np.where(usable, v_raw, -1.0).astype(np.float32)
             self._maps.append(cv2.convertMaps(u, v, cv2.CV_16SC2))
 
             lens_mask_full = m_top_full if lid == 0 else m_bot_full

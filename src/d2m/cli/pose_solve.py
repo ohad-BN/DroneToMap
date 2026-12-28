@@ -19,8 +19,10 @@ from d2m.bench.schema import (
 from d2m.depth.model import load_depth_manifest, load_depth_npz
 from d2m.depth.scale import align_scale_to_pair_median
 from d2m.osv.drone_mask import compute_static_drone_masks, resize_mask
-from d2m.osv.schema import load_manifest
+from d2m.osv.factory_calib import read_factory_calibration
+from d2m.osv.schema import OSVManifest, load_manifest
 from d2m.pose.ba import run_joint_bundle_adjustment
+from d2m.pose.factory_lens import FactoryLens
 from d2m.pose.features import (
     FrameFeatures,
     PairwiseEdge,
@@ -45,6 +47,7 @@ from d2m.pose.rig import (
     default_bottom_nadir_R_cam_from_body,
     default_top_zenith_R_cam_from_body,
     quat_wxyz_to_rotmat,
+    unproject_kb,
 )
 from d2m.pose.schema import (
     LensExtrinsic,
@@ -112,6 +115,18 @@ def _save_diagnostics_plot(
     return True
 
 
+def resolve_factory_lenses(m1: OSVManifest) -> tuple[FactoryLens, FactoryLens] | None:
+    """Factory lenses from the manifest, or from the source .OSV for manifests extracted before they were saved."""
+    pair = (m1.calibration.top, m1.calibration.bottom)
+    if pair[0] is None or pair[1] is None:
+        src = Path(m1.source_files[0].path) if m1.source_files else None
+        read = read_factory_calibration(src, m1.streams.cam_meta_idx) if src is not None and src.is_file() else None
+        if read is None:
+            return None
+        pair = read
+    return FactoryLens(pair[0]), FactoryLens(pair[1])
+
+
 def cmd_solve(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     manifest_path = Path(args.manifest).resolve()
@@ -136,6 +151,11 @@ def cmd_solve(args: argparse.Namespace) -> int:
         mask_bot_res = resize_mask(dm_res["mask_bot"], work_res, work_res)
         if dm_res.get("npz_path"):
             drone_mask_npz = Path(dm_res["npz_path"])
+
+    factory = resolve_factory_lenses(m1) if bool(args.factory_calibration) else None
+    if bool(args.factory_calibration) and factory is None:
+        raise RuntimeError("No factory calibration in the manifest or the source .OSV; run without --factory-calibration.")
+    fac_top, fac_bot = factory if factory is not None else (None, None)
 
     # 0b. Data-driven initial fisheye FOV from equator overlap phase correlation
     fov_sample_idx = np.linspace(0, n_cams - 1, min(6, n_cams), dtype=int)
@@ -163,6 +183,14 @@ def cmd_solve(args: argparse.Namespace) -> int:
         "k4": 0.0,
     }
     print(f"[M3] Initial FOV from equator overlap: {fov_init_deg:.2f} deg (f={f_init:.2f}, dy={init_eq_dy:.2f} px)", flush=True)
+    intr_init_top = fac_top.base_intrinsics(work_res) if fac_top is not None else intr_init
+    intr_init_bot = fac_bot.base_intrinsics(work_res) if fac_bot is not None else intr_init
+    optimize_intrinsics = factory is None or bool(args.refine_factory_calibration)
+    print(
+        "[M3] Lens calibration: "
+        + ("self-calibrated" if factory is None else "factory (.OSV)" + (" + refinement" if optimize_intrinsics else "")),
+        flush=True,
+    )
 
     # Center local ENU around keyframe 0 (avoids ~636 m float precision loss!)
     enu_origin = np.array(kfs[0].enu_pos_m, dtype=np.float64) if kfs[0].enu_pos_m else np.zeros(3)
@@ -199,15 +227,19 @@ def cmd_solve(args: argparse.Namespace) -> int:
             im = cv2.imread(str(src_root / rel_path))
             im = cv2.resize(im, (work_res, work_res), interpolation=cv2.INTER_AREA)
             cm = mask_top_res if lid == 0 else mask_bot_res
-            uv, br, desc = extract_rootsift(
-                im, valid_frac=0.94, max_features=args.max_features,
-                f=intr_init["f"], cx=intr_init["cx"], cy=intr_init["cy"],
-                custom_mask=cm,
+            intr_lens = intr_init_top if lid == 0 else intr_init_bot
+            uv_raw, br, desc = extract_rootsift(
+                im, valid_frac=0.94, max_features=args.max_features, custom_mask=cm, **intr_lens
             )
+            uv = uv_raw
+            fac_lens = fac_top if lid == 0 else fac_bot
+            if fac_lens is not None and len(uv_raw) > 0:
+                uv = np.stack(fac_lens.raw_to_ideal(uv_raw[:, 0], uv_raw[:, 1], work_res), axis=1).astype(np.float32)
+                br = unproject_kb(torch.from_numpy(uv).double(), **intr_lens).numpy().astype(np.float32)
             feats[lid].append(FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc))
             if len(uv) > 0:
-                ui = np.clip(np.rint(uv[:, 0]).astype(np.int32), 0, work_res - 1)
-                vi = np.clip(np.rint(uv[:, 1]).astype(np.int32), 0, work_res - 1)
+                ui = np.clip(np.rint(uv_raw[:, 0]).astype(np.int32), 0, work_res - 1)
+                vi = np.clip(np.rint(uv_raw[:, 1]).astype(np.int32), 0, work_res - 1)
                 # BGR uint8 -> RGB float32 in [0, 1]
                 rgb_pts = im[vi, ui, ::-1].astype(np.float32) * (1.0 / 255.0)
                 uv_rgb_map[(kf_pos, lid)] = {
@@ -288,8 +320,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
             if im_t is not None and im_b is not None:
                 tie_pairs.append((int(ti), im_t, im_b))
     cross_ties = extract_cross_lens_equator_matches(
-        tie_pairs, r_bt_init, intr_init, intr_init, work_res,
+        tie_pairs, r_bt_init, intr_init_top, intr_init_bot, work_res,
         mask_top=mask_top_res, mask_bot=mask_bot_res,
+        factory_top=fac_top, factory_bot=fac_bot,
     )
     print(f"[M3] Cross-lens equator tie-points: {len(cross_ties)} across {len(tie_pairs)} keyframes", flush=True)
 
@@ -317,7 +350,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
     tri = triangulate_tracks_midpoint(
         ba_tracks,
         {0: w2c_top_init, 1: w2c_bot_init},
-        {0: intr_init, 1: intr_init},
+        {0: intr_init_top, 1: intr_init_bot},
         min_depth_m=0.3,
         max_depth_m=120.0,
         max_reproj_px=20.0,
@@ -338,8 +371,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
         tri["xyz"],
         tri["tracks"],
         intr_init,
-        intrinsics_top_init=intr_init,
-        intrinsics_bot_init=intr_init,
+        intrinsics_top_init=intr_init_top,
+        intrinsics_bot_init=intr_init_bot,
+        optimize_intrinsics=optimize_intrinsics,
         cross_lens_ties=cross_ties,
         independent_intrinsics=True,
         use_schur_lm=True,
@@ -415,8 +449,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
     pose_manifest = PoseRigManifest(
         source_manifest=str(manifest_path),
         enu_origin_m=(float(enu_origin[0]), float(enu_origin[1]), float(enu_origin[2])),
-        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, **intr_top),
-        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, **intr_bot),
+        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, factory=fac_top.params if fac_top else None, **intr_top),
+        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, factory=fac_bot.params if fac_bot else None, **intr_bot),
         top_extrinsic=LensExtrinsic(lens_id=0, R_cam_from_body_3x3=_mat3_tuple(ba_res["R_cb_top"])),
         bottom_extrinsic=LensExtrinsic(
             lens_id=1,
@@ -567,6 +601,14 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--lambda-xy", type=float, default=0.02)
     ps.add_argument("--soft-height-weight", type=float, default=0.02)
     ps.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True)
+    ps.add_argument(
+        "--factory-calibration", action=argparse.BooleanOptionalAction, default=False,
+        help="Use the lens calibration DJI stores in the .OSV instead of self-calibrating (default: False)",
+    )
+    ps.add_argument(
+        "--refine-factory-calibration", action=argparse.BooleanOptionalAction, default=False,
+        help="With --factory-calibration, let bundle adjustment adjust it (default: False)",
+    )
     ps.add_argument("--sampson-check", action=argparse.BooleanOptionalAction, default=True)
     ps.add_argument("--stage-a-iters", type=int, default=250)
     ps.add_argument("--stage-b-iters", type=int, default=200)

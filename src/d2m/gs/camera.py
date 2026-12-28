@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from d2m.pose.factory_lens import FactoryLens
 from d2m.pose.rig import active_circle_mask
 from d2m.pose.schema import load_pose_manifest
 
@@ -28,6 +29,9 @@ class FisheyeCameraSet:
     K_bot: np.ndarray | None = None          # [3, 3] float32 independent bottom lens
     radial_top: np.ndarray | None = None     # [4] float32 (k1, k2, k3, k4)
     radial_bot: np.ndarray | None = None     # [4] float32 (k1, k2, k3, k4)
+    # Exact raw-pixel models; without them K_* / radial_* describe the raw frames directly.
+    factory_top: FactoryLens | None = None
+    factory_bot: FactoryLens | None = None
 
     def __post_init__(self) -> None:
         if self.K_top is None:
@@ -90,4 +94,6 @@ def load_fisheye_cameras(poses_json: Path | str, *, cameras_npz: Path | str | No
         K_bot=K_bot,
         radial_top=radial_top,
         radial_bot=radial_bot,
+        factory_top=FactoryLens(intr_top.factory) if intr_top.factory is not None else None,
+        factory_bot=FactoryLens(intr_bot.factory) if intr_bot.factory is not None else None,
     )

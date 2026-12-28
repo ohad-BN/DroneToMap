@@ -9,6 +9,7 @@ import cv2  # type: ignore
 import numpy as np
 import torch
 
+from d2m.pose.factory_lens import FactoryLens
 from d2m.pose.rig import active_circle_mask, scale_principal_point, unproject_kb
 
 
@@ -455,8 +456,13 @@ def extract_cross_lens_equator_matches(
     mask_top: np.ndarray | None = None,
     mask_bot: np.ndarray | None = None,
     max_per_kf: int = 80,
+    factory_top: FactoryLens | None = None,
+    factory_bot: FactoryLens | None = None,
 ) -> list[tuple[int, float, float, float, float]]:
-    """Extract drone-masked cross-lens tie-points ``(kf_pos, u_t, v_t, u_b, v_b)`` in the equator overlap band."""
+    """Extract drone-masked cross-lens tie-points ``(kf_pos, u_t, v_t, u_b, v_b)`` in the equator overlap band.
+
+    With factory lenses the images are sampled at raw pixels while the returned points are ideal pixels.
+    """
     if not rgb_pairs_with_kf:
         return []
     r_bt = np.asarray(r_bot_from_top, dtype=np.float32)
@@ -486,6 +492,7 @@ def extract_cross_lens_equator_matches(
 
     maps_t: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     maps_b: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    ideal_maps: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     for fid in range(4):
         dt = dirs_face @ _HORIZ_R_TOP[fid]
         db = dt @ r_bt.T
@@ -509,6 +516,11 @@ def extract_cross_lens_equator_matches(
             float(intr_bot.get("k3", 0.0)),
             float(intr_bot.get("k4", 0.0)),
         )
+        ideal_maps.append((ut, vt, ub, vb))
+        if factory_top is not None:
+            ut, vt = (m.astype(np.float32) for m in factory_top.ideal_to_raw(ut, vt, w0))
+        if factory_bot is not None:
+            ub, vb = (m.astype(np.float32) for m in factory_bot.ideal_to_raw(ub, vb, w0))
         uti = np.clip(np.rint(ut).astype(np.int32), 0, w0 - 1)
         vti = np.clip(np.rint(vt).astype(np.int32), 0, h0 - 1)
         ubi = np.clip(np.rint(ub).astype(np.int32), 0, w0 - 1)
@@ -555,10 +567,11 @@ def extract_cross_lens_equator_matches(
                     xi2, yi2 = int(np.clip(round(x2), 0, strip_w - 1)), int(np.clip(round(y2), 0, strip_h - 1))
                     if not (vmt[yi1, xi1] and vmb[yi2, xi2]):
                         continue
-                    ut_w = scale_principal_point(ut[yi1, xi1], 1.0 / sx)
-                    vt_w = scale_principal_point(vt[yi1, xi1], 1.0 / sy)
-                    ub_w = scale_principal_point(ub[yi2, xi2], 1.0 / sx)
-                    vb_w = scale_principal_point(vb[yi2, xi2], 1.0 / sy)
+                    uti_f, vti_f, ubi_f, vbi_f = ideal_maps[fid]
+                    ut_w = scale_principal_point(uti_f[yi1, xi1], 1.0 / sx)
+                    vt_w = scale_principal_point(vti_f[yi1, xi1], 1.0 / sy)
+                    ub_w = scale_principal_point(ubi_f[yi2, xi2], 1.0 / sx)
+                    vb_w = scale_principal_point(vbi_f[yi2, xi2], 1.0 / sy)
                     kf_items.append((int(kf_pos), ut_w, vt_w, ub_w, vb_w, x2 - x1, y2 - y1))
         if kf_items:
             raw_matches.extend(kf_items[:max_per_kf])

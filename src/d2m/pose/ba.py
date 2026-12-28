@@ -186,7 +186,7 @@ def _run_schur_lm_polish(
         else:
             p_g = 6 + 7
     else:
-        p_g = 3  # only d_omega_bot
+        p_g = 6  # calibrated lenses: only d_omega_bot and t_lr
 
     p_pose = 6 * n_cams
     p_c = p_pose + p_g
@@ -280,9 +280,9 @@ def _run_schur_lm_polish(
         tie_r = _cross_lens_res(R_cb_b_c, t_lr_c, it_c, ib_c)
         if tie_r is not None:
             c_tie = lambda_cross_lens * _huber_cost_scalar(tie_r, huber_delta_px)
-        c_reg = 0.0
+        c_tlr = 0.5 * 1e4 * float((t_lr_c * t_lr_c).sum().item())
+        c_reg = c_tlr
         if optimize_intrinsics:
-            c_tlr = 0.5 * 1e4 * float((t_lr_c * t_lr_c).sum().item())
             if independent_intrinsics:
                 c_reg = c_tlr + 0.5 * (
                     1e-2 * float(((it_c[1] - intr_t0[1]) ** 2 + (it_c[2] - intr_t0[2]) ** 2).item())
@@ -314,9 +314,9 @@ def _run_schur_lm_polish(
         dg: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         R_cb_b_n = so3_exp(dg[0:3]) @ R_cb_b_c
-        if not optimize_intrinsics:
-            return R_cb_b_n, t_lr_c, it_c, ib_c
         t_lr_n = t_lr_c + dg[3:6]
+        if not optimize_intrinsics:
+            return R_cb_b_n, t_lr_n, it_c, ib_c
         if independent_intrinsics:
             return R_cb_b_n, t_lr_n, it_c + dg[6:13], ib_c + dg[13:20]
         it_n = it_c + dg[6:13]
@@ -357,15 +357,15 @@ def _run_schur_lm_polish(
         is_top_f = (~is_bot).to(dtype)[:, None, None]
         X_cb_nobias = X_c - torch.where(is_bot[:, None], cur_t_lr[None], torch.zeros(3, dtype=dtype, device=dev)[None])
         J_omega_bot = -(J_xc @ _skew_batch(X_cb_nobias)) * is_bot_f
+        J_tlr = J_xc * is_bot_f
         if optimize_intrinsics:
             assert J_intr is not None
-            J_tlr = J_xc * is_bot_f
             if independent_intrinsics:
                 J_glob = torch.cat([J_omega_bot, J_tlr, J_intr * is_top_f, J_intr * is_bot_f], dim=-1)
             else:
                 J_glob = torch.cat([J_omega_bot, J_tlr, J_intr], dim=-1)
         else:
-            J_glob = J_omega_bot
+            J_glob = torch.cat([J_omega_bot, J_tlr], dim=-1)
 
         # Weight residuals & Jacobians by sqrt(Huber weight)
         Jw_p = J_pose * sw[:, None, None]
@@ -510,10 +510,10 @@ def _run_schur_lm_polish(
             g_S[p_pose:] += torch.einsum("kci,kc->i", Jt_w, rt_w)
 
         # Soft conditioning on t_lr, principal point & higher-order k3, k4 (matches _total_cost c_reg)
+        for d in range(3):
+            H_S[p_pose + 3 + d, p_pose + 3 + d] += 1e4
+            g_S[p_pose + 3 + d] += 1e4 * cur_t_lr[d]
         if optimize_intrinsics:
-            for d in range(3):
-                H_S[p_pose + 3 + d, p_pose + 3 + d] += 1e4
-                g_S[p_pose + 3 + d] += 1e4 * cur_t_lr[d]
             if independent_intrinsics:
                 for off, vec_c, vec_0 in ((6, cur_it, intr_t0), (13, cur_ib, intr_b0)):
                     H_S[p_pose + off + 1, p_pose + off + 1] += 1e-2
