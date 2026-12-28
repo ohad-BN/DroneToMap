@@ -2,7 +2,8 @@
 
 > **Audience:** AI coding/planning agents and developers working on branch `devohad` (referred to as `ohaddev` in notes).  
 > **Language:** English (canonical technical specification).  
-> **Status:** Drafted from professor feedback — ready for Phase 0 validation & phased execution.  
+> **Status:** Phase 0 Indoor Test **COMPLETE** (`run-v2_indoor_0006_150_210`: `21.55 / 22.91 dB`, `SSIM 0.8013`, `1,651 MB` VRAM, `208.2 FPS @ 1080p`). **Engine Decision:** Staying 100% on our own `DroneToMap V2` engine (no `spirula-studio` export for now) while preserving the frozen Scene Bundle Contract (`quat_wxyz` body-to-ENU) so Einav's `devenav` upgrades drop in transparently.  
+> **Authoritative Execution Roadmap:** [docs/milestones/V3_ROADMAP.md](milestones/V3_ROADMAP.md) (`M3.1`–`M3.6`).  
 > **Related Docs:** [PROJECT_BRIEF.md](PROJECT_BRIEF.md) · [ROADMAP.md](ROADMAP.md) · [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md) · [V2_BENCHMARK_REPORT.md](V2_BENCHMARK_REPORT.md)
 
 ---
