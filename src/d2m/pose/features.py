@@ -9,7 +9,7 @@ import cv2  # type: ignore
 import numpy as np
 import torch
 
-from d2m.pose.rig import active_circle_mask, unproject_kb
+from d2m.pose.rig import active_circle_mask, scale_principal_point, unproject_kb
 
 
 @dataclass
@@ -311,6 +311,31 @@ def select_stratified_tracks(
     return chosen
 
 
+def select_balanced_tracks(
+    all_tracks: list[list[tuple[int, int, float, float]]],
+    max_tracks: int,
+) -> list[list[tuple[int, int, float, float]]]:
+    """Cap *all_tracks* fairly across every ``(first keyframe, lens)`` bucket, longest tracks first.
+
+    Tracks arrive grouped by lens and time, so a plain ``[:max_tracks]`` slice drops the whole
+    top lens and the end of long flights.
+    """
+    if max_tracks <= 0:
+        return []
+    if len(all_tracks) <= max_tracks:
+        return list(all_tracks)
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for idx, tr in enumerate(all_tracks):
+        kf, lens = min((int(o[0]), int(o[1])) for o in tr)
+        buckets.setdefault((kf, lens), []).append(idx)
+    ranked: list[tuple[int, int, int]] = []
+    for idxs in buckets.values():
+        idxs.sort(key=lambda i: (-len(all_tracks[i]), i))
+        ranked.extend((rank, -len(all_tracks[i]), i) for rank, i in enumerate(idxs))
+    ranked.sort()
+    return [all_tracks[i] for _rank, _neg_len, i in ranked[:max_tracks]]
+
+
 def _kb4_project_np_grid(
     dirs_lens: np.ndarray,
     f_kb: float,
@@ -467,8 +492,8 @@ def extract_cross_lens_equator_matches(
         ut, vt = _kb4_project_np_grid(
             dt,
             float(intr_top["f"]) * sx,
-            float(intr_top["cx"]) * sx,
-            float(intr_top["cy"]) * sy,
+            scale_principal_point(intr_top["cx"], sx),
+            scale_principal_point(intr_top["cy"], sy),
             float(intr_top.get("k1", 0.0)),
             float(intr_top.get("k2", 0.0)),
             float(intr_top.get("k3", 0.0)),
@@ -477,8 +502,8 @@ def extract_cross_lens_equator_matches(
         ub, vb = _kb4_project_np_grid(
             db,
             float(intr_bot["f"]) * sx,
-            float(intr_bot["cx"]) * sx,
-            float(intr_bot["cy"]) * sy,
+            scale_principal_point(intr_bot["cx"], sx),
+            scale_principal_point(intr_bot["cy"], sy),
             float(intr_bot.get("k1", 0.0)),
             float(intr_bot.get("k2", 0.0)),
             float(intr_bot.get("k3", 0.0)),
@@ -530,10 +555,10 @@ def extract_cross_lens_equator_matches(
                     xi2, yi2 = int(np.clip(round(x2), 0, strip_w - 1)), int(np.clip(round(y2), 0, strip_h - 1))
                     if not (vmt[yi1, xi1] and vmb[yi2, xi2]):
                         continue
-                    ut_w = float(ut[yi1, xi1]) / sx
-                    vt_w = float(vt[yi1, xi1]) / sy
-                    ub_w = float(ub[yi2, xi2]) / sx
-                    vb_w = float(vb[yi2, xi2]) / sy
+                    ut_w = scale_principal_point(ut[yi1, xi1], 1.0 / sx)
+                    vt_w = scale_principal_point(vt[yi1, xi1], 1.0 / sy)
+                    ub_w = scale_principal_point(ub[yi2, xi2], 1.0 / sx)
+                    vb_w = scale_principal_point(vb[yi2, xi2], 1.0 / sy)
                     kf_items.append((int(kf_pos), ut_w, vt_w, ub_w, vb_w, x2 - x1, y2 - y1))
         if kf_items:
             raw_matches.extend(kf_items[:max_per_kf])

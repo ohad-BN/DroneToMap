@@ -32,6 +32,7 @@ from d2m.pose.features import (
     extract_rootsift,
     find_loop_closure_candidates,
     match_features_mutual,
+    select_balanced_tracks,
     select_stratified_tracks,
 )
 from d2m.pose.handeye import (
@@ -481,10 +482,10 @@ def cmd_solve(args: argparse.Namespace) -> int:
         return out
 
     dense_xyz = np.asarray(ba_res["landmarks_xyz"], dtype=np.float32)
-    dense_rgb = _median_rgb_for_tracks(ba_res.get("tracks", tri["tracks"][: len(dense_xyz)]))
+    dense_rgb = _median_rgb_for_tracks([tri["tracks"][int(i)] for i in ba_res["landmark_ids"]])
     if int(args.dense_landmarks_cap) > 0 and len(all_raw_tracks) > 0:
         dense_tri = triangulate_tracks_midpoint(
-            all_raw_tracks[: int(args.dense_landmarks_cap)],
+            select_balanced_tracks(all_raw_tracks, int(args.dense_landmarks_cap)),
             {0: w2c_top_out, 1: w2c_bot_out},
             {0: intr_top, 1: intr_bot},
             min_depth_m=0.3,

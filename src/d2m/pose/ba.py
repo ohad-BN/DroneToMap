@@ -1064,6 +1064,7 @@ def run_joint_bundle_adjustment(
         "intrinsics_top": intr_top_out,
         "intrinsics_bot": intr_bot_out,
         "landmarks_xyz": lms_out[kept_lm_ids],
+        "landmark_ids": kept_lm_ids,
         "per_cam_reproj_px": per_cam_err,
         "per_cam_obs_count": per_cam_cnt,
         "stats": {

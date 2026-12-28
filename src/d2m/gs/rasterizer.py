@@ -9,6 +9,14 @@ import torch.nn.functional as F
 SH_C0 = 0.28209479177387814
 
 
+def to_gsplat_K(K: torch.Tensor) -> torch.Tensor:
+    """Convert repo intrinsics (pixel ``i`` centred at ``i``) to gsplat's (centred at ``i + 0.5``)."""
+    out = K.clone()
+    out[..., 0, 2] += 0.5
+    out[..., 1, 2] += 0.5
+    return out
+
+
 def render_fisheye(
     means: torch.Tensor,          # [N, 3]
     quats: torch.Tensor,          # [N, 4] (w, x, y, z)
@@ -34,6 +42,7 @@ def render_fisheye(
     """Render one raw fisheye view using native ``gsplat.rasterization(camera_model='fisheye')``.
 
     Returns ``(rgb [H,W,3], alpha [H,W], expected_depth [H,W] | None, meta)``.
+    *K* uses the repo convention (pixel ``i`` centred at ``i``), matching OpenCV remap grids.
     Note: ``packed=True`` is used with ``with_ut=False`` (verified fast path on gsplat 1.5.3
     supporting full gradients including ``viewmat`` for live SE(3) pose refinement). When
     ``with_ut=True`` (3DGUT), ``packed=False`` and ``with_eval3d=True`` are automatically
@@ -58,7 +67,7 @@ def render_fisheye(
         opacities=opacities,
         colors=colors,
         viewmats=viewmat,
-        Ks=K,
+        Ks=to_gsplat_K(K),
         width=width,
         height=height,
         near_plane=near_plane,

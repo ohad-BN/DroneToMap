@@ -29,6 +29,7 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
+from d2m.gs.pose_refine import summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.osv.schema import load_manifest
@@ -191,6 +192,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if args.pose_refine_lr is not None
             else (5e-5 if args.camera_mode == "single_lens" else 0.0)
         ),
+        persist_pose_refine=bool(args.persist_pose_refine),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         init_mode=eff_init_mode,
         sky_shell_points=int(args.sky_shell_points),
@@ -264,6 +266,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             flush=True,
         )
 
+        if train_res.pose_state is not None and isinstance(dataset, StreamingSingleLensCropDataset):
+            dataset.set_pose_refinement(train_res.pose_state)
         model_out = train_res.model
         if do_rw_prune:
             keep_mask, prune_report = prune_by_render_weight(
@@ -391,6 +395,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "exp_anchor_weight": float(cfg.exp_anchor_weight),
             "exp_offdiag_weight": float(cfg.exp_offdiag_weight),
         },
+        "pose_refinement": summarize_pose_state(train_res.pose_state),
         "chunking": chunking_meta,
         "train": {
             "total_iters": train_res.total_iters,
@@ -649,6 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--valid-frac", type=float, default=0.975, help="Active fisheye circle radius fraction (default: 0.975)")
     p_run.add_argument("--with-ut", action=argparse.BooleanOptionalAction, default=False, help="Enable 3DGUT eval3d fisheye + radial distortion; requires --pose-refine-lr 0 (default: False)")
     p_run.add_argument("--pose-refine-lr", type=float, default=None, help="Live per-view/lens SE(3) pose refinement LR (default: 5e-5 for single_lens, 0.0 otherwise)")
+    p_run.add_argument("--persist-pose-refine", action=argparse.BooleanOptionalAction, default=True, help="Keep refined single_lens poses for prune/polish/eval; held-out views use interpolated corrections (default: True)")
     p_run.add_argument("--lambda-depth", type=float, default=0.0, help="Tier-1 depth prior weight (default: 0.0)")
     p_run.add_argument("--lambda-normal", type=float, default=0.0, help="Tier-1 normal smoothness weight (default: 0.0)")
     p_run.add_argument("--lambda-aniso", type=float, default=None, help="Tier-1 anisotropy scale reg weight (default: 0.0005 for single_lens, 0.003 otherwise)")

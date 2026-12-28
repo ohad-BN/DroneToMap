@@ -11,6 +11,8 @@ import torch
 
 from d2m.blindspots.visdom import apply_visdom_mask_to_model, prune_by_render_weight
 from d2m.gs.init_points import GaussianModel
+from d2m.gs.pose_refine import build_refined_lens_w2c, merge_chunk_pose_states
+from d2m.gs.single_lens_crops import CROP_LENS_IDS
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig, TrainResult
 from d2m.vram import release_cuda_cache
 
@@ -326,6 +328,7 @@ class _ChunkDatasetView:
         self.train_kf_positions = list(kf_positions)
         self.train_views = [(int(p), int(cid)) for p in self.train_kf_positions for cid in range(n_views_per_kf)]
         self.eval_views = list(getattr(parent, "eval_views", []))
+        self._refined_lens_w2c: dict[tuple[int, int], np.ndarray] = {}
 
         # Filter sparse landmarks near this chunk so local capacity concentrates on local geometry.
         s_xyz = getattr(parent, "sparse_xyz", None)
@@ -344,7 +347,15 @@ class _ChunkDatasetView:
             self.sparse_xyz = s_xyz
             self.sparse_rgb = s_rgb
 
+    def set_pose_refinement(self, state: dict[str, Any] | None) -> None:
+        """Apply this chunk's own refined poses without touching the shared parent dataset."""
+        self._refined_lens_w2c = build_refined_lens_w2c(self.cameras, state) if state is not None else {}
+
     def get_view(self, kf_pos: int, view_id: int, device: str | torch.device = "cuda:0", **kwargs: Any) -> Any:
+        if self._refined_lens_w2c:
+            override = self._refined_lens_w2c.get((int(kf_pos), CROP_LENS_IDS[int(view_id)]))
+            if override is not None:
+                kwargs["lens_w2c_override"] = override
         return self.parent.get_view(kf_pos, view_id, device=device, **kwargs)
 
 
@@ -401,6 +412,7 @@ class ChunkedSingleLensTrainer:
 
         chunk_models_cpu: list[GaussianModel] = []
         chunk_exp_states: list[dict[str, Any] | None] = []
+        chunk_pose_states: list[dict[str, Any] | None] = []
         chunk_reports: list[dict[str, Any]] = []
         peak_vram_all = 0.0
         total_iters_all = 0
@@ -436,6 +448,8 @@ class ChunkedSingleLensTrainer:
             c_trainer = TemporalFisheyeGSTrainer(c_cfg, device=self.device)
             c_res = c_trainer.train(c_ds)
             c_model = c_res.model
+            if c_res.pose_state is not None:
+                c_ds.set_pose_refinement(c_res.pose_state)
             c_time_s = float(c_res.train_time_s)
             c_peak_vram = float(c_res.peak_vram_mb)
 
@@ -467,6 +481,7 @@ class ChunkedSingleLensTrainer:
 
             chunk_models_cpu.append(c_model_cpu)
             chunk_exp_states.append(c_res.exposure_state)
+            chunk_pose_states.append(c_res.pose_state)
             peak_vram_all = max(peak_vram_all, c_peak_vram)
             total_iters_all += int(c_res.total_iters)
             initial_gs_sum += int(c_res.initial_gaussians)
@@ -507,6 +522,9 @@ class ChunkedSingleLensTrainer:
 
         merged_model = merged_model.to(self.device)
         merged_exp = _merge_exposure_states(chunk_exp_states)
+        merged_pose = merge_chunk_pose_states(chunk_pose_states, [c.core_kf_positions for c in chunks])
+        if merged_pose is not None:
+            dataset.set_pose_refinement(merged_pose)
 
         if self.post_polish_iters > 0:
             pol_cfg = copy.deepcopy(self.base_config)
@@ -553,6 +571,7 @@ class ChunkedSingleLensTrainer:
             train_time_s=elapsed_total,
             peak_vram_mb=round(peak_vram_all, 2),
             exposure_state=merged_exp,
+            pose_state=merged_pose,
         )
         return ChunkedTrainResult(
             train_result=train_res,

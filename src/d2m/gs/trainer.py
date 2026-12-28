@@ -64,6 +64,7 @@ class TrainConfig:
     visdom_min_views: int = 0
     visdom_prune_at_frac: float = 0.5
     pose_refine_lr: float = 0.0
+    persist_pose_refine: bool = True
     with_ut: bool = False
     init_mode: str = "hybrid"
     sky_shell_points: int = 2_000
@@ -112,6 +113,7 @@ class TrainResult:
     peak_vram_mb: float
     visdom_pruned_count: int = 0
     exposure_state: dict[str, Any] | None = None
+    pose_state: dict[str, Any] | None = None
 
 
 def build_optimizers(
@@ -952,6 +954,12 @@ class TemporalFisheyeGSTrainer:
                     "is_single_lens_10": is_single_lens_10,
                     "camera_model": exp_cam_model,
                 }
+            pose_state_out: dict[str, Any] | None = None
+            if pose_deltas_param is not None and is_single_lens_10 and cfg.persist_pose_refine:
+                pose_state_out = {
+                    "key_to_idx": dict(key_to_i),
+                    "deltas": pose_deltas_param.detach().cpu().clone(),
+                }
             del optimizers, state
             release_cuda_cache()
 
@@ -978,6 +986,7 @@ class TemporalFisheyeGSTrainer:
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
             visdom_pruned_count=visdom_pruned_total,
             exposure_state=exposure_state_out,
+            pose_state=pose_state_out,
         )
 
     def polish_model(

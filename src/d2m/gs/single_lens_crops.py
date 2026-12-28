@@ -16,7 +16,9 @@ import torch
 from d2m.gs.camera import FisheyeCameraSet
 from d2m.gs.cubemap import _available_system_ram_bytes
 from d2m.gs.dataset import FisheyeFrameSample, StreamingFisheyeDataset
+from d2m.gs.pose_refine import build_refined_lens_w2c
 from d2m.osv.drone_mask import compute_static_drone_masks, load_drone_masks, resize_mask
+from d2m.pose.rig import scale_principal_point
 
 CROP_NAMES: tuple[str, ...] = (
     "top_up",
@@ -112,7 +114,9 @@ def _lens_intrinsics_for_raw(
     k2 = float(rad_flat[1]) if rad_flat.size > 1 else 0.0
     k3 = float(rad_flat[2]) if rad_flat.size > 2 else 0.0
     k4 = float(rad_flat[3]) if rad_flat.size > 3 else 0.0
-    return float(K[0, 0]) * sx, float(K[0, 2]) * sx, float(K[1, 2]) * sy, k1, k2, k3, k4
+    cx = scale_principal_point(K[0, 2], sx)
+    cy = scale_principal_point(K[1, 2], sy)
+    return float(K[0, 0]) * sx, cx, cy, k1, k2, k3, k4
 
 
 class StreamingSingleLensCropDataset:
@@ -265,9 +269,19 @@ class StreamingSingleLensCropDataset:
         self._nvme_cache_dir: Path | None = Path(nvme_cache_dir).resolve() if nvme_cache_dir is not None else None
         self._nvme_ready: set[tuple[int, int]] = set()
         self._w2c_crops: dict[tuple[int, int], np.ndarray] = {}
+        self._refined_lens_w2c: dict[tuple[int, int], np.ndarray] = {}
         self._dev_static: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         self._dev_masks: dict[str, list[torch.Tensor]] = {}
         self._pinned_rgb_buf: torch.Tensor | None = None
+
+    def set_pose_refinement(self, state: dict[str, Any] | None) -> None:
+        """Serve refined lens poses from now on (held-out keyframes get interpolated corrections)."""
+        self._refined_lens_w2c = (
+            build_refined_lens_w2c(self.cameras, state, interpolate_kfs=self.eval_kf_positions)
+            if state is not None
+            else {}
+        )
+        self._w2c_crops.clear()
 
     @property
     def cache_size(self) -> int:
@@ -430,6 +444,7 @@ class StreamingSingleLensCropDataset:
         device: str | torch.device = "cuda:0",
         *,
         need_depth: bool = False,
+        lens_w2c_override: np.ndarray | None = None,
     ) -> FisheyeFrameSample:
         """Return one unstitched single-lens pinhole crop with exact camera center & drone mask."""
         del need_depth
@@ -453,15 +468,20 @@ class StreamingSingleLensCropDataset:
             rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).mul_(1.0 / 255.0)
 
         wkey = (int(kf_pos), cid)
-        w2c_crop = self._w2c_crops.get(wkey)
+        w2c_crop = self._w2c_crops.get(wkey) if lens_w2c_override is None else None
         if w2c_crop is None:
             lid = CROP_LENS_IDS[cid]
-            w2c_lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
+            w2c_lens = lens_w2c_override
+            if w2c_lens is None:
+                w2c_lens = self._refined_lens_w2c.get((int(kf_pos), lid))
+            if w2c_lens is None:
+                w2c_lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
             r_crop = self._R_crops[cid]
             w2c_crop = np.eye(4, dtype=np.float32)
             w2c_crop[:3, :3] = r_crop @ w2c_lens[:3, :3]
             w2c_crop[:3, 3] = r_crop @ w2c_lens[:3, 3]
-            self._w2c_crops[wkey] = w2c_crop
+            if lens_w2c_override is None:
+                self._w2c_crops[wkey] = w2c_crop
 
         dkey = str(dev)
         static = self._dev_static.get(dkey)

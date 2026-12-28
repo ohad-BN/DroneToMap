@@ -12,7 +12,7 @@ import torch
 from d2m.depth.model import load_depth_manifest, load_depth_npz
 from d2m.gs.camera import FisheyeCameraSet, load_fisheye_cameras
 from d2m.osv.schema import load_manifest
-from d2m.pose.rig import active_circle_mask, project_kb
+from d2m.pose.rig import active_circle_mask, project_kb, scale_principal_point
 
 
 @dataclass
@@ -111,8 +111,8 @@ class StreamingFisheyeDataset:
             self.K = self.cameras.K.copy()
             self.K[0, 0] *= sx
             self.K[1, 1] *= sy
-            self.K[0, 2] *= sx
-            self.K[1, 2] *= sy
+            self.K[0, 2] = scale_principal_point(self.K[0, 2], sx)
+            self.K[1, 2] = scale_principal_point(self.K[1, 2], sy)
 
         eff_valid_frac = float(valid_frac) if valid_frac is not None else self.cameras.fov_valid_frac
         self.mask_np: np.ndarray = active_circle_mask(
