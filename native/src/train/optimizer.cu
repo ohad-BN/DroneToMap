@@ -91,7 +91,7 @@ __global__ void update(
     __shared__ float pose_sum[kThreads][6];
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     float pose[6] = {};
-    if (i < s.count) {
+    if (i < s.count && !(u.visible_only && ranks[i] < 0)) {
         const size_t row = static_cast<size_t>(i) * kGeometry;
         float* p = s.geometry + row;
         float* m = s.geometry_m + row;

@@ -18,6 +18,7 @@ struct RefineSettings {
     SplitMode mode;
     bool use_score;          // choose sources by accumulated error instead of opacity
     float score_power;
+    int state;               // Adam state after stacking: 0 zero, 1 the source's magnitudes, 2 as gsplat does
     float split_offset;      // long-axis split: child distance and sizes in units of the parent's sizes
     float split_long;
     float split_short;

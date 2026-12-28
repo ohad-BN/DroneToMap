@@ -26,9 +26,9 @@ void TrainConfig::set(const std::string& name, const std::string& value) {
 #define F(x) {#x, &x}
         F(iters), F(max_splats), F(sh_ramp), F(half_until), F(seed), F(shuffle), F(lambda_ssim), F(lr_mean), F(lr_mean_end),
         F(lr_quaternion), F(lr_scale), F(lr_opacity), F(lr_sh0), F(lr_sh_rest), F(lr_exposure), F(lr_pose), F(lr_decay),
-        F(pose_start), F(opacity_reg), F(scale_reg), F(big_scale_reg), F(aniso_reg), F(noise), F(exposure_identity),
+        F(pose_start), F(opacity_reg), F(scale_reg), F(big_scale_reg), F(aniso_reg), F(noise), F(visible_only), F(exposure_identity),
         F(exposure_offdiag), F(exposure_anchor), F(refine_start), F(refine_stop), F(refine_every), F(growth),
-        F(min_opacity), F(split), F(error_score), F(score_power), F(split_offset), F(split_long), F(split_short),
+        F(min_opacity), F(split), F(error_score), F(score_power), F(inherit_state), F(split_offset), F(split_long), F(split_short),
         F(split_opacity), F(camera_clearance), F(prune_at), F(support_steps), F(prune_views), F(support_pixels),
         F(prune_aniso), F(polish_lr_mean), F(polish_lr_mean_end),
 #undef F
@@ -312,6 +312,7 @@ private:
         u.seed = static_cast<uint32_t>(config_.seed);
         u.step = i + 1 - adam_start_;
         u.sh_degree = std::min(3, i / std::max(1, config_.sh_ramp));
+        u.visible_only = config_.visible_only != 0;
         u.track_support = config_.prune_at > 0 && !polishing && i >= config_.prune_at - config_.support_steps;
         u.support_pixels = config_.support_pixels;
         return u;
@@ -382,6 +383,7 @@ private:
             r.mode = static_cast<SplitMode>(config_.split);
             r.use_score = want_score;
             r.score_power = config_.score_power;
+            r.state = config_.inherit_state;
             r.split_offset = config_.split_offset;
             r.split_long = config_.split_long;
             r.split_short = config_.split_short;

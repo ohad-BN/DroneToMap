@@ -357,6 +357,24 @@ class StreamingSingleLensCropDataset:
         self._synthesize_keyframe_crops(int(kf_pos))
         return self._cache[key]
 
+    def write_train_crops(self, max_workers: int | None = None) -> int:
+        """Write every training crop to the NVMe cache directory; returns how many."""
+        if self._nvme_cache_dir is None:
+            raise ValueError("No nvme_cache_dir to write crops to.")
+        self._nvme_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        def write(kf_pos: int) -> int:
+            crops = self._render_keyframe_crops(kf_pos)
+            for cid, crop_u8 in crops:
+                np.save(self._nvme_crop_path(kf_pos, cid), crop_u8)
+                self._nvme_ready.add((kf_pos, cid))
+            return len(crops)
+
+        kfs = [int(kf) for kf in self.train_kf_positions]
+        workers = max(1, min(int(max_workers or min(8, os.cpu_count() or 4)), len(kfs)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return sum(ex.map(write, kfs))
+
     def preload_train_views(
         self,
         *,
@@ -403,27 +421,11 @@ class StreamingSingleLensCropDataset:
             }
 
         if self._nvme_cache_dir is not None:
-            self._nvme_cache_dir.mkdir(parents=True, exist_ok=True)
-            kfs_to_write = [int(kf) for kf in self.train_kf_positions]
-
-            def _write_kf(kf_pos: int) -> int:
-                count = 0
-                for cid, crop_u8 in self._render_keyframe_crops(kf_pos):
-                    p = self._nvme_crop_path(kf_pos, cid)
-                    np.save(p, crop_u8)
-                    count += 1
-                return count
-
-            workers = max(1, min(int(max_workers or min(8, os.cpu_count() or 4)), len(kfs_to_write)))
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                total = sum(ex.map(_write_kf, kfs_to_write))
-            for kf_pos in kfs_to_write:
-                for cid in range(10):
-                    self._nvme_ready.add((kf_pos, cid))
+            total = self.write_train_crops(max_workers)
             return {
                 "mode": "nvme_ring",
                 "preloaded": total,
-                "kfs_synthesized": len(kfs_to_write),
+                "kfs_synthesized": len(self.train_kf_positions),
                 "ram_mb": round((len(self._cache) * bytes_per_view) / (1024 ** 2), 1),
                 "nvme_mb": round((total * bytes_per_view) / (1024 ** 2), 1),
                 "elapsed_s": round(time.perf_counter() - t0, 3),

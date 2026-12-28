@@ -24,6 +24,7 @@ struct TrainConfig {
 
     float opacity_reg = 0.002f, scale_reg = 0.002f, big_scale_reg = 0.0f, aniso_reg = 0.0005f;
     float noise = 5e4f;
+    int visible_only = 0;         // update only the splats in view
     float exposure_identity = 1e-2f, exposure_offdiag = 1.0f, exposure_anchor = 0.05f;
 
     int refine_start = 500, refine_stop = 9750, refine_every = 100;
@@ -32,6 +33,7 @@ struct TrainConfig {
     int split = 0;                // SplitMode
     int error_score = 0;          // pick what to split by image error instead of opacity
     float score_power = 1.0f;
+    int inherit_state = 2;        // RefineSettings::state
     float split_offset = 0.5f, split_long = 0.6f, split_short = 0.95f, split_opacity = 0.8f;
     float camera_clearance = 0.7f;
 

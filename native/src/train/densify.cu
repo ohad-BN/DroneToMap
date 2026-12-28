@@ -37,14 +37,17 @@ Rows rows_of(SplatStore& s) {
             s.colour_step.get(), s.score.get(), s.score_weight.get()};
 }
 
-__device__ void forget(const Rows& r, int i) {
+// Restarts Adam for splat `to`, a copy of splat `from`. Its momentum always starts at zero.
+__device__ void restart(const Rows& r, int from, int to, bool inherit) {
+    const size_t gt = static_cast<size_t>(to) * kGeometry, gf = static_cast<size_t>(from) * kGeometry;
+    const size_t ct = static_cast<size_t>(to) * kColour, cf = static_cast<size_t>(from) * kColour;
     for (int k = 0; k < kGeometry; ++k) {
-        r.geometry_m[static_cast<size_t>(i) * kGeometry + k] = 0.0f;
-        r.geometry_v[static_cast<size_t>(i) * kGeometry + k] = 0.0f;
+        r.geometry_m[gt + k] = 0.0f;
+        r.geometry_v[gt + k] = inherit ? r.geometry_v[gf + k] : 0.0f;
     }
     for (int k = 0; k < kColour; ++k) {
-        r.colour_m[static_cast<size_t>(i) * kColour + k] = 0.0f;
-        r.colour_v[static_cast<size_t>(i) * kColour + k] = 0.0f;
+        r.colour_m[ct + k] = 0.0f;
+        r.colour_v[ct + k] = inherit ? r.colour_v[cf + k] : 0.0f;
     }
 }
 
@@ -63,7 +66,9 @@ __global__ void weigh(Rows r, int count, RefineSettings s, float* weights, uint8
     weights[i] = dead || !(w > 0.0f) ? 0.0f : w;
 }
 
-__global__ void draw(const double* cdf, int count, int draws, uint32_t seed, int* picks, int* uses) {
+constexpr int kRelocated = 1 << 30;  // flag in `uses`: the source of a recycled splat, not only of new ones
+
+__global__ void draw(const double* cdf, int count, int draws, uint32_t seed, int dead_count, int* picks, int* uses) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= draws) return;
     // Stratified, so the picks follow the weights closely.
@@ -76,13 +81,14 @@ __global__ void draw(const double* cdf, int count, int draws, uint32_t seed, int
     }
     picks[j] = lo;
     atomicAdd(uses + lo, 1);
+    if (j < dead_count) atomicOr(uses + lo, kRelocated);
 }
 
 // Eq. 9 of "3D Gaussian Splatting as Markov Chain Monte Carlo": n stacked copies that render like one splat.
-__global__ void stack_sources(Rows r, int count, const int* uses, float min_opacity) {
+__global__ void stack_sources(Rows r, int count, const int* uses, float min_opacity, int state) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count || uses[i] == 0) return;
-    const int n = min(uses[i] + 1, 32);
+    const int n = min((uses[i] & ~kRelocated) + 1, 32);
     float* p = r.geometry + static_cast<size_t>(i) * kGeometry;
     const float opacity = sigmoid(p[10]);
     const double o = 1.0 - pow(1.0 - static_cast<double>(opacity), 1.0 / n);
@@ -97,7 +103,7 @@ __global__ void stack_sources(Rows r, int count, const int* uses, float min_opac
     const float shrink = logf(static_cast<float>(opacity / denominator));
     for (int k = 0; k < 3; ++k) p[7 + k] += shrink;
     p[10] = logit(fminf(fmaxf(static_cast<float>(o), min_opacity), 1.0f - 1e-6f));
-    forget(r, i);
+    if (state != 2 || (uses[i] & kRelocated)) restart(r, i, i, state == 1);
 }
 
 __device__ void copy_row(const Rows& r, int from, int to) {
@@ -110,12 +116,12 @@ __device__ void copy_row(const Rows& r, int from, int to) {
     r.colour_step[to] = r.colour_step[from];
 }
 
-__global__ void copy_stacked(Rows r, const int* picks, const int* dead, int dead_count, int first_new, int draws) {
+__global__ void copy_stacked(Rows r, const int* picks, const int* dead, int dead_count, int first_new, int draws, int state) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= draws) return;
     const int to = j < dead_count ? dead[j] : first_new + (j - dead_count);
     copy_row(r, picks[j], to);
-    forget(r, to);
+    if (state != 2 || j >= dead_count) restart(r, picks[j], to, state == 1);
 }
 
 // Each pick is used once, so sources and destinations never overlap.
@@ -143,8 +149,8 @@ __global__ void split_long_axis(Rows r, const int* picks, const int* dead, int d
         p[k] += reach * rot[3 * k + axis];
         child[k] -= reach * rot[3 * k + axis];
     }
-    forget(r, from);
-    forget(r, to);
+    restart(r, from, to, s.state == 1);
+    restart(r, from, from, s.state == 1);
 }
 
 // Weighted sampling without replacement: the largest log(weight) + Gumbel noise win.
@@ -234,9 +240,9 @@ RefineResult Densifier::refine(SplatStore& s, const RefineSettings& u) {
         });
         if (!(read_one(cdf_.get() + n - 1) > 0.0)) return {0, 0};
         uses_.fill_bytes(0, n);
-        draw<<<blocks(draws), kThreads>>>(cdf_.get(), n, draws, u.seed, picks_.get(), uses_.get());
-        stack_sources<<<blocks(n), kThreads>>>(rows, n, uses_.get(), u.min_opacity);
-        copy_stacked<<<blocks(draws), kThreads>>>(rows, picks_.get(), dead_.get(), dead, n, draws);
+        draw<<<blocks(draws), kThreads>>>(cdf_.get(), n, draws, u.seed, dead, picks_.get(), uses_.get());
+        stack_sources<<<blocks(n), kThreads>>>(rows, n, uses_.get(), u.min_opacity, u.state);
+        copy_stacked<<<blocks(draws), kThreads>>>(rows, picks_.get(), dead_.get(), dead, n, draws, u.state);
         check_launch("copy_stacked");
     } else {
         keys_alt_.reserve(s.capacity);

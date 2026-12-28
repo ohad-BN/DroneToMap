@@ -16,6 +16,7 @@ struct UpdateSettings {
     uint32_t seed;
     int step;              // 1 for the first update
     int sh_degree;
+    bool visible_only;     // leave splats outside the view alone: no momentum, regularisers or noise
     bool track_support;    // count this view towards the splats it draws
     float support_pixels;  // blending weight that makes a view count
 };
