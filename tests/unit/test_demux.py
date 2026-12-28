@@ -25,16 +25,18 @@ def test_build_select_filter_rejects_empty() -> None:
 
 
 @pytest.mark.unit
-def test_build_ffmpeg_extract_cmd_uses_filter_script_and_no_stitching() -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_build_ffmpeg_extract_cmd_uses_filter_script_and_no_stitching(legacy: bool) -> None:
     cmd = build_ffmpeg_extract_cmd(
         Path(r"C:\data\flight.OSV"),
         stream_idx=1,
         filter_script_path=Path(r"C:\d2m_cache\tmp\s1.vf"),
         out_pattern=Path(r"C:\d2m_cache\tmp\seq_%06d.jpg"),
         image_format="jpg",
+        legacy_options=legacy,
     )
-    assert "-filter_script:v" in cmd
-    assert "-vsync" in cmd and "0" in cmd
+    assert ("-filter_script:v" if legacy else "-/filter:v") in cmd
+    assert ("-vsync" if legacy else "-fps_mode") in cmd
     assert "0:1" in cmd
     assert "-q:v" in cmd and "2" in cmd
     assert "v360" not in " ".join(cmd)

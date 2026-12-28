@@ -53,6 +53,7 @@ def build_ffmpeg_extract_cmd(
     *,
     image_format: str = "jpg",
     ffmpeg_bin: str = "ffmpeg",
+    legacy_options: bool = False,
 ) -> list[str]:
     """Build argument-list FFmpeg command for exact selective raw fisheye extraction."""
     fmt = image_format.lower()
@@ -65,8 +66,11 @@ def build_ffmpeg_extract_cmd(
         "-y",
         "-i", str(osv_path),
         "-map", f"0:{stream_idx}",
-        "-filter_script:v", str(filter_script_path),
-        "-vsync", "0",
+        *(
+            ["-filter_script:v", str(filter_script_path), "-vsync", "0"]
+            if legacy_options
+            else ["-/filter:v", str(filter_script_path), "-fps_mode", "passthrough"]
+        ),
     ]
     if fmt in ("jpg", "jpeg"):
         cmd.extend(["-q:v", "2"])
@@ -100,25 +104,29 @@ def _extract_single_stream(
     filter_script.write_text(build_select_filter(uniq, resize=resize), encoding="utf-8")
 
     out_pattern = stage_dir / f"seq_%06d.{ext}"
-    cmd = build_ffmpeg_extract_cmd(
-        osv_path,
-        stream_idx,
-        filter_script,
-        out_pattern,
-        image_format=ext,
-        ffmpeg_bin=ffmpeg_bin,
-    )
 
     try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-        )
+        # ffmpeg 7 introduced "-/filter:v"; later releases dropped "-filter_script" and "-vsync".
+        for legacy in (False, True):
+            proc = subprocess.run(
+                build_ffmpeg_extract_cmd(
+                    osv_path,
+                    stream_idx,
+                    filter_script,
+                    out_pattern,
+                    image_format=ext,
+                    ffmpeg_bin=ffmpeg_bin,
+                    legacy_options=legacy,
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+            if proc.returncode == 0 or "Unrecognized option" not in proc.stderr:
+                break
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg dual-fisheye extract failed on stream {stream_idx}: {proc.stderr[-600:]}")
 
