@@ -1,5 +1,5 @@
 import { Gamepad2, Navigation, OctagonAlert, RotateCcw, Sliders, X } from "lucide-react";
-import type { FlightMode, SimCameraView, StickMode } from "../api/types";
+import type { CoursePreset, FlightMode, SimCameraView, StickMode } from "../api/types";
 import type { GamepadSnapshot, InputConfig } from "../viewer/inputManager";
 import type { SimConfig, SimState } from "../viewer/flightPhysics";
 
@@ -21,6 +21,13 @@ export interface SimControlsDrawerProps {
   collisionStatus: string;
   showHitboxes: boolean;
   onToggleHitboxes: () => void;
+  coursePreset: CoursePreset;
+  showCourse: boolean;
+  showHud: boolean;
+  onCoursePresetChange: (preset: CoursePreset) => void;
+  onToggleCourse: () => void;
+  onResetCourse: () => void;
+  onToggleHud: () => void;
 }
 
 const FLIGHT_MODES: Array<{ key: FlightMode; label: string; desc: string }> = [
@@ -77,6 +84,13 @@ export function SimControlsDrawer({
   collisionStatus,
   showHitboxes,
   onToggleHitboxes,
+  coursePreset,
+  showCourse,
+  showHud,
+  onCoursePresetChange,
+  onToggleCourse,
+  onResetCourse,
+  onToggleHud,
 }: SimControlsDrawerProps) {
   if (!open) return null;
 
@@ -267,6 +281,38 @@ export function SimControlsDrawer({
           />
         </label>
         <div className="font-mono text-[10px] text-zinc-400">Collision: {collisionStatus}</div>
+
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-[11px] text-zinc-400">Virtual Course</span>
+          <div className="flex items-center gap-1.5">
+            <select
+              value={coursePreset}
+              onChange={(e) => onCoursePresetChange(e.target.value as CoursePreset)}
+              className="rounded border border-white/15 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+            >
+              <option value="path_gates">Path Gates</option>
+              <option value="hover_box">Hover Box</option>
+              <option value="slalom">Slalom</option>
+            </select>
+            <button
+              type="button"
+              onClick={onResetCourse}
+              className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200 hover:bg-white/10"
+            >
+              Reset
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-zinc-300">
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={showCourse} onChange={onToggleCourse} className="accent-cyan-400" />
+            <span>Show Course</span>
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={showHud} onChange={onToggleHud} className="accent-cyan-400" />
+            <span>DJI HUD</span>
+          </label>
+        </div>
       </div>
 
       {/* Xbox / Gamepad Live Status */}

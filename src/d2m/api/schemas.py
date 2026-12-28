@@ -257,3 +257,18 @@ class HitboxesPayload(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     coordinate_frame: Literal["ENU_right_handed_meters"] = "ENU_right_handed_meters"
     boxes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+CoursePreset = Literal["path_gates", "hover_box", "slalom", "custom"]
+
+
+class CoursePayload(BaseModel):
+    """Payload for ``GET/PUT /api/viewer/{id}/course`` (M3.4)."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    coordinate_frame: Literal["ENU_right_handed_meters"] = "ENU_right_handed_meters"
+    id: str
+    title: str
+    preset: CoursePreset = "path_gates"
+    hover_dwell_s: float = 3.0
+    gates: list[dict[str, Any]] = Field(default_factory=list)

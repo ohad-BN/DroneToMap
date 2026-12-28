@@ -382,3 +382,23 @@ export interface HitboxesFile {
   coordinate_frame: "ENU_right_handed_meters";
   boxes: HitboxItem[];
 }
+
+export type CoursePreset = "path_gates" | "hover_box" | "slalom" | "custom";
+
+export interface CourseGate {
+  id: string;
+  label: string;
+  pos: [number, number, number];
+  normal: [number, number, number];
+  radius_m: number;
+}
+
+export interface CourseFile {
+  schema_version: "1.0";
+  coordinate_frame: "ENU_right_handed_meters";
+  id: string;
+  title: string;
+  preset: CoursePreset;
+  hover_dwell_s: number;
+  gates: CourseGate[];
+}

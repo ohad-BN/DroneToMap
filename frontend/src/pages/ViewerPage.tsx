@@ -5,12 +5,15 @@ import {
   getJob,
   getViewerCollisionGrid,
   getViewerCollisionMeta,
+  getViewerCourse,
   getViewerHitboxes,
   getViewerPath,
   renderViewerSnapshot,
 } from "../api/client";
 import type {
   CameraMode,
+  CourseFile,
+  CoursePreset,
   FlightMode,
   FoveatedMode,
   JobRecord,
@@ -19,6 +22,7 @@ import type {
   ViewerMode,
   ViewerRenderRequest,
 } from "../api/types";
+import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FoveatedHud } from "../components/FoveatedHud";
 import { PlaybackDock } from "../components/PlaybackDock";
@@ -37,7 +41,8 @@ import {
   type FreeCameraState,
   type Mat4,
 } from "../viewer/cameraMath";
-import { CollisionWorld, type DebugWireBox } from "../viewer/collisionWorld";
+import { CollisionWorld, type DebugWireBox, type SixDirProbes } from "../viewer/collisionWorld";
+import { CourseEngine, type CourseProgress } from "../viewer/courseEngine";
 import {
   createSimState,
   FlightPhysicsEngine,
@@ -122,6 +127,14 @@ export function ViewerPage() {
   const [debugBoxes, setDebugBoxes] = useState<DebugWireBox[] | undefined>(undefined);
   const [hitFlash, setHitFlash] = useState(false);
 
+  // M3.4 Course & DJI HUD state
+  const [coursePreset, setCoursePreset] = useState<CoursePreset>("path_gates");
+  const [courseData, setCourseData] = useState<CourseFile | null>(null);
+  const [courseProgress, setCourseProgress] = useState<CourseProgress | null>(null);
+  const [showCourse, setShowCourse] = useState(true);
+  const [showHud, setShowHud] = useState(true);
+  const [simProbes, setSimProbes] = useState<SixDirProbes | null>(null);
+
   // Refs synced for rAF loop without re-subscribing
   const tRef = useRef(0);
   const playingRef = useRef(false);
@@ -134,6 +147,7 @@ export function ViewerPage() {
   const simEngineRef = useRef<FlightPhysicsEngine>(new FlightPhysicsEngine());
   const inputMgrRef = useRef<InputManager>(new InputManager());
   const collisionWorldRef = useRef<CollisionWorld | null>(null);
+  const courseEngineRef = useRef<CourseEngine | null>(null);
   const showHitboxesRef = useRef(false);
   const prevHitRef = useRef(false);
   const foveaRef = useRef<FoveatedMode>("off");
@@ -310,6 +324,29 @@ export function ViewerPage() {
     };
   }, [jobId]);
 
+  // M3.4: Load virtual course preset
+  useEffect(() => {
+    if (!jobId) return;
+    let active = true;
+    getViewerCourse(jobId, coursePreset)
+      .then((course) => {
+        if (!active) return;
+        setCourseData(course);
+        const ce = new CourseEngine(course);
+        courseEngineRef.current = ce;
+        setCourseProgress(ce.step(simEngineRef.current.getState().pos, simEngineRef.current.getState().pos, false, 0));
+      })
+      .catch(() => {
+        if (!active) return;
+        setCourseData(null);
+        courseEngineRef.current = null;
+        setCourseProgress(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [jobId, coursePreset]);
+
   const connectWs = useCallback(() => {
     if (!jobId) return;
     wsRef.current?.release();
@@ -408,6 +445,9 @@ export function ViewerPage() {
         if (polled.actions.toggleHitboxes) {
           setShowHitboxes((v) => !v);
         }
+        if (polled.actions.toggleCourse) {
+          setShowCourse((v) => !v);
+        }
 
         const prev = eng.getState();
         const prevPos = prev.pos;
@@ -418,6 +458,9 @@ export function ViewerPage() {
           dtS,
           cw ? (p0, p1, v, r) => cw.resolveSphere(p0, p1, v, r) : undefined
         );
+
+        const ce = courseEngineRef.current;
+        const nextProg = ce ? ce.step(prevPos, nextSt.pos, nextSt.lastHit, dtS) : null;
 
         if (nextSt.lastHit && !prevHitRef.current) {
           inputMgrRef.current.rumble(0.6, 110);
@@ -441,6 +484,8 @@ export function ViewerPage() {
           uiSyncAccum = 0;
           setSimState({ ...nextSt });
           setGamepadSnap(polled.gamepad);
+          if (nextProg) setCourseProgress(nextProg);
+          setSimProbes(cw ? cw.probeSixDirections(nextSt.pos, nextSt.yaw, 12.0) : null);
           if (showHitboxesRef.current && cw) {
             setDebugBoxes(cw.sampleNearbyWireframeBoxes(nextSt.pos, 8.0, 160));
           } else {
@@ -704,6 +749,8 @@ export function ViewerPage() {
         <FlightMap3D
           trajectory={trajectory}
           tS={tS}
+          simPos={viewerMode === "simulator" ? simState.pos : null}
+          courseGates={viewerMode === "simulator" && showCourse ? courseData?.gates : undefined}
           bannerText={
             conflictDetail
               ? "GPU busy running a pipeline job — showing interactive 3D Flight Map."
@@ -720,7 +767,7 @@ export function ViewerPage() {
         />
       )}
 
-      {/* Projected 3D route line & debug hitbox wireframe overlay */}
+      {/* Projected 3D route line, virtual course gates & debug hitbox wireframe overlay */}
       {!showMap3D && (
         <RouteOverlayCanvas
           visible={showRoute}
@@ -730,6 +777,21 @@ export function ViewerPage() {
           fovDeg={FOV_DEG}
           showDroneMarker={cameraMode !== "fpv"}
           debugBoxes={viewerMode === "simulator" && showHitboxes ? debugBoxes : undefined}
+          courseGates={viewerMode === "simulator" && showCourse ? courseData?.gates : undefined}
+          activeGateIdx={courseProgress?.activeIdx ?? 0}
+        />
+      )}
+
+      {viewerMode === "simulator" && !showMap3D && (
+        <FlightHud
+          visible={showHud}
+          simState={simState}
+          gamepad={gamepadSnap}
+          probes={simProbes}
+          courseProgress={showCourse ? courseProgress : null}
+          onInspect360={() =>
+            toast.push("info", "360° Inspector", "Pause & real 360° footage inspector arrives in M3.5.")
+          }
         />
       )}
 
@@ -850,6 +912,25 @@ export function ViewerPage() {
           collisionStatus={collisionStatus}
           showHitboxes={showHitboxes}
           onToggleHitboxes={() => setShowHitboxes((v) => !v)}
+          coursePreset={coursePreset}
+          showCourse={showCourse}
+          showHud={showHud}
+          onCoursePresetChange={setCoursePreset}
+          onToggleCourse={() => setShowCourse((v) => !v)}
+          onResetCourse={() => {
+            courseEngineRef.current?.reset();
+            if (courseEngineRef.current) {
+              setCourseProgress(
+                courseEngineRef.current.step(
+                  simEngineRef.current.getState().pos,
+                  simEngineRef.current.getState().pos,
+                  false,
+                  0
+                )
+              );
+            }
+          }}
+          onToggleHud={() => setShowHud((v) => !v)}
         />
       )}
 

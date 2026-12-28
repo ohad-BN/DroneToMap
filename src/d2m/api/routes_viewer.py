@@ -16,6 +16,8 @@ from pydantic import ValidationError
 from d2m.api.routes_jobs import collect_job_artifacts
 from d2m.api.schemas import (
     CollisionMetaResponse,
+    CoursePayload,
+    CoursePreset,
     HitboxesPayload,
     JobRecord,
     ViewerBundleResponse,
@@ -25,6 +27,7 @@ from d2m.api.schemas import (
 from d2m.api.security import PathSecurityError, reject_nan_json, sanitize_filename
 from d2m.bundle import FramesIndex, SceneBundle, load_and_validate_bundle, write_scene_bundle
 from d2m.collision.hitboxes import HitboxesFile, load_hitboxes, write_hitboxes
+from d2m.course import CourseFile, generate_course_preset, load_course, write_course
 from d2m.api.store import JobStore
 from d2m.vram import release_cuda_cache, vram_snapshot
 
@@ -461,6 +464,62 @@ def put_viewer_hitboxes(
                 run_dir / "scene_bundle.json",
             )
     return HitboxesPayload.model_validate(validated.model_dump())
+
+
+@router.get("/{job_id}/course", response_model=CoursePayload)
+def get_viewer_course(
+    request: Request,
+    job_id: str,
+    preset: CoursePreset = "path_gates",
+) -> CoursePayload:
+    """Serve ``course.json`` or auto-generate a safe preset from ``path.json`` (M3.4)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    course_path = run_dir / "course.json"
+    if preset == "custom" and course_path.is_file():
+        c = load_course(course_path)
+        return CoursePayload.model_validate(c.model_dump())
+
+    if preset == "path_gates" and course_path.is_file():
+        c = load_course(course_path)
+        if c.preset == "path_gates":
+            return CoursePayload.model_validate(c.model_dump())
+
+    path_json = run_dir / "path.json"
+    if not path_json.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No path.json or course.json found for job '{clean_id}'.",
+        )
+    path_data = json.loads(path_json.read_text(encoding="utf-8"))
+    generated = generate_course_preset(path_data, preset=preset)
+    return CoursePayload.model_validate(generated.model_dump())
+
+
+@router.put("/{job_id}/course", response_model=CoursePayload)
+def put_viewer_course(
+    request: Request,
+    job_id: str,
+    body: CoursePayload,
+) -> CoursePayload:
+    """Validate and atomically save ``course.json`` for ``job_id`` (M3.4)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    try:
+        validated = CourseFile.model_validate(body.model_dump())
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    write_course(validated, run_dir / "course.json")
+    if (run_dir / "scene_bundle.json").is_file():
+        res = load_and_validate_bundle(run_dir)
+        if res.bundle is not None:
+            write_scene_bundle(
+                res.bundle.model_copy(update={"course_json": "course.json"}),
+                run_dir / "scene_bundle.json",
+            )
+    return CoursePayload.model_validate(validated.model_dump())
 
 
 @router.get("/{job_id}/skybox")

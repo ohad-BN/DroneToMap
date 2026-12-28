@@ -11,6 +11,8 @@ import type {
   TiersResponse,
   UploadResponse,
   CollisionMeta,
+  CourseFile,
+  CoursePreset,
   HitboxesFile,
   ViewerBundleResponse,
   ViewerReleaseResponse,
@@ -256,6 +258,27 @@ export function getViewerHitboxes(
   return requestJson<HitboxesFile>(
     `/api/viewer/${encodeURIComponent(jobId)}/hitboxes`,
     { signal }
+  );
+}
+
+export function getViewerCourse(
+  jobId: string,
+  preset: CoursePreset = "path_gates",
+  signal?: AbortSignal
+): Promise<CourseFile> {
+  return requestJson<CourseFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/course?preset=${encodeURIComponent(preset)}`,
+    { signal }
+  );
+}
+
+export function putViewerCourse(
+  jobId: string,
+  course: CourseFile
+): Promise<CourseFile> {
+  return requestJson<CourseFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/course`,
+    { method: "PUT", body: JSON.stringify(course) }
   );
 }
 
