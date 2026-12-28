@@ -5,6 +5,7 @@ import json
 import math
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2  # type: ignore
 import numpy as np
@@ -12,7 +13,7 @@ import torch
 
 from d2m.gs.dataset import FisheyeFrameSample
 from d2m.gs.eval import build_eval_comparison_grid, evaluate_heldout
-from d2m.gs.export import export_path_json, export_ply, export_splat
+from d2m.gs.export import export_frames_index, export_path_json, export_ply, export_splat
 from d2m.gs.init_points import GaussianModel, rgb_to_sh0
 from d2m.gs.rasterizer import SH_C0, render_fisheye
 from d2m.pose.rig import active_circle_mask
@@ -175,6 +176,19 @@ def test_export_path_json_schema(tmp_path: Path) -> None:
     assert all(ts[i] < ts[i + 1] for i in range(len(ts) - 1))
     assert loaded["frames"][2]["frame_idx"] == 20
     assert loaded["frames"][2]["pos"] == [2.0, 0.0, 0.0]
+
+    # frames_index.json: same poses, only for frames whose two images were extracted.
+    keyframes = [
+        SimpleNamespace(frame_idx=i * 10, front_path=f"front\\f{i}.jpg", rear_path=f"rear\\f{i}.jpg" if i != 3 else None)
+        for i in range(5)
+    ]
+    export_frames_index(pm, SimpleNamespace(keyframes=keyframes), tmp_path / "frames_index.json")
+    index = json.loads((tmp_path / "frames_index.json").read_text(encoding="utf-8"))
+    assert [f["frame_id"] for f in index] == [0, 10, 20, 40]
+    assert index[2] == {
+        "frame_id": 20, "t_s": 1.0, "pos": [2.0, 0.0, 0.0], "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+        "format": "dual_fisheye", "url_front": "front/f2.jpg", "url_rear": "rear/f2.jpg",
+    }
     assert loaded["frames"][2]["quat_wxyz"] == [1.0, 0.0, 0.0, 0.0]
 
 

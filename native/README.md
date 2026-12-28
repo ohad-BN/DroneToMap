@@ -22,7 +22,9 @@ C:\d2m_cache\venv\Scripts\python.exe native/tests/bench_image_loss.py
 |---|---|
 | `include/d2m/native.h` | C interface, also used by the parity tests |
 | `src/core` | errors, CUDA helpers, device info |
-| `src/kernels` | GPU kernels |
+| `src/kernels` | image loss |
+| `src/render` | splat renderer and its gradients |
+| `src/train` | training loop, optimizer, densification, image loading |
 | `app` | the `d2m` command |
 | `tests` | parity tests against `src/d2m`, and benchmarks |
 
@@ -35,3 +37,8 @@ copied or translated here.
 | Module | Basis |
 |---|---|
 | `kernels/image_loss.cu` | SSIM: Wang et al., 2004; gradient derived in the file |
+| `render/` | 3D Gaussian Splatting: Kerbl et al., 2023; screen-space filter: Mip-Splatting, Yu et al., 2024; checked against gsplat (Apache-2.0) |
+| `train/densify.cu` | 3DGS as MCMC: Kheradmand et al., 2024; checked against gsplat's strategy |
+| `train/optimizer.cu` | Adam: Kingma and Ba, 2015; the postponed colour update is derived in the file |
+
+The work plan and its status are in [PLAN.md](PLAN.md).

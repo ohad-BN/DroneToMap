@@ -33,7 +33,7 @@ from d2m.gs.chunked import (
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
-from d2m.gs.export import export_path_json, export_ply, export_splat
+from d2m.gs.export import export_frames_index, export_path_json, export_ply, export_splat
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.skybox import DirectionalSkybox
@@ -378,6 +378,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     save_pose_state(out_dir, train_res.pose_state, dataset.cameras)
     splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
+    export_frames_index(pm, m1, out_dir / "frames_index.json")
     skybox_meta: dict[str, Any] | None = None
     if eval_skybox is not None:
         sb_npz = eval_skybox.save_npz(out_dir / "skybox.npz")

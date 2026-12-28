@@ -11,6 +11,7 @@ import torch
 
 from d2m.gs.init_points import GaussianModel
 from d2m.gs.rasterizer import SH_C0
+from d2m.osv.schema import OSVManifest
 from d2m.pose.schema import PoseRigManifest, load_pose_manifest
 
 
@@ -199,3 +200,36 @@ def export_path_json(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     return payload
+
+
+def export_frames_index(
+    pose_manifest: PoseRigManifest,
+    osv_manifest: OSVManifest,
+    out_path: Path | str,
+) -> list[dict[str, Any]]:
+    """Write ``frames_index.json``: the captured frame behind every pose of ``path.json``.
+
+    Contract: ``docs/V2_SIMULATOR_AGENDA.md`` section 4 on ``devohad``. ``quat_wxyz`` rotates drone body to ENU, and
+    the image locations are relative to the directory of the extraction manifest.
+    """
+    images = {kf.frame_idx: kf for kf in osv_manifest.keyframes}
+    frames: list[dict[str, Any]] = []
+    for p in pose_manifest.poses:
+        kf = images.get(p.frame_idx)
+        if kf is None or not kf.front_path or not kf.rear_path:
+            continue
+        frames.append(
+            {
+                "frame_id": int(p.frame_idx),
+                "t_s": float(p.t_s),
+                "pos": [float(v) for v in p.local_pos_m],
+                "quat_wxyz": [float(v) for v in p.att_wxyz],
+                "format": "dual_fisheye",
+                "url_front": Path(kf.front_path).as_posix(),
+                "url_rear": Path(kf.rear_path).as_posix(),
+            }
+        )
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(frames, indent=2, allow_nan=False), encoding="utf-8")
+    return frames
