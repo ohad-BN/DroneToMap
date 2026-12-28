@@ -247,6 +247,24 @@ def resolve_job_scene_files(store: JobStore, job: JobRecord) -> tuple[Path, Path
     return scene_path, path_json
 
 
+@router.get("/{job_id}/skybox")
+def get_viewer_skybox_preview(request: Request, job_id: str) -> Response:
+    """Serve ``skybox_equirect.png`` preview for V2 scenes (404 for V1 runs without skybox)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    try:
+        scene_path, _path_json = resolve_job_scene_files(store, job)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    png_path = scene_path.parent / "skybox_equirect.png"
+    if not png_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No skybox_equirect.png found for job '{clean_id}'.",
+        )
+    return Response(content=png_path.read_bytes(), media_type="image/png")
+
+
 @router.get("/{job_id}/path")
 def get_viewer_path(request: Request, job_id: str) -> dict[str, Any]:
     store: JobStore = request.app.state.store

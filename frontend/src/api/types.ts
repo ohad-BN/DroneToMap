@@ -17,6 +17,9 @@ export type FoveatedMode = "off" | "balanced" | "aggressive";
 export type CameraMode = "fpv" | "chase" | "overview" | "free";
 export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
 export type TierId = "quick" | "standard" | "ultra" | "ultra_plus";
+export type EngineVersion = "v1" | "v2";
+export type AppearanceMode = "none" | "affine" | "bilagrid";
+export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
 export type DatasetSource = "uploads" | "data_dir";
 
@@ -78,6 +81,8 @@ export interface TierSpec {
   max_train_kfs_120s?: number;
   chunked?: boolean;
   importance_sampling?: boolean;
+  engine_version?: EngineVersion;
+  v2_features?: string[];
 }
 
 export interface TiersResponse {
@@ -172,6 +177,10 @@ export interface JobCreateRequest {
   chunk_length_m?: number;
   chunk_overlap_kfs?: number;
   importance_sampling?: boolean;
+  engine_version?: EngineVersion;
+  skybox?: boolean;
+  appearance_mode?: AppearanceMode;
+  merge_mode?: MergeMode;
 }
 
 export interface JobMetrics {

@@ -14,7 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ApiError, createJob, getTiers } from "../api/client";
-import type { JobRecord, RepairBackend, TierId, TierSpec } from "../api/types";
+import type { EngineVersion, JobRecord, RepairBackend, TierId, TierSpec } from "../api/types";
 import { useToast } from "./ToastProvider";
 
 const DEFAULT_TIERS: TierSpec[] = [
@@ -189,6 +189,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [maxGaussians, setMaxGaussians] = useState(2_200_000);
   const [repairBlindspots, setRepairBlindspots] = useState(false);
   const [repairBackend, setRepairBackend] = useState<RepairBackend>("telea_depth");
+  const [engineVersion, setEngineVersion] = useState<EngineVersion>("v2");
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -307,6 +308,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         chunk_length_m: isUp ? upAdaptive.chunkLengthM : undefined,
         chunk_overlap_kfs: isUp ? upAdaptive.overlapKfs : undefined,
         importance_sampling: isUp ? true : undefined,
+        engine_version: engineVersion,
         repair_blindspots: repairBlindspots,
         repair_backend: repairBlindspots ? repairBackend : "none",
         mock_mode: mockMode,
@@ -352,7 +354,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Unstitched Single-Lens Pipeline (M9/M10.5)
+                  Launch Unstitched Single-Lens Pipeline ({engineVersion === "v2" ? "V2 MCMC+Skybox+Bilagrid" : "V1 Legacy"})
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -570,6 +572,17 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                       className="overflow-hidden border-t border-white/[0.06]"
                     >
                       <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-3">
+                        <label className="block">
+                          <span className="text-xs text-[#9aa0a8]">Engine</span>
+                          <select
+                            value={engineVersion}
+                            onChange={(e) => setEngineVersion(e.target.value as EngineVersion)}
+                            className="accent-ring mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
+                          >
+                            <option value="v2">V2 (MCMC + Skybox + Bilagrid)</option>
+                            <option value="v1">V1 (Legacy Default)</option>
+                          </select>
+                        </label>
                         <label className="block">
                           <span className="text-xs text-[#9aa0a8]">Crop Res (px)</span>
                           <select

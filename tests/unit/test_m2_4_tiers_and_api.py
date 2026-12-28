@@ -1,0 +1,130 @@
+"""Unit & API tests for M2.4 V2 auto-tiers, worker flags, and skybox route."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from d2m.api.app import create_app
+from d2m.api.schemas import JobCreateRequest
+from d2m.api.settings import APISettings
+from d2m.api.tiers import TIERS, resolve_ultra_plus_params, resolve_v2_cli_flags
+from d2m.api.worker import JobOrchestrator
+
+
+def test_quick_tier_6gb_vram_budget_and_v2_flags() -> None:
+    assert TIERS["quick"].peak_vram_mb_est <= 2000.0
+    flags_v2 = resolve_v2_cli_flags("quick", engine_version="v2")
+    assert "--strategy" in flags_v2 and "mcmc" in flags_v2
+    assert "--skybox" in flags_v2
+    assert "--appearance-mode" in flags_v2 and "affine" in flags_v2
+
+    flags_std = resolve_v2_cli_flags("standard", engine_version="v2")
+    assert "bilagrid" in flags_std
+
+    flags_up = resolve_v2_cli_flags("ultra_plus", engine_version="v2", use_chunked=True)
+    assert "--merge-mode" in flags_up and "neighbor_dedup" in flags_up
+    assert "--auto-polish-iters" in flags_up
+
+    assert resolve_v2_cli_flags("ultra_plus", engine_version="v1", use_chunked=True) == []
+
+
+def test_ultra_plus_params_include_v2_defaults() -> None:
+    hero = resolve_ultra_plus_params(25.0)
+    long = resolve_ultra_plus_params(120.0)
+    for p in (hero, long):
+        assert p["strategy"] == "mcmc"
+        assert p["skybox"] is True
+        assert p["appearance_mode"] == "bilagrid"
+        assert p["merge_mode"] == "neighbor_dedup"
+        assert p["auto_polish_iters"] is True
+
+
+def test_worker_builds_v2_and_v1_stage_commands(tmp_path: Path) -> None:
+    settings = APISettings(
+        cache_dir=tmp_path,
+        jobs_dir=tmp_path / "jobs",
+        uploads_dir=tmp_path / "uploads",
+        runs_dir=tmp_path / "runs",
+        data_dir=tmp_path / "data",
+    )
+    app = create_app(settings)
+    orch: JobOrchestrator = app.state.orchestrator
+    fake_osv = tmp_path / "data" / "clip.OSV"
+    fake_osv.parent.mkdir(parents=True, exist_ok=True)
+    fake_osv.write_bytes(b"osv")
+
+    req_v2 = JobCreateRequest(dataset_name="clip.OSV", tier="ultra_plus", engine_version="v2")
+    job_v2 = orch.enqueue(req_v2, dataset_path=fake_osv)
+    ext_v2 = orch._build_stage_command(job_v2, "extract", tmp_path / "e", fake_osv)
+    pose_v2 = orch._build_stage_command(job_v2, "pose", tmp_path / "p", fake_osv)
+    tr_v2 = orch._build_stage_command(job_v2, "train", tmp_path / "t", fake_osv)
+    assert "--hwaccel" in ext_v2
+    assert "--dense-landmarks-cap" in pose_v2 and "120000" in pose_v2
+    assert "--strategy" in tr_v2 and "--skybox" in tr_v2 and "--save-chunks-dir" in tr_v2
+
+    req_v1 = JobCreateRequest(dataset_name="clip.OSV", tier="standard", engine_version="v1")
+    job_v1 = orch.enqueue(req_v1, dataset_path=fake_osv)
+    ext_v1 = orch._build_stage_command(job_v1, "extract", tmp_path / "e1", fake_osv)
+    tr_v1 = orch._build_stage_command(job_v1, "train", tmp_path / "t1", fake_osv)
+    assert "--hwaccel" not in ext_v1
+    assert "--skybox" not in tr_v1
+    assert "--strategy" not in tr_v1
+
+
+def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    run_sky = runs / "m2_demo_sky"
+    run_sky.mkdir(parents=True, exist_ok=True)
+    (run_sky / "splat.ply").write_bytes(b"ply\n")
+    (run_sky / "skybox_equirect.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    run_plain = runs / "v1_demo"
+    run_plain.mkdir(parents=True, exist_ok=True)
+    (run_plain / "splat.ply").write_bytes(b"ply\n")
+
+    settings = APISettings(
+        cache_dir=tmp_path,
+        jobs_dir=tmp_path / "jobs",
+        uploads_dir=tmp_path / "uploads",
+        runs_dir=runs,
+        data_dir=tmp_path / "data",
+    )
+    app = create_app(settings)
+    import time as _t
+    from d2m.api.schemas import JobRecord
+
+    now = _t.time()
+    app.state.store.save(
+        JobRecord(
+            job_id="run-m2_demo_sky",
+            dataset_name="clip.OSV",
+            status="completed",
+            progress_pct=100.0,
+            created_ts=now,
+            updated_ts=now,
+            read_only=True,
+            source_run_dir=str(run_sky),
+            metrics={"scene_path": str(run_sky / "splat.ply")},
+        )
+    )
+    app.state.store.save(
+        JobRecord(
+            job_id="run-v1_demo",
+            dataset_name="clip.OSV",
+            status="completed",
+            progress_pct=100.0,
+            created_ts=now,
+            updated_ts=now,
+            read_only=True,
+            source_run_dir=str(run_plain),
+            metrics={"scene_path": str(run_plain / "splat.ply")},
+        )
+    )
+    with TestClient(app) as client:
+        r_ok = client.get("/api/viewer/run-m2_demo_sky/skybox")
+        assert r_ok.status_code == 200
+        assert r_ok.headers["content-type"].startswith("image/png")
+
+        r_404 = client.get("/api/viewer/run-v1_demo/skybox")
+        assert r_404.status_code == 404
