@@ -19,6 +19,7 @@ from d2m.gs.dataset import FisheyeFrameSample, StreamingFisheyeDataset
 from d2m.gs.pose_refine import build_refined_lens_w2c
 from d2m.osv.drone_mask import compute_static_drone_masks, load_drone_masks, resize_mask
 from d2m.pose.rig import scale_principal_point
+from d2m.pose.rolling_shutter import source_offsets
 
 CROP_NAMES: tuple[str, ...] = (
     "top_up",
@@ -246,7 +247,17 @@ class StreamingSingleLensCropDataset:
         )
         dirs_crop /= np.linalg.norm(dirs_crop, axis=-1, keepdims=True)
 
-        self._maps: list[tuple[np.ndarray, np.ndarray]] = []
+        # Rolling shutter: every keyframe shifts the maps by a smooth offset, computed on a coarse grid.
+        self._rates = (self.cameras.rate_top, self.cameras.rate_bot)
+        self._lens_intr = (intr_top, intr_bot)
+        self._coarse = 33
+        step = (self.width - 1) / (self._coarse - 1)
+        self._coarse_at = (xx / step, yy / step)
+        coarse = np.linspace(0, self.width - 1, self._coarse)
+        cu, cv_ = np.meshgrid(coarse, coarse)
+        self._coarse_dirs = np.stack([(cu - cx_pin) / f_pin, (cv_ - cy_pin) / f_pin, np.ones_like(cu)], axis=-1)
+
+        self._maps: list[tuple[np.ndarray, np.ndarray | None]] = []
         self._crop_masks_np: list[np.ndarray] = []
         self._crop_all_valid: list[bool] = []
         for cid in range(10):
@@ -261,7 +272,7 @@ class StreamingSingleLensCropDataset:
                 usable = theta <= max_th_rad
                 u = np.where(usable, u_raw, -1.0).astype(np.float32)
                 v = np.where(usable, v_raw, -1.0).astype(np.float32)
-            self._maps.append(cv2.convertMaps(u, v, cv2.CV_16SC2))
+            self._maps.append(cv2.convertMaps(u, v, cv2.CV_16SC2) if self._rates[lid] is None else (np.dstack([u, v]), None))
 
             lens_mask_full = m_top_full if lid == 0 else m_bot_full
             in_bounds = (u >= 0.0) & (u <= float(w0 - 1)) & (v >= 0.0) & (v <= float(h0 - 1)) & (theta <= max_th_rad)
@@ -304,6 +315,17 @@ class StreamingSingleLensCropDataset:
     def cache_size(self) -> int:
         return len(self._cache)
 
+    def _crop_maps(self, kf_pos: int, cid: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """``cv2.remap`` maps of a crop, as if all rows had been read together with the middle one."""
+        lid = CROP_LENS_IDS[cid]
+        rates = self._rates[lid]
+        if rates is None:
+            return self._maps[cid]
+        offsets = source_offsets(
+            self._coarse_dirs @ self._R_crops[cid], rates[kf_pos], self._lens_intr[lid], self._raw_hw[0], self.cameras.readout_s
+        )
+        return self._maps[cid][0] + cv2.remap(offsets, *self._coarse_at, cv2.INTER_LINEAR), None
+
     def _render_keyframe_crops(self, kf_pos: int) -> list[tuple[int, np.ndarray]]:
         """Thread-safe pure synthesis of 10 single-lens crops (zero cross-lens blending)."""
         front_path, rear_path = self._rgb_paths[kf_pos]
@@ -326,7 +348,7 @@ class StreamingSingleLensCropDataset:
         out: list[tuple[int, np.ndarray]] = []
         for cid in range(10):
             src = rgb_t if CROP_LENS_IDS[cid] == 0 else rgb_b
-            m1, m2 = self._maps[cid]
+            m1, m2 = self._crop_maps(kf_pos, cid)
             crop_u8 = cv2.remap(
                 src,
                 m1,

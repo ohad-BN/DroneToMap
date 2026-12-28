@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -51,6 +52,7 @@ from d2m.pose.rig import (
     quat_wxyz_to_rotmat,
     unproject_kb,
 )
+from d2m.pose.rolling_shutter import READOUT_S, body_rates, to_mid_frame
 from d2m.pose.schema import (
     LensExtrinsic,
     LensIntrinsics,
@@ -247,13 +249,13 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
     # 1. Extract RootSIFT features & sample exact RGB colors for bottom (1) and top (0) lenses
     print(f"[M3] Extracting RootSIFT on {n_cams} keyframes @ {work_res}x{work_res}...")
 
-    def extract(job: tuple[int, int]) -> tuple[FrameFeatures, dict[tuple[float, float], np.ndarray]]:
+    def extract(job: tuple[int, int]) -> tuple[FrameFeatures, np.ndarray]:
         kf_pos, lid = job
         k = kfs[kf_pos]
         rel_path = k.rear_path if lid == 1 else k.front_path
         if rel_path is None or not (src_root / rel_path).exists():
             nothing = FrameFeatures(kf_pos, k.frame_idx, lid, np.zeros((0, 2), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 128), np.float32))
-            return nothing, {}
+            return nothing, np.zeros((0, 3), np.float32)
         im = cv2.imread(str(src_root / rel_path))
         im = cv2.resize(im, (work_res, work_res), interpolation=cv2.INTER_AREA)
         intr_lens = intr_init_top if lid == 0 else intr_init_bot
@@ -270,8 +272,7 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         vi = np.clip(np.rint(uv_raw[:, 1]).astype(np.int32), 0, work_res - 1)
         # BGR uint8 -> RGB float32 in [0, 1]
         rgb_pts = im[vi, ui, ::-1].astype(np.float32) * (1.0 / 255.0)
-        colors = {(round(u, 2), round(v, 2)): c for (u, v), c in zip(uv.tolist(), rgb_pts)}
-        return FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc), colors
+        return FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc), rgb_pts
 
     extracted = {(kf_pos, lid): pool.submit(extract, (kf_pos, lid)) for kf_pos in range(n_cams) for lid in (1, 0)}
 
@@ -333,7 +334,6 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         LoopClosureEdge(frame_i=kfs[e.kf_i].frame_idx, frame_j=kfs[e.kf_j].frame_idx, inliers=len(e.inlier_kp_i)) for e in loops
     ]
     device_desc.clear()
-    uv_rgb_map = {key: job.result()[1] for key, job in extracted.items()}
 
     # 4. Automatic hand-eye R_cam_from_body calibration
     print(f"[M3] Solving hand-eye R_cam_from_body ({len(edges)} edges, {len(loop_edges)} loop closures)...")
@@ -348,6 +348,28 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
     except ValueError:
         R_cb_top_init = default_top_zenith_R_cam_from_body()
 
+    # 4a. Undo the rolling shutter. Everything up to here tolerates it; bundle adjustment works at a fraction of a pixel.
+    rates = body_rates(manifest_path.parent / "telemetry.csv", [k.frame_idx for k in kfs]) if args.rolling_shutter else None
+    print(f"[M3] Rolling shutter: {'not corrected' if rates is None else f'{READOUT_S * 1e3:.1f} ms readout'}", flush=True)
+
+    def steady(uv: np.ndarray, kf_pos: int, lid: int) -> np.ndarray:
+        if rates is None:
+            return uv
+        r_cb, intr_lens = (R_cb_top_init, intr_init_top) if lid == 0 else (R_cb_bot_init, intr_init_bot)
+        return to_mid_frame(uv, r_cb @ rates[kf_pos], intr_lens, work_res)
+
+    steady_uv = {(kf_pos, lid): steady(features(lid, kf_pos).uv, kf_pos, lid) for kf_pos, lid in extracted}
+    edges = [
+        dataclasses.replace(
+            e, uv_i=steady_uv[(e.kf_i, e.lens_id)][e.inlier_kp_i], uv_j=steady_uv[(e.kf_j, e.lens_id)][e.inlier_kp_j]
+        )
+        for e in edges
+    ]
+    uv_rgb_map = {
+        key: {(round(u, 2), round(v, 2)): c for (u, v), c in zip(steady_uv[key].tolist(), job.result()[1])}
+        for key, job in extracted.items()
+    }
+
     # 4b. Extract drone-masked cross-lens equator tie-points
     r_bt_init = (R_cb_bot_init @ R_cb_top_init.T).astype(np.float32)
     tie_idx = np.linspace(0, n_cams - 1, min(16, n_cams), dtype=int)
@@ -357,6 +379,10 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         mask_top=mask_top_res, mask_bot=mask_bot_res,
         factory_top=fac_top, factory_bot=fac_bot,
     )
+    cross_ties = [
+        (kf_pos, *steady(np.array([tie[:2]]), kf_pos, 0)[0].tolist(), *steady(np.array([tie[2:]]), kf_pos, 1)[0].tolist())
+        for kf_pos, *tie in cross_ties
+    ]
     print(f"[M3] Cross-lens equator tie-points: {len(cross_ties)} across {len(tie_pairs)} keyframes", flush=True)
 
     # 5. Build multi-view tracks & select stratified balanced subset for BA
@@ -518,6 +544,7 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         w2c_top=w2c_top_out,
         w2c_bot=w2c_bot_out,
         enu_origin_m=enu_origin,
+        **({} if rates is None else {"rate_body": rates, "readout_s": READOUT_S}),
         intrinsics=np.array([intr_bot["f"], intr_bot["cx"], intr_bot["cy"], intr_bot["k1"], intr_bot["k2"]], dtype=np.float64),
         intrinsics_top=np.array(
             [intr_top["f"], intr_top["cx"], intr_top["cy"], intr_top["k1"], intr_top["k2"], intr_top.get("k3", 0.0), intr_top.get("k4", 0.0)],
@@ -623,6 +650,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument(
         "--refine-factory-calibration", action=argparse.BooleanOptionalAction, default=False,
         help="With --factory-calibration, let bundle adjustment adjust it (default: False)",
+    )
+    ps.add_argument(
+        "--rolling-shutter", action=argparse.BooleanOptionalAction, default=True,
+        help="Correct for the sensor's row-by-row readout, here and in the training crops (default: True)",
     )
     ps.add_argument("--sampson-check", action=argparse.BooleanOptionalAction, default=True)
     ps.add_argument("--stage-a-iters", type=int, default=250)
