@@ -1180,6 +1180,7 @@ class TemporalFisheyeGSTrainer:
         exposure_state: dict[str, Any] | None = None,
         skybox_state: dict[str, Any] | None = None,
         bilagrid_state: dict[str, Any] | None = None,
+        importance_sampling: bool = False,
     ) -> TrainResult:
         """Short fixed-count polish pass (no densify/reset) to seal micro-gaps after pruning."""
         cfg = self.config
@@ -1259,12 +1260,26 @@ class TemporalFisheyeGSTrainer:
                     pol_bilagrid.grids.requires_grad_(False)
                     pol_bg_idx = dict(bilagrid_state.get("key_to_idx", {}))
 
+                pol_sampling_cdf: list[float] | None = None
+                if importance_sampling and len(train_views) > 1:
+                    w_probs = compute_view_sampling_weights(
+                        dataset, train_views, sky_weight=cfg.sky_weight
+                    )
+                    pol_sampling_cdf = np.cumsum(w_probs).tolist()
+                    pol_sampling_cdf[-1] = 1.0
+
                 lr_init = 2e-5 * r_scene
                 lr_final = 2e-6 * r_scene
                 for step in range(n_iters):
                     lr_t = lr_init * ((lr_final / lr_init) ** (step / denom))
                     optimizers["means"].param_groups[0]["lr"] = lr_t
-                    v_kf, v_lens = rng.choice(train_views)
+                    if pol_sampling_cdf is not None:
+                        v_idx = bisect.bisect_left(pol_sampling_cdf, rng.random())
+                        if v_idx >= len(train_views):
+                            v_idx = len(train_views) - 1
+                        v_kf, v_lens = train_views[v_idx]
+                    else:
+                        v_kf, v_lens = rng.choice(train_views)
                     sample = (
                         dataset.get_view(v_kf, v_lens, device=self.device, need_depth=False)
                         if is_streaming

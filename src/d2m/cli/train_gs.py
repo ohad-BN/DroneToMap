@@ -24,7 +24,12 @@ from d2m.blindspots.visdom import (
     prune_by_render_weight,
 )
 from d2m.depth.model import load_depth_manifest
-from d2m.gs.chunked import ChunkedSingleLensTrainer
+from d2m.gs.chunked import (
+    ChunkedSingleLensTrainer,
+    _merge_skybox_states,
+    load_chunk_bundles,
+    merge_chunk_models,
+)
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
@@ -258,6 +263,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             prune_min_px=eff_prune_min_px,
             prune_min_opacity=eff_prune_min_opa,
             prune_max_anisotropy=eff_prune_max_aniso,
+            merge_mode=str(getattr(args, "merge_mode", "neighbor_dedup")),  # type: ignore[arg-type]
+            voxel_dedup_m=float(getattr(args, "voxel_dedup_m", 0.08)),
+            allow_chunk_pose_refine=bool(getattr(args, "chunk_pose_refine", False)),
+            auto_polish_iters=bool(getattr(args, "auto_polish_iters", True)),
+            save_chunks_dir=getattr(args, "save_chunks_dir", None),
             device=args.device,
         )
         c_out = chunk_trainer.train(dataset)
@@ -674,6 +684,39 @@ def cmd_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_merge_chunks(args: argparse.Namespace) -> int:
+    """Fast CPU offline re-merge of saved chunk bundles (M2.3.P1.2)."""
+    t0 = time.perf_counter()
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    models, chunks, _exps, sky_states, _bgs = load_chunk_bundles(args.chunks_dir)
+    merged, stats = merge_chunk_models(
+        models,
+        chunks,
+        max_total_gaussians=int(args.max_gaussians),
+        merge_mode=str(args.merge_mode),  # type: ignore[arg-type]
+        voxel_dedup_m=float(args.voxel_dedup_m),
+    )
+    ply_meta = export_ply(merged, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
+    splat_meta = export_splat(merged, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
+    merged_sky = _merge_skybox_states(sky_states)
+    if merged_sky is not None:
+        sb = DirectionalSkybox.from_state(merged_sky, device="cpu")
+        sb.save_npz(out_dir / "skybox.npz")
+        sb.export_equirect_image(out_dir / "skybox_equirect.png")
+    elapsed = round(time.perf_counter() - t0, 3)
+    report = {
+        "chunks_dir": str(Path(args.chunks_dir).resolve()),
+        "merge_stats": stats,
+        "ply": ply_meta,
+        "splat": splat_meta,
+        "elapsed_s": elapsed,
+    }
+    (out_dir / "merge_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"[M2.3 merge-chunks] Done in {elapsed:.2f}s | final_GS={merged.num_gaussians:,} -> {out_dir}", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -741,6 +784,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--chunk-overlap-kfs", type=int, default=4, help="Symmetric overlap keyframes added to each chunk (default: 4)")
     p_run.add_argument("--chunk-max-gaussians", type=int, default=1_100_000, help="Per-chunk Gaussian cap before Voronoi merge (default: 1100000)")
     p_run.add_argument("--chunk-iters", type=int, default=7_500, help="Training iterations per spatial chunk (default: 7500)")
+    p_run.add_argument("--merge-mode", choices=["neighbor_dedup", "voronoi_global"], default="neighbor_dedup", help="Chunk merge strategy: loop-safe neighbor_dedup or legacy voronoi_global (default: neighbor_dedup)")
+    p_run.add_argument("--voxel-dedup-m", type=float, default=0.08, help="Voxel size [m] for non-adjacent loop dedup (default: 0.08)")
+    p_run.add_argument("--save-chunks-dir", default=None, help="Optional dir to persist chunk bundles + manifest for fast offline re-merge")
+    p_run.add_argument("--auto-polish-iters", action=argparse.BooleanOptionalAction, default=True, help="Scale chunked post-merge polish to view count [post_polish_iters, 8000] (default: True)")
+    p_run.add_argument("--chunk-pose-refine", action=argparse.BooleanOptionalAction, default=False, help="Allow per-chunk SE(3) pose refinement (default: False locks global Rig-BA frame)")
     p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=False, help="Downweight sky crops and prioritize textured detail views (default: False)")
     p_run.add_argument("--sky-weight", type=float, default=0.25, help="Relative sampling weight for top_up sky crop (default: 0.25)")
     p_run.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="Densification strategy: default or mcmc (V2 fast relocation, default: default)")
@@ -785,6 +833,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--device", default="cuda:0")
     p_prune.add_argument("--seed", type=int, default=42)
     p_prune.set_defaults(func=cmd_prune)
+
+    p_merge = sub.add_parser("merge-chunks", help="Fast CPU offline re-merge of saved chunk bundles (M2.3)")
+    p_merge.add_argument("chunks_dir", help="Directory containing chunks_manifest.json and chunk_XX.pt")
+    p_merge.add_argument("--out", required=True, help="Output directory for merged splat.ply / scene.splat / merge_report.json")
+    p_merge.add_argument("--merge-mode", choices=["neighbor_dedup", "voronoi_global"], default="neighbor_dedup")
+    p_merge.add_argument("--voxel-dedup-m", type=float, default=0.08)
+    p_merge.add_argument("--max-gaussians", type=int, default=2_200_000)
+    p_merge.add_argument("--min-opacity", type=float, default=0.005)
+    p_merge.set_defaults(func=cmd_merge_chunks)
     return parser
 
 
