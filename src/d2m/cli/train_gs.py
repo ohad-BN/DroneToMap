@@ -57,12 +57,15 @@ def _check_gsplat_opacity_reset_patch() -> bool:
 def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
     """Resolve mode-dependent ``d2m-train run`` defaults (splatfacto parity for ``single_lens``)."""
     is_sl = args.camera_mode == "single_lens"
+    is_mcmc = str(getattr(args, "strategy", "default")).lower() == "mcmc"
     eff_iters = int(args.iters) if args.iters is not None else (20_000 if is_sl else 9_000)
     eff_refine_stop = (
         int(args.refine_stop_iter)
         if args.refine_stop_iter is not None
         else (int(0.65 * eff_iters) if (is_sl and eff_iters >= 15_000) else None)
     )
+    default_prune_opa = 0.005 if (is_sl and is_mcmc) else (0.015 if is_sl else 0.05)
+    default_prune_px = 0.1 if (is_sl and is_mcmc) else (0.2 if is_sl else 0.5)
     return {
         "iters": eff_iters,
         "max_gaussians": int(args.max_gaussians) if args.max_gaussians is not None else (900_000 if is_sl else 500_000),
@@ -71,10 +74,10 @@ def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
         "reset_every": int(args.reset_every) if getattr(args, "reset_every", None) is not None else 3_000,
         "lambda_aniso": float(args.lambda_aniso) if args.lambda_aniso is not None else (0.0005 if is_sl else 0.003),
         "exposure_comp": bool(args.exposure_comp) if args.exposure_comp is not None else is_sl,
-        "prune_min_opacity": float(args.prune_min_opacity) if args.prune_min_opacity is not None else (0.015 if is_sl else 0.05),
+        "prune_min_opacity": float(args.prune_min_opacity) if args.prune_min_opacity is not None else default_prune_opa,
         "prune_max_anisotropy": float(args.prune_max_anisotropy) if args.prune_max_anisotropy is not None else (40.0 if is_sl else 25.0),
-        "prune_min_px": float(args.prune_min_px) if getattr(args, "prune_min_px", None) is not None else (0.2 if is_sl else 0.5),
-        "min_opacity": float(args.min_opacity) if args.min_opacity is not None else (0.01 if is_sl else 0.02),
+        "prune_min_px": float(args.prune_min_px) if getattr(args, "prune_min_px", None) is not None else default_prune_px,
+        "min_opacity": float(args.min_opacity) if args.min_opacity is not None else (0.005 if (is_sl and is_mcmc) else (0.01 if is_sl else 0.02)),
         "cache_items": int(args.cache_items) if args.cache_items is not None else (2048 if is_sl else 1536),
         "refine_stop_iter": eff_refine_stop,
     }

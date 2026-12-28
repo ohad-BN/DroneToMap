@@ -129,7 +129,11 @@ class DirectionalSkybox(nn.Module):
         return torch.sigmoid(self.logits)
 
     def sample_dirs(self, dirs_w: torch.Tensor) -> torch.Tensor:
-        """Sample cubemap for world unit ray directions ``dirs_w`` of shape ``[..., 3]``."""
+        """Sample cubemap for world unit ray directions ``dirs_w`` of shape ``[..., 3]``.
+
+        Fully branchless single ``F.grid_sample`` call over a replicate-padded 6-face atlas
+        so zero GPU->CPU ``cudaStreamSynchronize()`` stalls occur during training or rendering.
+        """
         orig_shape = dirs_w.shape[:-1]
         d = F.normalize(dirs_w.reshape(-1, 3), dim=-1, eps=1e-8)
         x, y, z = d[:, 0], d[:, 1], d[:, 2]
@@ -137,71 +141,75 @@ class DirectionalSkybox(nn.Module):
 
         is_x = (ax >= ay) & (ax >= az)
         is_y = (~is_x) & (ay >= az)
-        is_z = ~(is_x | is_y)
-
-        face_id = torch.empty(d.shape[0], dtype=torch.int64, device=d.device)
-        u = torch.empty_like(x)
-        v = torch.empty_like(x)
 
         m_px = is_x & (x >= 0.0)
-        if bool(m_px.any()):
-            inv = 1.0 / ax[m_px].clamp(min=1e-8)
-            face_id[m_px] = 0
-            u[m_px] = -y[m_px] * inv
-            v[m_px] = -z[m_px] * inv
-
         m_nx = is_x & (x < 0.0)
-        if bool(m_nx.any()):
-            inv = 1.0 / ax[m_nx].clamp(min=1e-8)
-            face_id[m_nx] = 1
-            u[m_nx] = y[m_nx] * inv
-            v[m_nx] = -z[m_nx] * inv
-
         m_py = is_y & (y >= 0.0)
-        if bool(m_py.any()):
-            inv = 1.0 / ay[m_py].clamp(min=1e-8)
-            face_id[m_py] = 2
-            u[m_py] = x[m_py] * inv
-            v[m_py] = -z[m_py] * inv
-
         m_ny = is_y & (y < 0.0)
-        if bool(m_ny.any()):
-            inv = 1.0 / ay[m_ny].clamp(min=1e-8)
-            face_id[m_ny] = 3
-            u[m_ny] = -x[m_ny] * inv
-            v[m_ny] = -z[m_ny] * inv
+        m_pz = (~is_x) & (~is_y) & (z >= 0.0)
 
-        m_pz = is_z & (z >= 0.0)
-        if bool(m_pz.any()):
-            inv = 1.0 / az[m_pz].clamp(min=1e-8)
-            face_id[m_pz] = 4
-            u[m_pz] = x[m_pz] * inv
-            v[m_pz] = y[m_pz] * inv
+        inv_x = 1.0 / ax.clamp(min=1e-8)
+        inv_y = 1.0 / ay.clamp(min=1e-8)
+        inv_z = 1.0 / az.clamp(min=1e-8)
 
-        m_nz = is_z & (z < 0.0)
-        if bool(m_nz.any()):
-            inv = 1.0 / az[m_nz].clamp(min=1e-8)
-            face_id[m_nz] = 5
-            u[m_nz] = x[m_nz] * inv
-            v[m_nz] = -y[m_nz] * inv
+        face_id = torch.where(
+            m_px, 0,
+            torch.where(
+                m_nx, 1,
+                torch.where(
+                    m_py, 2,
+                    torch.where(
+                        m_ny, 3,
+                        torch.where(m_pz, 4, 5),
+                    ),
+                ),
+            ),
+        ).to(dtype=d.dtype)
+
+        u = torch.where(
+            m_px, -y * inv_x,
+            torch.where(
+                m_nx, y * inv_x,
+                torch.where(
+                    m_py, x * inv_y,
+                    torch.where(
+                        m_ny, -x * inv_y,
+                        x * inv_z,
+                    ),
+                ),
+            ),
+        )
+        v = torch.where(
+            is_x, -z * inv_x,
+            torch.where(
+                is_y, -z * inv_y,
+                torch.where(m_pz, y * inv_z, -y * inv_z),
+            ),
+        )
 
         faces = self.faces_rgb  # [6, 3, S, S]
-        out = torch.empty((d.shape[0], 3), dtype=faces.dtype, device=faces.device)
-        for f in range(6):
-            mf = face_id == f
-            if not bool(mf.any()):
-                continue
-            grid = torch.stack([u[mf], v[mf]], dim=-1).view(1, 1, -1, 2).to(dtype=faces.dtype)
-            sampled = F.grid_sample(
-                faces[f : f + 1],
-                grid,
-                mode="bilinear",
-                padding_mode="border",
-                align_corners=False,
-            )  # [1, 3, 1, K]
-            out[mf] = sampled[0, :, 0, :].T
+        s = self.res
+        sp = s + 2
+        # Pad each face by 1 px replicate border to isolate adjacent faces in the atlas.
+        padded = F.pad(faces, (1, 1, 1, 1), mode="replicate")  # [6, 3, S+2, S+2]
+        # Arrange horizontally as [1, 3, S+2, 6*(S+2)].
+        atlas = padded.permute(1, 2, 0, 3).reshape(1, 3, sp, 6 * sp)
 
-        return out.view(*orig_shape, 3)
+        # Map face-local [-1, 1] -> interior pixel center coords [1.5, S + 0.5] -> atlas [-1, 1].
+        px_u = face_id * float(sp) + 1.0 + (u.clamp(-1.0, 1.0) * 0.5 + 0.5) * float(s)
+        px_v = 1.0 + (v.clamp(-1.0, 1.0) * 0.5 + 0.5) * float(s)
+        atlas_u = (px_u / float(6 * sp)) * 2.0 - 1.0
+        atlas_v = (px_v / float(sp)) * 2.0 - 1.0
+
+        grid = torch.stack([atlas_u, atlas_v], dim=-1).view(1, 1, -1, 2).to(dtype=atlas.dtype)
+        sampled = F.grid_sample(
+            atlas,
+            grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=False,
+        )  # [1, 3, 1, N]
+        return sampled[0, :, 0, :].T.view(*orig_shape, 3)
 
     def compute_camera_rays_cam(
         self,
@@ -283,8 +291,16 @@ class DirectionalSkybox(nn.Module):
         *,
         camera_model: str = "pinhole",
         radial_coeffs: torch.Tensor | None = None,
+        horizon_mask: bool = False,
+        horizon_low_z: float = -0.08,
+        horizon_high_z: float = 0.04,
     ) -> torch.Tensor:
-        """Sample skybox RGB ``[H, W, 3]`` for one camera view (world-to-camera ``viewmat``)."""
+        """Sample skybox RGB ``[H, W, 3]`` for one camera view (world-to-camera ``viewmat``).
+
+        When *horizon_mask* is ``True``, smoothly fades skybox contribution to ``0`` below
+        ``z <= horizon_low_z`` (ENU +Z up) so downward ground/sidewalk rays cannot leak into
+        the lower hemisphere of the skybox during training.
+        """
         rays_cam = self.compute_camera_rays_cam(
             K,
             width,
@@ -296,7 +312,13 @@ class DirectionalSkybox(nn.Module):
         # w2c rotation R -> c2w rotation R^T; row-vector multiply rays_cam @ R == (R^T @ d_c)
         R_w2c = viewmat[0, :3, :3] if viewmat.ndim == 3 else viewmat[:3, :3]
         dirs_w = torch.matmul(rays_cam, R_w2c.to(dtype=rays_cam.dtype, device=rays_cam.device))
-        return self.sample_dirs(dirs_w)
+        rgb = self.sample_dirs(dirs_w)
+        if horizon_mask:
+            span = max(float(horizon_high_z - horizon_low_z), 1e-4)
+            t = ((dirs_w[..., 2] - float(horizon_low_z)) / span).clamp(0.0, 1.0)
+            w = t * t * (3.0 - 2.0 * t)  # smoothstep
+            rgb = rgb * w.unsqueeze(-1).to(dtype=rgb.dtype)
+        return rgb
 
     def tv_loss(self, *, seam_weight: float = 0.5) -> torch.Tensor:
         """Smooth quadratic TV loss inside faces plus cross-edge seam locking."""

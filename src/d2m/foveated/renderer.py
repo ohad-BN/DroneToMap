@@ -92,9 +92,11 @@ class FoveatedRenderer:
         *,
         mode: FoveatedMode = "balanced",
         config: FoveatedConfig | None = None,
+        skybox: Any | None = None,
     ) -> None:
         self.scene = scene
         self.config = config if config is not None else FoveatedConfig.for_mode(mode)
+        self.skybox = skybox
         self._ring_color_cache: dict[str, torch.Tensor] = {}
 
     @property
@@ -161,7 +163,7 @@ class FoveatedRenderer:
                 sh_deg = min(cfg.fovea_sh_degree, self.scene.sh_degree)
                 m, q, sc, o, c = self.scene.get_full(sh_deg)
                 K_full = torch.tensor([[[fx, 0.0, cx], [0.0, fx, cy], [0.0, 0.0, 1.0]]], dtype=torch.float32, device=dev)
-                renders, _a, _meta = gsplat.rasterization(
+                renders, alpha_full, _meta = gsplat.rasterization(
                     means=m, quats=q, scales=sc, opacities=o, colors=c,
                     viewmats=vm, Ks=K_full, width=w, height=h,
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
@@ -170,6 +172,11 @@ class FoveatedRenderer:
                     rasterize_mode=cfg.rasterize_mode,
                 )
                 out_rgb = renders[0, :, :, :3]
+                if self.skybox is not None:
+                    sky_rgb = self.skybox.sample_view(
+                        vm, K_full, w, h, camera_model="pinhole", horizon_mask=True
+                    )
+                    out_rgb = out_rgb + (1.0 - alpha_full[0, :, :, 0]).unsqueeze(-1) * sky_rgb
                 crop_box = (0, 0, w, h)
                 periph_gs = self.scene.num_gaussians
             else:
@@ -185,7 +192,7 @@ class FoveatedRenderer:
                 )
                 mp, qp, sp, op, cp = self.scene.get_peripheral_slice(cfg.periph_keep_frac)
                 periph_gs = int(mp.shape[0])
-                rp, _ap, _mp = gsplat.rasterization(
+                rp, ap, _mp = gsplat.rasterization(
                     means=mp, quats=qp, scales=sp, opacities=op, colors=cp,
                     viewmats=vm, Ks=Kp, width=wp, height=hp,
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
@@ -193,6 +200,12 @@ class FoveatedRenderer:
                     camera_model="pinhole", radius_clip=cfg.periph_radius_clip,
                     rasterize_mode=cfg.rasterize_mode,
                 )
+                if self.skybox is not None:
+                    sky_p = self.skybox.sample_view(
+                        vm, Kp, wp, hp, camera_model="pinhole", horizon_mask=True
+                    )
+                    rp_rgb = rp[0, :, :, :3] + (1.0 - ap[0, :, :, 0]).unsqueeze(-1) * sky_p
+                    rp = rp_rgb.unsqueeze(0)
                 canvas = F.interpolate(
                     rp.permute(0, 3, 1, 2), size=(h, w), mode="bilinear", align_corners=False
                 )[0].permute(1, 2, 0)
@@ -221,7 +234,7 @@ class FoveatedRenderer:
                     dtype=torch.float32,
                     device=dev,
                 )
-                rf_guard, _af, _mf = gsplat.rasterization(
+                rf_guard, af_guard, _mf = gsplat.rasterization(
                     means=mf, quats=qf, scales=sf, opacities=of, colors=cf,
                     viewmats=vm, Ks=Kf_guard, width=gw, height=gh,
                     near_plane=cfg.near_plane, far_plane=cfg.far_plane,
@@ -232,6 +245,13 @@ class FoveatedRenderer:
                 inner_x = x0 - gx0
                 inner_y = y0 - gy0
                 rf = rf_guard[0, inner_y : inner_y + hf, inner_x : inner_x + wf, :3]
+                if self.skybox is not None:
+                    sky_f = self.skybox.sample_view(
+                        vm, Kf_guard, gw, gh, camera_model="pinhole", horizon_mask=True
+                    )
+                    sky_inner = sky_f[inner_y : inner_y + hf, inner_x : inner_x + wf]
+                    af_inner = af_guard[0, inner_y : inner_y + hf, inner_x : inner_x + wf, 0]
+                    rf = rf + (1.0 - af_inner).unsqueeze(-1) * sky_inner
 
                 # 3. Smoothstep feather composite onto upsampled periphery.
                 region = canvas[y0 : y0 + hf, x0 : x0 + wf]

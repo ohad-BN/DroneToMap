@@ -440,6 +440,7 @@ class TemporalFisheyeGSTrainer:
                 int(sample.rgb.shape[0]),
                 camera_model=cam_model,
                 radial_coeffs=sample.radial,
+                horizon_mask=True,
             )
             pred_rgb = pred_rgb + (1.0 - pred_alpha).unsqueeze(-1) * sky_rgb
             if skybox_opt is not None and float(self.config.skybox_tv_weight) > 0.0:
@@ -455,7 +456,7 @@ class TemporalFisheyeGSTrainer:
                 if tv_w > 0.0:
                     reg_terms.append(tv_w * bilagrid.tv_loss(bg_key_idx))
                 if anc_w > 0.0:
-                    reg_terms.append(anc_w * bilagrid.identity_anchor_loss())
+                    reg_terms.append(anc_w * bilagrid.identity_anchor_loss(bg_key_idx))
                 if reg_terms:
                     exp_reg = sum(reg_terms)
         elif exp_params is not None:

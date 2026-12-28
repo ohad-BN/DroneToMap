@@ -115,9 +115,25 @@ class BilateralGridAppearance(nn.Module):
         dz = (g[:, :, 1:, :, :] - g[:, :, :-1, :, :]).pow(2).mean()
         return dx + dy + dz
 
-    def identity_anchor_loss(self) -> torch.Tensor:
-        """Anchor global mean affine transform across all views to identity ``3×4``."""
-        mean_grid = self.grids.mean(dim=0)  # [12, D, H_g, W_g]
+    def identity_anchor_loss(
+        self,
+        key_idx: int | None = None,
+        *,
+        max_samples: int = 16,
+    ) -> torch.Tensor:
+        """Anchor mean affine transform toward identity ``3×4``.
+
+        When *key_idx* is provided (training hot path), samples a small bounded subset
+        (always including *key_idx*) instead of reducing all ``N_keys`` grids every step.
+        """
+        if key_idx is not None and self.num_keys > max_samples:
+            dev = self.grids.device
+            k = max(1, int(max_samples))
+            rand_idx = torch.randint(0, self.num_keys, (k,), device=dev)
+            rand_idx[0] = int(key_idx)
+            mean_grid = self.grids.index_select(0, rand_idx).mean(dim=0)
+        else:
+            mean_grid = self.grids.mean(dim=0)  # [12, D, H_g, W_g]
         return (mean_grid - self._identity_12).pow(2).mean()
 
     def to_state(self, key_to_idx: dict[tuple[int, int], int] | None = None) -> dict[str, Any]:
