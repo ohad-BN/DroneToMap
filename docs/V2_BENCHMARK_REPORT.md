@@ -11,18 +11,18 @@
 
 Baseline: `DJI_20261125163926_0006_D.OSV` (`0–120 s`, `376` keyframes, `194.88 m` outdoor campus flight) except `Legacy e6` (`142 s` shaded indoor garage reference).
 
-| Metric | `Legacy e6` *(Garage 142 s)* | `V1` `m10_p5_ultra_0006_120s` | **`V2 M2.1` (`MCMC`)** | **`V2 M2.2` (`+Sky+Bila`)** | `Spirula Studio 2026.12.15` *(SOTA ref)* |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| **Extract** | Manual DJI Studio | `270.2 s` | **`107.64 s`** (`2.51×`) | `107.64 s` *(reused)* | `51.5 s` (`180.8 FPS`) |
-| **Pose / SfM** | `62–66 min` (`160 f`) | `214.9 s` (`25,034` pts) | **`234.25 s`** (`79,402` pts, `0.3115 px` Sampson) | `234.25 s` *(reused)* | `68.1 s` (`160,286` pts, `1.42 px`) |
-| **Train + Polish** | `~30k` static | `28m 34s` (`25k`, `1024px`) | **`20m 29s`** (`15k` `MCMC` + polish) | `38m 23s` *(pre-hotfix)*¹ | `11m 57s` (`15k`, `skybox`, `ppisp`) |
-| **Peak Train VRAM** | — | — | **`3,479.6 MB`** (`48%` cap) | **`4,357.2 MB`** (`60.5%` cap) | — |
-| **Final GS** | — | `759,107` | `747,249` (`1.5M` pre) | `801,349` (`1.8M` pre) | `2,000,000` |
-| **Held-Out Raw PSNR** | `27.56 dB` *(on-path)* | `21.45 dB` | **`22.21 dB`** (`max 30.09`) | **`22.56 dB`** (`max 33.54`, `min 15.51`) | `23.7–25.2` *(train tail)* |
-| **Held-Out Exp PSNR** | — | `23.52 dB` (`+2.07` gap) | **`24.15 dB`** (`+1.94` gap) | `23.58 dB` (**`+1.02` gap**) | — |
-| **Held-Out SSIM (raw/exp)** | `0.909` *(on-path)* | `0.7229 / 0.7410` | **`0.7436 / 0.7521`** | **`0.7460 / 0.7475`** | `0.922–0.954` |
-| **`1080p` Foveated FPS (off/bal/agg)** | — | `209 / 271 / 307` | **`179 / 247 (1.38×, 52.5 dB) / 298`** | **`93 / 166 (1.79×, 49.6 dB) / 184`** *(w/ skybox!)* | `210 / 257 / 307` *(our renderer)* |
-| **Render VRAM** | — | `525 MB` | **`516.1 MB`** | **`644.5 MB`** *(w/ skybox)* | `1,381.6 MB` |
+| Metric | `Legacy e6` *(Garage 142 s)* | `V1` `m10_p5_ultra_0006_120s` | `V2 M2.1` (`MCMC`) | `V2 M2.2` *(Python)* | **`V2 M2.5` *(CUDA ops)*** | `Spirula Studio` *(SOTA ref)* |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| **Extract** | Manual DJI Studio | `270.2 s` | **`107.64 s`** (`2.51×`) | `107.64 s` *(reused)* | `107.64 s` *(reused)* | `51.5 s` (`180.8 FPS`) |
+| **Pose / SfM** | `62–66 min` (`160 f`) | `214.9 s` (`25,034` pts) | **`234.25 s`** (`79,402` pts, `0.3115 px`) | `234.25 s` *(reused)* | `234.25 s` *(reused)* | `68.1 s` (`160,286` pts, `1.42 px`) |
+| **Train (`opt_s`)** | `~30k` static | `28m 34s` (`25k`, `1024px`) | **`19m 26s`** *(no sky/bila)* | `37m 10s` (`2,229.9 s`) | **`22m 30s` (`1,350.3 s`, `1.65×`!)** | `11m 57s` (`1600px`) |
+| **Peak Train VRAM** | — | — | **`3,479.6 MB`** | `4,357.2 MB` | **`4,368.2 MB`** (`60.7%` cap) | — |
+| **Final GS** | — | `759,107` | `747,249` (`1.5M` pre) | `801,349` (`1.8M` pre) | **`1,395,317`** (`1.74×` denser!) | `2,000,000` |
+| **Held-Out Raw PSNR** | `27.56 dB` *(on-path)* | `21.45 dB` | `22.21 dB` | **`22.56 dB`** (`max 33.54`) | **`22.28 dB`** (`max 32.78`) | `23.7–25.2` *(train tail)* |
+| **Held-Out Exp PSNR** | — | `23.52 dB` | **`24.15 dB`** | `23.58 dB` | **`23.04 dB`** (*gap **`0.76 dB`**!*) | — |
+| **Held-Out SSIM (raw/exp)** | `0.909` *(on-path)* | `0.7229 / 0.7410` | `0.7436 / 0.7521` | **`0.7460 / 0.7475`** | `0.7369 / 0.7380` | `0.922–0.954` |
+| **`1080p` Foveated FPS** | — | `209 / 271 / 307` | `179 / 247 / 298` *(no sky)* | `93 / 166 / 184` *(w/ sky)* | **`145 / 192 (1.32×, 59.1 dB) / 226`** *(w/ sky)* | `210 / 257 / 307` |
+| **Render VRAM** | — | `525 MB` | `516.1 MB` | `644.5 MB` | **`967.3 MB`** (`1.40M` GS) | `1,381.6 MB` |
 
 ¹ *Post-`M2.2` hotfix (`9b94301`) replaced the 6-face Python sync loop in `skybox.sample_dirs` with a branchless single `F.grid_sample` atlas (`1080p` balanced **`90.5 → 166.3 FPS`**!), added `horizon_mask=True` (`zenith=0.700`, `nadir=0.000`), and subsampled `bilagrid.identity_anchor_loss()` (`1.589 → 0.937 ms/step`).*
 

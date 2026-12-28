@@ -110,3 +110,24 @@ For any 360° or fisheye pixel with unit viewing ray $\vec{v}$ (from camera intr
 * **`ODGS-SLAM` (CVPR 2026):** Online 360° tracking at **0.11–0.18 s/frame**, **ATE ~0.03 m** (~3 cm).
 * **`StreamSplat` (ICLR 2026):** Feed-forward dynamic 3DGS, **1,200× speedup** vs optimization (~49 ms/frame on A100).
 * **`VRSplat` / `VR-HTGS` (2025–2026):** Foveated CUDA rendering hitting **72+ FPS** and **120+ Hz** on multi-million Gaussian scenes.
+
+---
+
+## 7. Implemented `V2` Architecture (`M2.1`–`M2.5`, Pure Python + Clean-Room CUDA C++)
+
+The live production architecture extends Stages 1–6 with five clean-room milestones (zero `GPLv3` code copied):
+
+1. **Stage 1 (`M2.1`) — Hardware `.OSV` Ingest (`src/d2m/osv/demux.py`):** FFmpeg `-hwaccel cuda` (`nvdec`) with automatic single CPU retry cuts `0006` `0–120 s` extract from **`270.2 s → 107.6 s` (`2.51×`)**.
+2. **Stage 3 (`M2.1`) — Dense Post-BA Colored Seed Cloud (`src/d2m/pose/handeye.py`, `pose_solve.py`):** Decoupled post-BA triangulation (`min_parallax_deg=1.5°`, `max_reproj_px=2.5`, `max_depth_m=200.0`) yields **`79,402` colored landmarks** (`3.17×` `V1`) at **`0.3115 px` median Sampson**.
+3. **Stage 4 (`M2.1` + `M2.2`) — `MCMCStrategy` + ENU Cubemap Skybox + 3D Bilateral Grid:**
+   - `TrackedMCMCStrategy` (`src/d2m/gs/trainer.py`) decouples MCMC from `with_ut` with scale-invariant `noise_lr` and `0.002` opacity/scale regularization.
+   - `DirectionalSkybox` (`src/d2m/gs/skybox.py`): branchless single-`F.grid_sample` 6-face ENU cubemap with smooth **horizon masking** (`zenith=0.700`, `nadir=0.000` — stops sidewalk bleed into the lower skybox).
+   - `BilateralGridAppearance` (`src/d2m/gs/bilagrid.py`): identity-initialized per-view `3×4` trilinear grid (`auto` `8×8×6` / `16×16×8`) with detached luminance guidance and subsampled identity anchor (`1.589 → 0.937 ms/step`).
+4. **Stage 4b (`M2.3`) — Loop-Safe Multi-Pass Chunking (`src/d2m/gs/chunked.py`):**
+   - `neighbor_dedup` merge (exact Voronoi only between `|a - b| <= 1`; integer-voxel dedup `0.08 m` across revisited loops `|a - b| >= 2`).
+   - Global pose-frame lock (`pose_refine_lr=0.0` inside chunks), cross-chunk `skybox` & `bilagrid` state merging, `keep2` before `polish_model`, adaptive `auto_polish_iters`, `--save-chunks-dir`, and `d2m-train merge-chunks` (`< 20 s` offline CPU re-merge).
+5. **CUDA Hot-Path Extension (`M2.5`, `src/d2m/cuda_ops/`):**
+   - Lazy JIT-compiled into ASCII `C:\d2m_cache\cuda_ext\d2m_cuda_ops` (`nvcc 12.8` + `MSVC`) with exact automatic PyTorch fallback (`HAS_D2M_CUDA_OPS`).
+   - **3 clean-room kernels:** `fused_sky_bilagrid` (forward/backward + live `fused_sky_composite`), `masked_adam_step` (visibility-masked Adam matching `MCMCStrategy` state dicts), and `fused_ssim` (11×11 Gaussian window).
+   - Verified **`1.65×` faster `120 s` training** (`37m 10s → 22m 30s` at `1024px`, `1.8M` GS cap), **`1.40M` final GS**, and **`192 FPS balanced @ 1080p`** with live `skybox.npz` rendering.
+6. **API / UI (`M2.4`):** `engine_version: "v2" | "v1"` across `schemas.py`, `tiers.py`, `worker.py`, `LaunchJobModal.tsx`, `GET /api/viewer/{id}/skybox`, and automatic `skybox.npz` loading inside `FoveatedRenderSession`.
