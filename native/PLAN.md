@@ -8,13 +8,13 @@ viewer and Studio UI belong to `devohad`; this branch does not touch `frontend/`
 | # | Stage | Done when | Status |
 |---|---|---|---|
 | 1 | Sync with `devohad`, native skeleton | builds, loss matches Python | done |
-| 2 | Baselines | outdoor and indoor clips measured with the Python trainer | outdoor running |
+| 2 | Baselines | outdoor and indoor clips measured with the Python trainer | outdoor done; the Python recipe diverges indoors (see below) |
 | 3 | Renderer | same image and gradients as gsplat, faster | done, 2.6x |
-| 4-5 | Training in C++ | outdoor quality at least the baseline's | written, not yet run on a flight |
-| 5b | Indoor quality | target set from the indoor baseline, then met | open |
-| 6 | Integration | `d2m-train run --engine native`, Python stays the default; output contract below | `frames_index.json` done |
-| 7 | Faster training | 1.7x the baseline | open |
-| 8 | Faster extraction and poses | 1.9x and 3.1x, no accuracy loss | extraction done; poses written, not yet run on a flight |
+| 4-5 | Training in C++ | outdoor quality at least the baseline's | above the baseline exposure-matched, 0.3 dB below it raw |
+| 5b | Indoor quality | target set from the indoor baseline, then met | in progress |
+| 6 | Integration | `d2m-train run --engine native`, Python stays the default; output contract below | done |
+| 7 | Faster training | 1.7x the baseline | 2.5x at 25,000 steps, 4.0x at 16,500 |
+| 8 | Faster extraction and poses | 1.9x and 3.1x, no accuracy loss | done; poses 3.7x (291 s -> 79 s) |
 | 9 | Final 120 s test and report | total 1.9x; compared with `devohad` | open |
 
 ## Clips
@@ -22,7 +22,18 @@ viewer and Studio UI belong to `devohad`; this branch does not touch `frontend/`
 Both are from flight 0006, so results are comparable across machines.
 
 - Outdoor: 0-120 s.
-- Indoor: a fixed part of about 140-340 s (corridors, lab, stairwell); exact range to be set with the baseline.
+- Indoor: 140-340 s (corridors, lobby, lab, stairwell, hall, and a dark corridor at the end); 323 keyframes over 135 m.
+
+## Findings that apply to both engines
+
+- **Rolling shutter.** The sensor takes 15.5 ms to read a frame, about 2 px of skew at 30 deg/s, and a quarter of
+  the indoor keyframes turn faster than that. Corrected in the pose solve and in the training crops
+  (`src/d2m/pose/rolling_shutter.py`). Poses made before this keep working, uncorrected.
+- **MCMC erases rooms the drone has left.** The opacity and scale penalties act on every splat at every step. A
+  splat that is out of view gets no other gradient, and Adam scales the tiny penalty up to a full-size step, so it
+  fades within a few thousand steps. Indoors this snowballs: the Python trainer recycled 12 million splats by step
+  6,000 and its loss rose. The native engine's `visible_only` updates only splats in view. In 5,000-step indoor
+  runs that gave 22.34 dB / 0.815 instead of 18.55 dB / 0.773 (exposure-matched).
 
 ## Indoor work, in order
 

@@ -99,7 +99,7 @@ def test_updates_match_torch(tmp_path):
     steps = 25
     reg = dict(opacity_reg=0.02, scale_reg=0.03, big_scale_reg=0.04, aniso_reg=0.01)
     scene = write_scene(tmp_path, geometry, colour, poses, images, mask)
-    model, _ = run(tmp_path, scene, iters=steps, max_splats=1500, sh_ramp=5, noise=0, shuffle=0, lr_exposure=0, lr_pose=0, **reg)
+    model, _ = run(tmp_path, scene, iters=steps, max_splats=1500, sh_ramp=5, noise=0, shuffle=0, lr_exposure=0, lr_pose=0, visible_only=0, **reg)
 
     params = {"mean": geometry[:, :3], "quat": geometry[:, 3:7], "scale": geometry[:, 7:10], "opacity": geometry[:, 10:],
               "sh0": colour[:, :3], "rest": colour[:, 3:]}
@@ -139,7 +139,8 @@ def test_learns_scene_exposure_and_grows(tmp_path):
     geometry, colour = truth[0][:700].clone(), torch.zeros(700, 48)
     scene = write_scene(tmp_path, geometry, colour, poses, images, np.ones((SIZE, SIZE), bool))
     model, log = run(tmp_path, scene, iters=1500, max_splats=1200, refine_start=100, refine_stop=1000, refine_every=50, growth=1.1,
-                     sh_ramp=300, half_until=300, prune_at=1300, support_steps=400, pose_start=10**6, camera_clearance=0)
+                     sh_ramp=300, half_until=300, prune_at=1300, support_steps=400, pose_start=10**6, camera_clearance=0,
+                     lr_exposure=1e-3)
     losses = [float(line.split("loss=")[1].split()[0]) for line in log.splitlines() if line.startswith("progress")]
     assert losses[-1] < 0.65 * losses[0]
     assert "splats=1200 " in log and 0 < len(model["geometry"]) <= 1200
