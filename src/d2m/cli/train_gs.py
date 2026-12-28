@@ -30,6 +30,7 @@ from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
+from d2m.gs.skybox import DirectionalSkybox
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.osv.schema import load_manifest
 from d2m.pose.schema import load_pose_manifest
@@ -170,6 +171,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         preload_info = dataset.preload_train_views()
         print(f"[M4] Preload: {preload_info}", flush=True)
 
+    eff_app_mode = getattr(args, "appearance_mode", None)
+    if eff_app_mode is None:
+        eff_app_mode = "affine" if eff_exposure_comp else "none"
+    eff_skybox = bool(getattr(args, "skybox", False))
+    eff_sky_shell = int(args.sky_shell_points)
+    if eff_skybox and getattr(args, "sky_shell_points", None) == 2000:
+        eff_sky_shell = 0
+
     cfg = TrainConfig(
         total_iters=eff_iters,
         stage1_iters=int(args.stage1_iters),
@@ -193,7 +202,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         ),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         init_mode=eff_init_mode,
-        sky_shell_points=int(args.sky_shell_points),
+        sky_shell_points=eff_sky_shell,
         absgrad=bool(args.absgrad),
         revised_opacity=bool(args.revised_opacity),
         pause_refine_after_reset=int(args.pause_refine_after_reset),
@@ -204,6 +213,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         exposure_comp=eff_exposure_comp,
         exp_anchor_weight=float(getattr(args, "exp_anchor_weight", 0.05)),
         exp_offdiag_weight=float(getattr(args, "exp_offdiag_weight", 1.0)),
+        appearance_mode=str(eff_app_mode),
+        bilagrid_shape=str(getattr(args, "bilagrid_shape", "auto")),
+        bilagrid_lr=float(getattr(args, "bilagrid_lr", 2e-3)),
+        bilagrid_tv_weight=float(getattr(args, "bilagrid_tv_weight", 10.0)),
+        bilagrid_anchor_weight=float(getattr(args, "bilagrid_anchor_weight", 0.05)),
+        skybox=eff_skybox,
+        skybox_res=int(getattr(args, "skybox_res", 64)),
+        skybox_lr=float(getattr(args, "skybox_lr", 1e-2)),
+        skybox_tv_weight=float(getattr(args, "skybox_tv_weight", 0.05)),
         importance_sampling=bool(getattr(args, "importance_sampling", False)),
         sky_weight=float(getattr(args, "sky_weight", 0.25)),
         strategy=str(getattr(args, "strategy", "default")),
@@ -292,6 +310,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     iters=int(args.post_prune_polish),
                     lambda_aniso=eff_lambda_aniso,
                     exposure_state=train_res.exposure_state,
+                    skybox_state=train_res.skybox_state,
+                    bilagrid_state=train_res.bilagrid_state,
                 )
                 model_out = pol_res.model
                 with torch.no_grad():
@@ -306,6 +326,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 train_res.peak_vram_mb = max(train_res.peak_vram_mb, pol_res.peak_vram_mb)
             train_res.model = model_out
 
+    eval_skybox = (
+        DirectionalSkybox.from_state(train_res.skybox_state, device=args.device)
+        if train_res.skybox_state is not None
+        else None
+    )
     comp_path = out_dir / "eval_comparison.jpg"
     eval_summary = evaluate_heldout(
         train_res.model,
@@ -314,6 +339,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         active_sh_degree=int(args.sh_degree),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         rasterize_mode=str(args.rasterize_mode),
+        skybox=eval_skybox,
         device=args.device,
     )
     exp_eval_txt = (
@@ -334,6 +360,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     ply_meta = export_ply(train_res.model, out_dir / "splat.ply", min_opacity=eff_min_opa)
     splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
+    skybox_meta: dict[str, Any] | None = None
+    if eval_skybox is not None:
+        sb_npz = eval_skybox.save_npz(out_dir / "skybox.npz")
+        sb_png = out_dir / "skybox_equirect.png"
+        eval_skybox.export_equirect_image(sb_png)
+        skybox_meta = {
+            "enabled": True,
+            "res": int(eval_skybox.res),
+            "npz": str(sb_npz),
+            "equirect_png": str(sb_png),
+        }
     export_s = round(time.perf_counter() - t_exp, 3)
 
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
@@ -398,6 +435,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             "exp_anchor_weight": float(cfg.exp_anchor_weight),
             "exp_offdiag_weight": float(cfg.exp_offdiag_weight),
         },
+        "appearance": {
+            "mode": str(eff_app_mode),
+            "bilagrid_shape": (
+                tuple(train_res.bilagrid_state["grid_shape"])
+                if train_res.bilagrid_state is not None
+                else None
+            ),
+            "bilagrid_tv_weight": float(cfg.bilagrid_tv_weight),
+            "bilagrid_anchor_weight": float(cfg.bilagrid_anchor_weight),
+        },
+        "skybox": skybox_meta,
         "chunking": chunking_meta,
         "train": {
             "total_iters": train_res.total_iters,
@@ -676,6 +724,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=None, help="Enable per-(kf, lens) affine exposure compensation (default: True for single_lens, False otherwise)")
     p_run.add_argument("--exp-anchor-weight", type=float, default=0.05, help="Canonical zero-mean exposure anchor loss weight (default: 0.05)")
     p_run.add_argument("--exp-offdiag-weight", type=float, default=1.0, help="Off-diagonal exposure matrix penalty weight (default: 1.0)")
+    p_run.add_argument("--appearance-mode", choices=["none", "affine", "bilagrid"], default=None, help="Per-view appearance model: none, affine, or bilagrid (default: derived from --exposure-comp)")
+    p_run.add_argument("--bilagrid-shape", default="auto", help="Bilateral grid shape WxHxD or 'auto' (default: auto)")
+    p_run.add_argument("--bilagrid-lr", type=float, default=2e-3, help="Bilateral grid Adam LR (default: 2e-3)")
+    p_run.add_argument("--bilagrid-tv-weight", type=float, default=10.0, help="Bilateral grid TV smoothness loss weight (default: 10.0)")
+    p_run.add_argument("--bilagrid-anchor-weight", type=float, default=0.05, help="Bilateral grid global identity anchor weight (default: 0.05)")
+    p_run.add_argument("--skybox", action=argparse.BooleanOptionalAction, default=False, help="Enable differentiable 6-face ENU cubemap skybox (default: False)")
+    p_run.add_argument("--skybox-res", type=int, default=64, help="Cubemap face resolution for skybox (default: 64)")
+    p_run.add_argument("--skybox-lr", type=float, default=1e-2, help="Skybox Adam LR (default: 1e-2)")
+    p_run.add_argument("--skybox-tv-weight", type=float, default=0.05, help="Skybox TV + seam smoothness weight (default: 0.05)")
     p_run.add_argument("--chunked", action=argparse.BooleanOptionalAction, default=False, help="Enable overlapping spatial chunk training + Voronoi merge for Ultra+ (default: False)")
     p_run.add_argument("--chunk-length-m", type=float, default=22.0, help="Target arc length per spatial chunk in meters (default: 22.0)")
     p_run.add_argument("--chunk-overlap-kfs", type=int, default=4, help="Symmetric overlap keyframes added to each chunk (default: 4)")
