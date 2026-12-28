@@ -1,27 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Gamepad2, Loader2, Sliders } from "lucide-react";
 import { getJob, getViewerPath, renderViewerSnapshot } from "../api/client";
-import type { CameraMode, FoveatedMode, JobRecord, ViewerFrameMeta, ViewerRenderRequest } from "../api/types";
+import type {
+  CameraMode,
+  FlightMode,
+  FoveatedMode,
+  JobRecord,
+  SimCameraView,
+  ViewerFrameMeta,
+  ViewerMode,
+  ViewerRenderRequest,
+} from "../api/types";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FoveatedHud } from "../components/FoveatedHud";
 import { PlaybackDock } from "../components/PlaybackDock";
 import { RouteOverlayCanvas } from "../components/RouteOverlayCanvas";
+import { SimControlsDrawer } from "../components/SimControlsDrawer";
 import { useToast } from "../components/ToastProvider";
 import {
+  chaseViewmat,
   dollyFreeCamera,
   freeCameraFromViewmat,
+  losViewmat,
   moveFreeCamera,
   rotateFreeCamera,
   viewmatFromFreeCamera,
+  viewmatFromPose,
   type FreeCameraState,
   type Mat4,
 } from "../viewer/cameraMath";
+import {
+  createSimState,
+  FlightPhysicsEngine,
+  type SimConfig,
+  type SimState,
+} from "../viewer/flightPhysics";
+import {
+  DEFAULT_INPUT_CONFIG,
+  InputManager,
+  type GamepadSnapshot,
+  type InputConfig,
+} from "../viewer/inputManager";
 import { TrajectoryController } from "../viewer/trajectory";
 import { ViewerWsClient } from "../viewer/viewerWs";
 
 const FOV_DEG = 70;
 const FOVEA_CYCLE: FoveatedMode[] = ["off", "balanced", "aggressive"];
+const FLIGHT_MODE_CYCLE: FlightMode[] = ["N", "S", "M"];
+const SIM_VIEW_CYCLE: SimCameraView[] = ["fpv", "chase", "los"];
 
 function alignedRenderSize(preset: "720p" | "1080p"): { width: number; height: number } {
   const maxW = preset === "1080p" ? 1920 : 1280;
@@ -66,6 +93,23 @@ export function ViewerPage() {
   const [showHelp, setShowHelp] = useState(false);
   const [activeViewmat, setActiveViewmat] = useState<Mat4 | null>(null);
 
+  // M3.2 Flight Simulator state
+  const [viewerMode, setViewerMode] = useState<ViewerMode>("playback");
+  const [simDrawerOpen, setSimDrawerOpen] = useState(false);
+  const [simCameraView, setSimCameraView] = useState<SimCameraView>("fpv");
+  const [simState, setSimState] = useState<SimState>(() => createSimState());
+  const [inputConfig, setInputConfig] = useState<InputConfig>(DEFAULT_INPUT_CONFIG);
+  const [simConfig, setSimConfig] = useState<SimConfig>({
+    speedScale: 1.0,
+    bankingEnabled: true,
+    droneRadiusM: 0.35,
+  });
+  const [gamepadSnap, setGamepadSnap] = useState<GamepadSnapshot>({
+    connected: false,
+    id: null,
+    axes: [0, 0, 0, 0],
+  });
+
   // Refs synced for rAF loop without re-subscribing
   const tRef = useRef(0);
   const playingRef = useRef(false);
@@ -73,6 +117,10 @@ export function ViewerPage() {
   const speedRef = useRef(1);
   const loopRef = useRef(true);
   const camModeRef = useRef<CameraMode>("fpv");
+  const viewerModeRef = useRef<ViewerMode>("playback");
+  const simCamViewRef = useRef<SimCameraView>("fpv");
+  const simEngineRef = useRef<FlightPhysicsEngine>(new FlightPhysicsEngine());
+  const inputMgrRef = useRef<InputManager>(new InputManager());
   const foveaRef = useRef<FoveatedMode>("off");
   const ringRef = useRef(false);
   const gazeRef = useRef<[number, number]>([0.5, 0.5]);
@@ -89,15 +137,58 @@ export function ViewerPage() {
   speedRef.current = speed;
   loopRef.current = loop;
   camModeRef.current = cameraMode;
+  viewerModeRef.current = viewerMode;
+  simCamViewRef.current = simCameraView;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
   resRef.current = resPreset;
   trajRef.current = trajectory;
 
+  const computeSimViewmat = useCallback((st: SimState, view: SimCameraView): Mat4 => {
+    if (view === "chase") return chaseViewmat(st.pos, st.quatWxyz);
+    if (view === "los") return losViewmat(st.homePos, st.pos);
+    return viewmatFromPose(st.pos, st.quatWxyz);
+  }, []);
+
+  const enterSimulatorMode = useCallback(() => {
+    const tc = trajRef.current;
+    if (!tc) return;
+    setPlaying(false);
+    const homePose = tc.poseAt(tc.tStart, "fpv");
+    const homeFree = freeCameraFromViewmat(homePose.viewmat);
+    const curViewmat =
+      camModeRef.current === "free"
+        ? viewmatFromFreeCamera(freeCamRef.current)
+        : tc.poseAt(tRef.current, camModeRef.current as "fpv" | "chase" | "overview").viewmat;
+    const curFree = freeCameraFromViewmat(curViewmat);
+
+    const eng = new FlightPhysicsEngine(createSimState(homeFree.pos, homeFree.yaw, "N"), simConfig);
+    eng.resetToPose(curFree.pos, curFree.yaw);
+    simEngineRef.current = eng;
+    setSimState({ ...eng.getState() });
+    setViewerMode("simulator");
+    setSimDrawerOpen(true);
+    dirtyRef.current = true;
+  }, [simConfig]);
+
   const buildRequest = useCallback((): ViewerRenderRequest | null => {
     const tc = trajRef.current;
     if (!tc) return null;
     const { width, height } = alignedRenderSize(resRef.current);
+    if (viewerModeRef.current === "simulator") {
+      return {
+        camera_mode: "free",
+        viewmat: computeSimViewmat(simEngineRef.current.getState(), simCamViewRef.current),
+        width,
+        height,
+        fov_deg: FOV_DEG,
+        mode: foveaRef.current,
+        gaze_xy: gazeRef.current,
+        debug_ring: ringRef.current,
+        fmt: "jpeg",
+        quality: 95,
+      };
+    }
     const mode = camModeRef.current;
     if (mode === "free") {
       return {
@@ -125,12 +216,12 @@ export function ViewerPage() {
       fmt: "jpeg",
       quality: 95,
     };
-  }, []);
+  }, [computeSimViewmat]);
 
   const pushCurrentFrame = useCallback(() => {
     const req = buildRequest();
     if (!req) return;
-    if (camModeRef.current === "free" && req.viewmat) {
+    if ((viewerModeRef.current === "simulator" || camModeRef.current === "free") && req.viewmat) {
       setActiveViewmat(req.viewmat);
     } else if (trajRef.current) {
       setActiveViewmat(trajRef.current.poseAt(tRef.current, camModeRef.current as "fpv" | "chase" | "overview").viewmat);
@@ -234,13 +325,14 @@ export function ViewerPage() {
   // Mark dirty on render-affecting state changes
   useEffect(() => {
     dirtyRef.current = true;
-  }, [tS, cameraMode, foveatedMode, debugRing, resPreset, gazeFollow]);
+  }, [tS, cameraMode, viewerMode, simCameraView, foveatedMode, debugRing, resPreset, gazeFollow]);
 
   // Main animation & input loop
   useEffect(() => {
     if (!trajectory) return;
     let rafId = 0;
     let lastMs = performance.now();
+    let uiSyncAccum = 0;
 
     const tick = (nowMs: number) => {
       rafId = requestAnimationFrame(tick);
@@ -249,41 +341,85 @@ export function ViewerPage() {
 
       let moved = false;
 
-      if (playingRef.current) {
-        const nextT = trajectory.stepTime(tRef.current, dtS, {
-          speed: speedRef.current,
-          reverse: reverseRef.current,
-          loop: loopRef.current,
-        });
-        if (Math.abs(nextT - tRef.current) > 1e-5) {
-          tRef.current = nextT;
-          setTS(nextT);
-          moved = true;
-        } else if (!loopRef.current) {
-          setPlaying(false);
-        }
-      }
+      if (viewerModeRef.current === "simulator") {
+        const polled = inputMgrRef.current.poll(dtS);
+        const eng = simEngineRef.current;
 
-      const keys = keysRef.current;
-      const fwd = (keys.has("KeyW") ? 1 : 0) - (keys.has("KeyS") ? 1 : 0);
-      const right = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
-      const up = (keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0);
-      if (fwd !== 0 || right !== 0 || up !== 0) {
-        if (camModeRef.current !== "free") {
-          const pose = trajectory.poseAt(
-            tRef.current,
-            camModeRef.current as "fpv" | "chase" | "overview"
-          );
-          freeCamRef.current = freeCameraFromViewmat(pose.viewmat);
-          setCameraMode("free");
-          setPlaying(false);
+        if (polled.actions.cycleMode) {
+          const cur = eng.getState().mode;
+          const next = FLIGHT_MODE_CYCLE[(FLIGHT_MODE_CYCLE.indexOf(cur) + 1) % FLIGHT_MODE_CYCLE.length];
+          eng.setMode(next);
+          dirtyRef.current = true;
         }
-        freeCamRef.current = moveFreeCamera(
-          freeCamRef.current,
-          { forward: fwd, right, up, sprint: keys.has("ShiftLeft") || keys.has("ShiftRight") },
-          dtS
-        );
-        moved = true;
+        if (polled.actions.cycleCamera) {
+          setSimCameraView((v) => SIM_VIEW_CYCLE[(SIM_VIEW_CYCLE.indexOf(v) + 1) % SIM_VIEW_CYCLE.length]);
+        }
+        if (polled.actions.hoverBrake) eng.triggerHoverBrake();
+        if (polled.actions.rth) eng.triggerRTH();
+        if (polled.actions.reset) eng.resetToHome();
+        if (polled.actions.inspect360) {
+          toast.push("info", "360° Inspector", "Pause & real 360° footage inspector arrives in M3.5.");
+        }
+
+        const prev = eng.getState();
+        const prevPos = prev.pos;
+        const prevQuat = prev.quatWxyz;
+        const nextSt = eng.step(polled.flight, dtS);
+
+        if (
+          Math.hypot(nextSt.pos[0] - prevPos[0], nextSt.pos[1] - prevPos[1], nextSt.pos[2] - prevPos[2]) > 1e-5 ||
+          Math.abs(nextSt.quatWxyz[0] - prevQuat[0]) > 1e-5 ||
+          Math.abs(nextSt.quatWxyz[1] - prevQuat[1]) > 1e-5 ||
+          Math.abs(nextSt.quatWxyz[2] - prevQuat[2]) > 1e-5 ||
+          Math.abs(nextSt.quatWxyz[3] - prevQuat[3]) > 1e-5
+        ) {
+          moved = true;
+        }
+
+        uiSyncAccum += dtS;
+        if (uiSyncAccum >= 0.08) {
+          uiSyncAccum = 0;
+          setSimState({ ...nextSt });
+          setGamepadSnap(polled.gamepad);
+        }
+      } else {
+        if (playingRef.current) {
+          const nextT = trajectory.stepTime(tRef.current, dtS, {
+            speed: speedRef.current,
+            reverse: reverseRef.current,
+            loop: loopRef.current,
+          });
+          if (Math.abs(nextT - tRef.current) > 1e-5) {
+            tRef.current = nextT;
+            setTS(nextT);
+            moved = true;
+          } else if (!loopRef.current) {
+            setPlaying(false);
+          }
+        }
+
+        const keys = keysRef.current;
+        const fwd = (keys.has("KeyW") ? 1 : 0) - (keys.has("KeyS") ? 1 : 0);
+        const right = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
+        const up = (keys.has("KeyE") ? 1 : 0) - (keys.has("KeyQ") ? 1 : 0);
+        if (fwd !== 0 || right !== 0 || up !== 0) {
+          if (camModeRef.current !== "free") {
+            const pose = trajectory.poseAt(
+              tRef.current,
+              camModeRef.current as "fpv" | "chase" | "overview"
+            );
+            freeCamRef.current = freeCameraFromViewmat(pose.viewmat);
+            setCameraMode("free");
+            setViewerMode("free");
+            setPlaying(false);
+          }
+          freeCamRef.current = moveFreeCamera(
+            freeCamRef.current,
+            { forward: fwd, right, up, sprint: keys.has("ShiftLeft") || keys.has("ShiftRight") },
+            dtS
+          );
+          moved = true;
+        }
       }
 
       if (moved || dirtyRef.current) {
@@ -294,13 +430,43 @@ export function ViewerPage() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [trajectory, pushCurrentFrame]);
+  }, [trajectory, pushCurrentFrame, toast]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement || ev.target instanceof HTMLSelectElement) return;
       keysRef.current.add(ev.code);
+      inputMgrRef.current.onKeyDown(ev.code, ev.repeat);
+
+      if (viewerModeRef.current === "simulator") {
+        if (ev.code === "Digit1") {
+          simEngineRef.current.setMode("N");
+          setSimState({ ...simEngineRef.current.getState() });
+        } else if (ev.code === "Digit2") {
+          simEngineRef.current.setMode("S");
+          setSimState({ ...simEngineRef.current.getState() });
+        } else if (ev.code === "Digit3") {
+          simEngineRef.current.setMode("M");
+          setSimState({ ...simEngineRef.current.getState() });
+        } else if (ev.code === "Tab") {
+          ev.preventDefault();
+          setSimDrawerOpen((v) => !v);
+        } else if (ev.code === "KeyF") {
+          setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
+        } else if (ev.code === "KeyG") {
+          setDebugRing((v) => !v);
+        } else if (ev.code === "KeyL") {
+          setShowRoute((v) => !v);
+        } else if (ev.code === "KeyM") {
+          setShowMap3D((v) => !v);
+        } else if (ev.key === "?") {
+          setShowHelp((v) => !v);
+        } else if (ev.code === "Escape") {
+          setShowHelp(false);
+        }
+        return;
+      }
 
       if (ev.code === "Space") {
         ev.preventDefault();
@@ -322,6 +488,7 @@ export function ViewerPage() {
           tRef.current = trajectory.tStart;
           setTS(trajectory.tStart);
           setCameraMode("fpv");
+          setViewerMode("playback");
           setPlaying(false);
           dirtyRef.current = true;
         }
@@ -334,12 +501,19 @@ export function ViewerPage() {
     };
     const onKeyUp = (ev: KeyboardEvent) => {
       keysRef.current.delete(ev.code);
+      inputMgrRef.current.onKeyUp(ev.code);
+    };
+    const onBlur = () => {
+      keysRef.current.clear();
+      inputMgrRef.current.clearKeys();
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, [trajectory]);
 
@@ -522,7 +696,92 @@ export function ViewerPage() {
         onToggleHelp={() => setShowHelp((v) => !v)}
       />
 
-      <PlaybackDock
+      {/* M3.2 Viewer Mode Switcher (Playback | Free Fly | Simulator) */}
+      <div className="fixed left-1/2 top-4 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-zinc-950/85 p-1 text-xs shadow-xl backdrop-blur-md">
+        {(["playback", "free", "simulator"] as ViewerMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              if (m === "simulator") {
+                enterSimulatorMode();
+              } else if (m === "free") {
+                if (camModeRef.current !== "free") {
+                  const pose = trajectory.poseAt(
+                    tRef.current,
+                    camModeRef.current as "fpv" | "chase" | "overview"
+                  );
+                  freeCamRef.current = freeCameraFromViewmat(pose.viewmat);
+                }
+                setPlaying(false);
+                setCameraMode("free");
+                setViewerMode("free");
+                setSimDrawerOpen(false);
+              } else {
+                setCameraMode("fpv");
+                setViewerMode("playback");
+                setSimDrawerOpen(false);
+              }
+            }}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[11px] transition ${
+              viewerMode === m
+                ? "bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/60"
+                : "text-zinc-300 hover:bg-white/10"
+            }`}
+          >
+            {m === "simulator" && <Gamepad2 className="h-3.5 w-3.5" />}
+            <span>{m === "playback" ? "Playback" : m === "free" ? "Free Fly" : "Simulator"}</span>
+          </button>
+        ))}
+        {viewerMode === "simulator" && (
+          <button
+            type="button"
+            onClick={() => setSimDrawerOpen((v) => !v)}
+            className={`ml-1 rounded-full p-1.5 transition ${
+              simDrawerOpen ? "bg-white/15 text-cyan-300" : "text-zinc-400 hover:bg-white/10 hover:text-white"
+            }`}
+            title="Toggle Simulator Setup (Tab)"
+          >
+            <Sliders className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {viewerMode === "simulator" && (
+        <SimControlsDrawer
+          open={simDrawerOpen}
+          onClose={() => setSimDrawerOpen(false)}
+          simState={simState}
+          simCameraView={simCameraView}
+          inputConfig={inputConfig}
+          simConfig={simConfig}
+          gamepad={gamepadSnap}
+          onFlightModeChange={(mode) => {
+            simEngineRef.current.setMode(mode);
+            setSimState({ ...simEngineRef.current.getState() });
+          }}
+          onSimCameraViewChange={setSimCameraView}
+          onInputConfigChange={(patch) => {
+            inputMgrRef.current.setConfig(patch);
+            setInputConfig({ ...inputMgrRef.current.getConfig() });
+          }}
+          onSimConfigChange={(patch) => {
+            const next = { ...simConfig, ...patch };
+            setSimConfig(next);
+            simEngineRef.current.updateConfig(patch);
+          }}
+          onHoverBrake={() => simEngineRef.current.triggerHoverBrake()}
+          onRth={() => simEngineRef.current.triggerRTH()}
+          onResetHome={() => {
+            simEngineRef.current.resetToHome();
+            setSimState({ ...simEngineRef.current.getState() });
+            dirtyRef.current = true;
+          }}
+        />
+      )}
+
+      {viewerMode !== "simulator" && (
+        <PlaybackDock
         tS={tS}
         tStart={trajectory.tStart}
         tEnd={trajectory.tEnd}
@@ -573,6 +832,7 @@ export function ViewerPage() {
         onToggleRoute={() => setShowRoute((v) => !v)}
         onToggleMap3D={() => setShowMap3D((v) => !v)}
       />
+      )}
     </div>
   );
 }
