@@ -246,8 +246,6 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
 
     # 1. Extract RootSIFT features & sample exact RGB colors for bottom (1) and top (0) lenses
     print(f"[M3] Extracting RootSIFT on {n_cams} keyframes @ {work_res}x{work_res}...")
-    feats: dict[int, list[FrameFeatures]] = {0: [], 1: []}
-    uv_rgb_map: dict[tuple[int, int], dict[tuple[float, float], np.ndarray]] = {}
 
     def extract(job: tuple[int, int]) -> tuple[FrameFeatures, dict[tuple[float, float], np.ndarray]]:
         kf_pos, lid = job
@@ -275,12 +273,12 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         colors = {(round(u, 2), round(v, 2)): c for (u, v), c in zip(uv.tolist(), rgb_pts)}
         return FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc), colors
 
-    for ff, colors in pool.map(extract, [(kf_pos, lid) for kf_pos in range(n_cams) for lid in (1, 0)]):
-        feats[ff.lens_id].append(ff)
-        if colors:
-            uv_rgb_map[(ff.kf_pos, ff.lens_id)] = colors
+    extracted = {(kf_pos, lid): pool.submit(extract, (kf_pos, lid)) for kf_pos in range(n_cams) for lid in (1, 0)}
 
-    # 2. Sequential matching + unit-sphere Essential RANSAC
+    def features(lid: int, kf_pos: int) -> FrameFeatures:
+        return extracted[(kf_pos, lid)].result()[0]
+
+    # 2. Sequential matching + unit-sphere Essential RANSAC, on the GPU while the CPU is still extracting
     print("[M3] Matching sequential pairs + spherical Essential RANSAC...")
     device_desc: dict[tuple[int, int], torch.Tensor] = {}
 
@@ -296,7 +294,7 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         """Match ``(lens, i, j)`` pairs and keep those with a consistent relative pose."""
 
         def verify(lid: int, i: int, j: int, mi: np.ndarray, mj: np.ndarray) -> PairwiseEdge | None:
-            fi, fj = feats[lid][i], feats[lid][j]
+            fi, fj = features(lid, i), features(lid, j)
             res = estimate_relative_pose_bearing(fi.bearings[mi], fj.bearings[mj], angular_thresh_deg=2.0, min_inliers=min_inliers)
             if res is None:
                 return None
@@ -307,11 +305,11 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
                 uv_i=fi.uv[mi[inl]], uv_j=fj.uv[mj[inl]], is_loop=is_loop,
             )
 
-        jobs = [
-            pool.submit(verify, lid, i, j, *match_features_mutual(on_device(feats[lid][i]), on_device(feats[lid][j]), ratio=0.75))
-            for lid, i, j in pairs
-        ]
-        return [e for e in (job.result() for job in jobs) if e is not None]
+        jobs = {}
+        for lid, i, j in sorted(pairs, key=lambda pair: pair[2]):  # in the order the features arrive
+            matches = match_features_mutual(on_device(features(lid, i)), on_device(features(lid, j)), ratio=0.75)
+            jobs[(lid, i, j)] = pool.submit(verify, lid, i, j, *matches)
+        return [e for e in (jobs[pair].result() for pair in pairs) if e is not None]
 
     edges = verified_edges(
         [
@@ -335,6 +333,7 @@ def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
         LoopClosureEdge(frame_i=kfs[e.kf_i].frame_idx, frame_j=kfs[e.kf_j].frame_idx, inliers=len(e.inlier_kp_i)) for e in loops
     ]
     device_desc.clear()
+    uv_rgb_map = {key: job.result()[1] for key, job in extracted.items()}
 
     # 4. Automatic hand-eye R_cam_from_body calibration
     print(f"[M3] Solving hand-eye R_cam_from_body ({len(edges)} edges, {len(loop_edges)} loop closures)...")

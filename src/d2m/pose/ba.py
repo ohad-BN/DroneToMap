@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -138,6 +139,26 @@ def _huber_cost_scalar(err_vec: torch.Tensor, delta: float) -> float:
     return float(torch.where(mag <= delta, quad, lin).sum().item())
 
 
+def _observation_pairs(
+    lm_local: torch.Tensor, n_lms: int, chunk: int = 400_000
+) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    """Every ordered pair of observations of the same landmark, about *chunk* pairs at a time."""
+    order = torch.argsort(lm_local, stable=True)
+    count = torch.bincount(lm_local, minlength=n_lms)
+    start = torch.cumsum(count, 0) - count
+    partners = count[lm_local[order]]  # one per observation, itself included
+    total = torch.cumsum(partners, 0)
+    lo, n = 0, len(order)
+    while lo < n:
+        done = total[lo - 1] if lo else total.new_zeros(())
+        hi = max(lo + 1, int(torch.searchsorted(total, done + chunk, right=True)))
+        rep = partners[lo:hi]
+        pos = torch.repeat_interleave(torch.arange(lo, hi, device=lm_local.device), rep)
+        nth = torch.arange(len(pos), device=lm_local.device) - (total[pos] - partners[pos] - done)
+        yield order[pos], order[start[lm_local[order[pos]]] + nth]
+        lo = hi
+
+
 def _run_schur_lm_polish(
     R_wb: torch.Tensor,
     t_wb: torch.Tensor,
@@ -178,6 +199,7 @@ def _run_schur_lm_polish(
     uniq_lms, lm_local = torch.unique(obs_lm, sorted=True, return_inverse=True)
     n_lms = int(uniq_lms.shape[0])
     lms_a = lms[uniq_lms].clone()
+    pair_chunks = list(_observation_pairs(lm_local, n_lms))
 
     # Global parameter layout: [d_omega_bot (3), t_lr (3), (intr_t (7), intr_b (7)) | (intr_shared (7))]
     if optimize_intrinsics:
@@ -238,22 +260,24 @@ def _run_schur_lm_polish(
     ) -> torch.Tensor | None:
         if tie_uv_t is None or tie_uv_b is None or tie_uv_t.shape[0] == 0:
             return None
-        R_bt = R_cb_b_c @ R_cb_t.T
+        on = R_cb_b_c.device
+        R_top, uv_t, uv_b = R_cb_t.to(on), tie_uv_t.to(on), tie_uv_b.to(on)
+        R_bt = R_cb_b_c @ R_top.T
         rays_t = (
             rays_t_cached
             if rays_t_cached is not None
-            else unproject_kb(tie_uv_t, it_c[0], it_c[1], it_c[2], it_c[3], it_c[4], it_c[5], it_c[6], n_iters=4)
+            else unproject_kb(uv_t, it_c[0], it_c[1], it_c[2], it_c[3], it_c[4], it_c[5], it_c[6], n_iters=4)
         )
         X_b = (R_bt @ (40.0 * rays_t).unsqueeze(-1)).squeeze(-1) + t_lr_c[None]
         uv_b_pred, _, _ = project_kb(X_b, ib_c[0], ib_c[1], ib_c[2], ib_c[3], ib_c[4], ib_c[5], ib_c[6])
         rays_b = (
             rays_b_cached
             if rays_b_cached is not None
-            else unproject_kb(tie_uv_b, ib_c[0], ib_c[1], ib_c[2], ib_c[3], ib_c[4], ib_c[5], ib_c[6], n_iters=4)
+            else unproject_kb(uv_b, ib_c[0], ib_c[1], ib_c[2], ib_c[3], ib_c[4], ib_c[5], ib_c[6], n_iters=4)
         )
         X_t = (R_bt.T @ (40.0 * rays_b - t_lr_c[None]).unsqueeze(-1)).squeeze(-1)
         uv_t_pred, _, _ = project_kb(X_t, it_c[0], it_c[1], it_c[2], it_c[3], it_c[4], it_c[5], it_c[6])
-        return torch.cat([uv_b_pred - tie_uv_b, uv_t_pred - tie_uv_t], dim=0)
+        return torch.cat([uv_b_pred - uv_b, uv_t_pred - uv_t], dim=0)
 
     def _total_cost(
         R_wb_c: torch.Tensor,
@@ -417,38 +441,37 @@ def _run_schur_lm_polish(
         H_cc[p_pose:, p_pose:] = torch.einsum("kci,kcj->ij", Jw_g, Jw_g)
         g_c[p_pose:] = torch.einsum("kci,kc->i", Jw_g, rw)
 
-        # Schur complement H_S = H_cc - H_cl @ H_ll_inv @ H_lc (chunked over landmarks for low VRAM!)
-        # Build sparse H_cl only across non-empty (obs -> cam, lm) links using chunked scatter
+        # Schur complement H_S = H_cc - H_cl @ H_ll_inv @ H_lc, summed over pairs of observations of one landmark:
+        # a landmark is seen by few keyframes, so nearly all of H_cl is zero.
         H_pl_obs = Jw_p.transpose(-1, -2) @ Jw_l  # [K, 6, 3]
         H_gl_obs = Jw_g.transpose(-1, -2) @ Jw_l  # [K, p_g, 3]
+        H_gl = torch.zeros((n_lms, p_g, 3), dtype=dtype, device=dev)
+        H_gl.index_add_(0, lm_local, H_gl_obs)
+        B_p = H_pl_obs @ H_ll_inv[lm_local]  # [K, 6, 3]
+        B_g = H_gl @ H_ll_inv  # [n_lms, p_g, 3]
+
+        S_pp = torch.zeros((n_cams * n_cams, 6, 6), dtype=dtype, device=dev)
+        for first, second in pair_chunks:
+            # B_p @ H_pl^T written out: a batched matmul of matrices this small is many times slower.
+            left, right = B_p[first], H_pl_obs[second]
+            block = left[:, :, None, 0] * right[:, None, :, 0]
+            block.addcmul_(left[:, :, None, 1], right[:, None, :, 1])
+            block.addcmul_(left[:, :, None, 2], right[:, None, :, 2])
+            S_pp.index_add_(0, obs_kf[first] * n_cams + obs_kf[second], block)
+        S_pg = torch.zeros((n_cams, 6, p_g), dtype=dtype, device=dev)
+        S_pg.index_add_(0, obs_kf, B_p @ H_gl[lm_local].transpose(-1, -2))
+        S_pg_flat = S_pg.reshape(p_pose, p_g)
+        s_p_rhs = torch.zeros((n_cams, 6), dtype=dtype, device=dev)
+        s_p_rhs.index_add_(0, obs_kf, (B_p @ g_l[lm_local].unsqueeze(-1)).squeeze(-1))
+
         H_S = H_cc.clone()
+        H_S[:p_pose, :p_pose] -= S_pp.view(n_cams, n_cams, 6, 6).permute(0, 2, 1, 3).reshape(p_pose, p_pose)
+        H_S[:p_pose, p_pose:] -= S_pg_flat
+        H_S[p_pose:, :p_pose] -= S_pg_flat.T
+        H_S[p_pose:, p_pose:] -= torch.einsum("mic,mjc->ij", B_g, H_gl)
         g_S = g_c.clone()
-
-        chunk_lm = 512
-        for lm0 in range(0, n_lms, chunk_lm):
-            lm1 = min(lm0 + chunk_lm, n_lms)
-            cnt = lm1 - lm0
-            sel = (lm_local >= lm0) & (lm_local < lm1)
-            if not bool(sel.any()):
-                continue
-            loc_l = lm_local[sel] - lm0
-            loc_k = obs_kf[sel]
-            # Use contiguous index_add_ so duplicate (lm, cam) or repeated lm entries accumulate cleanly
-            B_pl = torch.zeros((cnt * n_cams, 6, 3), dtype=dtype, device=dev)
-            B_pl.index_add_(0, loc_l * n_cams + loc_k, H_pl_obs[sel])
-            B_gl = torch.zeros((cnt, p_g, 3), dtype=dtype, device=dev)
-            B_gl.index_add_(0, loc_l, H_gl_obs[sel])
-            B_cl = torch.cat([B_pl.view(cnt, p_pose, 3), B_gl], dim=1)
-
-            # B_cl_inv = B_cl @ H_ll_inv[lm0:lm1]  -> [cnt, p_c, 3]
-            Hinv_c = H_ll_inv[lm0:lm1]
-            B_inv = torch.bmm(B_cl, Hinv_c)
-            # Accumulate H_S -= sum_m B_inv[m] @ B_cl[m]^T using flattened matmul
-            B_inv_2d = B_inv.permute(1, 0, 2).reshape(p_c, cnt * 3)
-            B_cl_2d = B_cl.permute(1, 0, 2).reshape(p_c, cnt * 3)
-            H_S -= B_inv_2d @ B_cl_2d.T
-            # Accumulate g_S -= sum_m B_inv[m] @ g_l[m]
-            g_S -= torch.mv(B_inv_2d, g_l[lm0:lm1].reshape(cnt * 3))
+        g_S[:p_pose] -= s_p_rhs.reshape(p_pose)
+        g_S[p_pose:] -= torch.einsum("mic,mc->i", B_g, g_l)
 
         # Add weak IMU/GPS priors + gauge anchor (vectorized)
         s_p = float(n_obs)
@@ -486,11 +509,15 @@ def _run_schur_lm_polish(
         if tie_r is not None:
             tie_px = torch.sqrt(torch.clamp((tie_r * tie_r).sum(dim=-1), min=1e-24))
             tw = torch.sqrt(lambda_cross_lens * _huber_weights(tie_px, huber_delta_px))
-            J_tie = torch.empty((tie_r.shape[0], 2, p_g), dtype=dtype, device=dev)
+            # About a thousand ties, once per column: far too little work per call for the GPU.
+            J_tie = torch.empty((tie_r.shape[0], 2, p_g), dtype=dtype)
+            here = [v.cpu() for v in (cur_R_cb_b, cur_t_lr, cur_it, cur_ib)]
+            rays_t0, rays_b0, tie_0 = rays_t0.cpu(), rays_b0.cpu(), tie_r.cpu()
+            eps_cpu = eps_glob.cpu()
             for col in range(p_g):
-                dg_p = torch.zeros(p_g, dtype=dtype, device=dev)
-                dg_p[col] = eps_glob[col]
-                Rb_p, tl_p, it_p, ib_p = _apply_glob(cur_R_cb_b, cur_t_lr, cur_it, cur_ib, dg_p)
+                dg_p = torch.zeros(p_g, dtype=dtype)
+                dg_p[col] = eps_cpu[col]
+                Rb_p, tl_p, it_p, ib_p = _apply_glob(*here, dg_p)
                 if optimize_intrinsics:
                     if independent_intrinsics:
                         rt_c = None if (6 <= col < 13) else rays_t0
@@ -503,8 +530,8 @@ def _run_schur_lm_polish(
                     rb_c = rays_b0
                 tr_p = _cross_lens_res(Rb_p, tl_p, it_p, ib_p, rays_t_cached=rt_c, rays_b_cached=rb_c)
                 assert tr_p is not None
-                J_tie[:, :, col] = (tr_p - tie_r) / eps_glob[col]
-            Jt_w = J_tie * tw[:, None, None]
+                J_tie[:, :, col] = (tr_p - tie_0) / eps_cpu[col]
+            Jt_w = J_tie.to(dev) * tw[:, None, None]
             rt_w = tie_r * tw[:, None]
             H_S[p_pose:, p_pose:] += torch.einsum("kci,kcj->ij", Jt_w, Jt_w)
             g_S[p_pose:] += torch.einsum("kci,kc->i", Jt_w, rt_w)
