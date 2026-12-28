@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import shutil
 import json
 import time
 from dataclasses import asdict
@@ -34,6 +35,8 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_frames_index, export_path_json, export_ply, export_splat
+from d2m.gs.native_engine import recipe as native_recipe
+from d2m.gs.native_engine import train_native
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.skybox import DirectionalSkybox
@@ -127,6 +130,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"exposure_comp={eff_exposure_comp}",
         flush=True,
     )
+    use_native = args.engine == "native"
+    if use_native and (args.camera_mode != "single_lens" or bool(args.chunked) or args.init_mode == "hybrid"):
+        raise ValueError("--engine native needs --camera-mode single_lens, landmark initialisation and no --chunked.")
+    nvme_cache_dir = args.nvme_cache_dir
+    own_crop_cache = use_native and nvme_cache_dir is None
+    if own_crop_cache:
+        nvme_cache_dir = str(out_dir / "crop_cache")
     dataset: StreamingSingleLensCropDataset | StreamingCubemapDataset | StreamingFisheyeDataset
     is_pinhole_mode = args.camera_mode in ("cubemap", "single_lens")
     if args.camera_mode == "single_lens":
@@ -142,7 +152,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             use_drone_mask=bool(args.drone_mask),
             drone_mask_path=args.drone_mask_path,
             mask_out_dir=out_dir,
-            nvme_cache_dir=args.nvme_cache_dir,
+            nvme_cache_dir=nvme_cache_dir,
         )
     elif args.camera_mode == "cubemap":
         dataset = StreamingCubemapDataset(
@@ -176,7 +186,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         flush=True,
     )
     preload_info: dict[str, Any] | None = None
-    if isinstance(dataset, (StreamingCubemapDataset, StreamingSingleLensCropDataset)) and bool(args.preload_cache):
+    if use_native and isinstance(dataset, StreamingSingleLensCropDataset):
+        t_crops = time.perf_counter()
+        preload_info = {"mode": "native", "preloaded": dataset.write_train_crops(), "elapsed_s": round(time.perf_counter() - t_crops, 3)}
+        print(f"[M4] Preload: {preload_info}", flush=True)
+    elif isinstance(dataset, (StreamingCubemapDataset, StreamingSingleLensCropDataset)) and bool(args.preload_cache):
         preload_info = dataset.preload_train_views()
         print(f"[M4] Preload: {preload_info}", flush=True)
 
@@ -251,7 +265,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     chunking_meta: dict[str, Any] | None = None
     prune_report: dict[str, Any] | None = None
-    if bool(getattr(args, "chunked", False)) and args.camera_mode == "single_lens":
+    if use_native and isinstance(dataset, StreamingSingleLensCropDataset):
+        settings = native_recipe(eff_iters, eff_max_gs, int(args.post_prune_polish) if do_rw_prune else 0)
+        for item in args.native_setting:
+            name, sep, value = item.partition("=")
+            if not sep:
+                raise ValueError(f"--native-setting expects name=value, got {item!r}")
+            settings[name] = value
+        try:
+            train_res = train_native(
+                dataset, out_dir, settings, sky_shell_points=eff_sky_shell,
+                importance_sampling=bool(args.importance_sampling), sky_weight=float(args.sky_weight),
+                seed=int(args.seed), device=args.device,
+            )
+        finally:
+            if own_crop_cache:
+                shutil.rmtree(out_dir / "crop_cache", ignore_errors=True)
+        dataset.set_pose_refinement(train_res.pose_state)
+        print(
+            f"[M4] Native engine trained in {train_res.train_time_s:.2f}s | GS: {train_res.initial_gaussians} -> "
+            f"{train_res.final_gaussians} | peak_vram={train_res.peak_vram_mb:.1f} MB",
+            flush=True,
+        )
+    elif bool(getattr(args, "chunked", False)) and args.camera_mode == "single_lens":
         chunk_trainer = ChunkedSingleLensTrainer(
             cfg,
             chunk_length_m=float(getattr(args, "chunk_length_m", 22.0)),
@@ -439,6 +475,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "schema_version": "1.0",
         "run_id": out_dir.name,
         "dataset": dataset_name,
+        "engine": str(args.engine),
         "camera_mode": str(args.camera_mode),
         "rasterize_mode": str(args.rasterize_mode),
         "work_res": dataset.width,
@@ -746,6 +783,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
     p_run.add_argument("--crop-fov-deg", type=float, default=90.0, help="Pin90 crop FOV in degrees for single_lens mode (default: 90.0)")
     p_run.add_argument("--crop-tilt-deg", type=float, default=52.0, help="Ring crop tilt from optical axis in degrees (default: 52.0)")
+    p_run.add_argument("--engine", choices=["python", "native"], default="python", help="Training engine: python (gsplat) or native (C++/CUDA, built by native/build.ps1; single_lens only)")
+    p_run.add_argument("--native-setting", action="append", default=[], metavar="NAME=VALUE", help="Override a field of TrainConfig in native/src/train/trainer.h; repeatable")
     p_run.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True, help="Auto-mask static drone fuselage/prop guards in single_lens mode (default: True)")
     p_run.add_argument("--drone-mask-path", default=None, help="Optional precomputed drone_mask.npz path")
     p_run.add_argument("--init-mode", choices=["landmarks", "hybrid"], default=None, help="Gaussian init mode (default: landmarks for cubemap, hybrid for fisheye)")

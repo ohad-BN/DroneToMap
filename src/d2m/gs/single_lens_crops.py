@@ -281,6 +281,16 @@ class StreamingSingleLensCropDataset:
         self._dev_masks: dict[str, list[torch.Tensor]] = {}
         self._pinned_rgb_buf: torch.Tensor | None = None
 
+    def use_half_pixel_centres(self) -> None:
+        """Make ``K`` count pixel i as centred at i + 0.5, as gsplat and the native engine do.
+
+        The crops are sampled with pixel i centred at i, so without this the renderer sees every crop half a
+        pixel off. The Python trainer keeps the old ``K``, and its models must be evaluated the same way.
+        """
+        if self.K[0, 2] == (self.width - 1) * 0.5:
+            self.K[:2, 2] += 0.5
+            self._dev_static.clear()
+
     def set_pose_refinement(self, state: dict[str, Any] | None) -> None:
         """Serve refined lens poses from now on (keyframes missing from *state* get interpolated corrections)."""
         self._refined_lens_w2c = (

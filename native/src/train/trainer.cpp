@@ -219,10 +219,16 @@ struct Readback {
     float pose[6], exposure[12], loss[3];
 };
 
+size_t free_memory() {
+    size_t free = 0, total = 0;
+    check_cuda(cudaMemGetInfo(&free, &total), "cudaMemGetInfo");
+    return free;
+}
+
 class Trainer {
 public:
     Trainer(const Scene& scene, const TrainConfig& config)
-        : scene_(scene), config_(config), lens_(scene, config), splats_(std::max(config.max_splats, scene.splats)),
+        : scene_(scene), config_(config), free_at_start_(free_memory()), lens_(scene, config), splats_(std::max(config.max_splats, scene.splats)),
           full_(scene, false), half_(scene, true) {
         const size_t pixels = static_cast<size_t>(scene.width) * scene.height;
         image_.reserve(3 * pixels);
@@ -395,9 +401,8 @@ private:
     }
 
     void report(int done, Clock::time_point start) {
-        size_t free = 0, total = 0;
-        cudaMemGetInfo(&free, &total);
-        const size_t used = renderer_.memory_bytes() + splats_.memory_bytes();
+        const size_t free = free_memory();
+        const size_t used = free_at_start_ > free ? free_at_start_ - free : 0;
         peak_memory_ = std::max(peak_memory_, used);
         std::printf("progress step=%d/%d splats=%d visible=%d loss=%.4f recycled=%lld memory_mb=%.0f free_mb=%.0f elapsed=%.1f\n",
                     done, config_.iters, splats_.count, renderer_.visible(), loss_sum_ / std::max(1, loss_count_),
@@ -411,6 +416,7 @@ private:
 
     const Scene& scene_;
     const TrainConfig& config_;
+    const size_t free_at_start_;  // before anything below is allocated
     LensParameters lens_;
     SplatStore splats_;
     Renderer renderer_;
