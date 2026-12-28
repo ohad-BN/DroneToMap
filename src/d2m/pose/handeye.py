@@ -179,6 +179,7 @@ def triangulate_tracks_midpoint(
     min_depth_m: float = 0.2,
     max_depth_m: float = 120.0,
     max_reproj_px: float = 10.0,
+    min_parallax_deg: float = 0.0,
 ) -> dict[str, Any]:
     """Closed-form multi-view ray-midpoint triangulation with depth & reprojection culling."""
     landmarks_xyz: list[np.ndarray] = []
@@ -226,6 +227,7 @@ def triangulate_tracks_midpoint(
 
         errs: list[float] = []
         valid = True
+        unit_vecs: list[np.ndarray] = []
         for R_cw, t_cw, intr, u, v in obs_cams:
             p_c = R_cw @ X + t_cw
             dist = float(np.linalg.norm(p_c))
@@ -246,6 +248,24 @@ def triangulate_tracks_midpoint(
                 valid = False
                 break
             errs.append(err)
+            if min_parallax_deg > 0.0:
+                o_w = -(R_cw.T @ t_cw)
+                vec = X - o_w
+                vn = float(np.linalg.norm(vec))
+                if vn > 1e-9:
+                    unit_vecs.append(vec / vn)
+
+        if valid and min_parallax_deg > 0.0 and len(unit_vecs) >= 2:
+            cos_thresh = math.cos(math.radians(float(min_parallax_deg)))
+            # Reject track only when all ray pairs are narrower than min_parallax_deg.
+            min_cos = 1.0
+            for i_u in range(len(unit_vecs)):
+                for j_u in range(i_u + 1, len(unit_vecs)):
+                    c = float(np.dot(unit_vecs[i_u], unit_vecs[j_u]))
+                    if c < min_cos:
+                        min_cos = c
+            if min_cos > cos_thresh:
+                valid = False
 
         if valid and errs:
             landmarks_xyz.append(X)

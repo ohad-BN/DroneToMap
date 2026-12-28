@@ -206,6 +206,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         exp_offdiag_weight=float(getattr(args, "exp_offdiag_weight", 1.0)),
         importance_sampling=bool(getattr(args, "importance_sampling", False)),
         sky_weight=float(getattr(args, "sky_weight", 0.25)),
+        strategy=str(getattr(args, "strategy", "default")),
+        mcmc_noise_lr=float(getattr(args, "mcmc_noise_lr", 5e5)),
+        mcmc_opacity_reg=float(getattr(args, "mcmc_opacity_reg", 0.01)),
+        mcmc_scale_reg=float(getattr(args, "mcmc_scale_reg", 0.01)),
+        rate_boost=float(getattr(args, "rate_boost", 1.0)),
+        rate_boost_steps=int(getattr(args, "rate_boost_steps", 0)),
+        schedule_scale=float(getattr(args, "schedule_scale", 1.0)),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -396,6 +403,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             "total_iters": train_res.total_iters,
             "stage1_iters": train_res.stage1_iters,
             "stage2_iters": train_res.stage2_iters,
+            "strategy": train_res.strategy,
+            "mcmc_relocated_total": train_res.mcmc_relocated_total,
+            "mcmc_added_total": train_res.mcmc_added_total,
+            "rate_boost": train_res.rate_boost,
+            "schedule_scale": train_res.schedule_scale,
             "initial_gaussians": train_res.initial_gaussians,
             "temporal_seeded_gaussians": train_res.temporal_seeded_gaussians,
             "final_gaussians": train_res.final_gaussians,
@@ -671,6 +683,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--chunk-iters", type=int, default=7_500, help="Training iterations per spatial chunk (default: 7500)")
     p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=False, help="Downweight sky crops and prioritize textured detail views (default: False)")
     p_run.add_argument("--sky-weight", type=float, default=0.25, help="Relative sampling weight for top_up sky crop (default: 0.25)")
+    p_run.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="Densification strategy: default or mcmc (V2 fast relocation, default: default)")
+    p_run.add_argument("--mcmc-noise-lr", type=float, default=5e5, help="MCMC position noise LR (auto-scaled by scene radius, default: 5e5)")
+    p_run.add_argument("--mcmc-opacity-reg", type=float, default=0.01, help="MCMC opacity regularization weight (default: 0.01)")
+    p_run.add_argument("--mcmc-scale-reg", type=float, default=0.01, help="MCMC scale regularization weight (default: 0.01)")
+    p_run.add_argument("--rate-boost", type=float, default=1.0, help="Fast-schedule LR boost (b on scales/quats/sh, b^2 on opacities, default: 1.0)")
+    p_run.add_argument("--rate-boost-steps", type=int, default=0, help="Hold steps for rate boost before linear cooldown to 1.0 (default: 0)")
+    p_run.add_argument("--schedule-scale", type=float, default=1.0, help="Scale refine_start/refine_every/sh_ramp proportionally (default: 1.0)")
     p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap/single_lens)")
     p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
     p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")

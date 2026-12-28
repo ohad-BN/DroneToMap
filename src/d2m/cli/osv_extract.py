@@ -152,6 +152,8 @@ def cmd_extract(args: argparse.Namespace) -> int:
             rear_stream_idx=rear_idx,
             image_format=args.format,
             resize=args.resize,
+            hwaccel=args.hwaccel,
+            parallel_streams=args.parallel_streams,
         )
         front_map = demux["front_paths"]
         rear_map = demux["rear_paths"]
@@ -166,6 +168,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
                     p, local_sel, out_dir, work_dir,
                     front_stream_idx=front_idx, rear_stream_idx=rear_idx,
                     image_format=args.format, resize=args.resize,
+                    hwaccel=args.hwaccel, parallel_streams=args.parallel_streams,
                 )
                 for loc, fpath in part["front_paths"].items():
                     front_map[loc + offset] = fpath
@@ -278,6 +281,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--max-gap", type=float, default=2.0, help="Max time gap between keyframes [s].")
     p_ext.add_argument("--format", choices=["jpg", "png"], default="jpg", help="Output image format.")
     p_ext.add_argument("--resize", type=int, default=None, help="Optional square resize (e.g. 1920).")
+    p_ext.add_argument(
+        "--hwaccel",
+        choices=["auto", "cuda", "none"],
+        default="auto",
+        help="FFmpeg decode acceleration ('auto' uses CUDA nvdec when available with CPU fallback).",
+    )
+    p_ext.add_argument(
+        "--parallel-streams",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Extract front and rear fisheye streams in parallel (default: True).",
+    )
     p_ext.add_argument("--no-plots", action="store_true", help="Skip diagnostic PNG plots.")
     p_ext.set_defaults(func=cmd_extract)
     return parser

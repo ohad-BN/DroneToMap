@@ -79,6 +79,13 @@ class TrainConfig:
     exp_offdiag_weight: float = 1.0
     importance_sampling: bool = False
     sky_weight: float = 0.25
+    strategy: str = "default"
+    mcmc_noise_lr: float = 5e5
+    mcmc_opacity_reg: float = 0.01
+    mcmc_scale_reg: float = 0.01
+    rate_boost: float = 1.0
+    rate_boost_steps: int = 0
+    schedule_scale: float = 1.0
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -112,6 +119,11 @@ class TrainResult:
     peak_vram_mb: float
     visdom_pruned_count: int = 0
     exposure_state: dict[str, Any] | None = None
+    strategy: str = "default"
+    mcmc_relocated_total: int = 0
+    mcmc_added_total: int = 0
+    rate_boost: float = 1.0
+    schedule_scale: float = 1.0
 
 
 def build_optimizers(
@@ -146,6 +158,43 @@ def build_optimizers(
         name: torch.optim.Adam([param], lr=lrs[name], eps=1e-15)
         for name, param in params.items()
     }
+
+
+def compute_rate_boost_multiplier(
+    step: int,
+    rate_boost: float,
+    rate_boost_steps: int,
+) -> float:
+    """Return LR multiplier for fast-schedule ``rate_boost`` with linear cooldown."""
+    b = float(rate_boost)
+    hold = int(rate_boost_steps)
+    if b <= 1.0 or hold <= 0:
+        return 1.0
+    if step < hold:
+        return b
+    if step < 2 * hold:
+        t = float(step - hold) / float(hold)
+        return b + (1.0 - b) * t
+    return 1.0
+
+
+class TrackedMCMCStrategy(MCMCStrategy):
+    """``MCMCStrategy`` subclass tracking relocated and newly added Gaussian counts."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.relocated_total: int = 0
+        self.added_total: int = 0
+
+    def _relocate_gs(self, params: Any, optimizers: Any, binoms: Any) -> int:
+        n = int(super()._relocate_gs(params, optimizers, binoms))
+        self.relocated_total += n
+        return n
+
+    def _add_new_gs(self, params: Any, optimizers: Any, binoms: Any) -> int:
+        n = int(super()._add_new_gs(params, optimizers, binoms))
+        self.added_total += n
+        return n
 
 
 class TrackedDefaultStrategy(DefaultStrategy):
@@ -397,7 +446,11 @@ class TemporalFisheyeGSTrainer:
         if self.config.lambda_scale_reg > 0.0:
             loss = loss + self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         if isinstance(strategy, MCMCStrategy):
-            loss = loss + 0.005 * opacities.mean() + 0.005 * scales_lin.mean()
+            loss = (
+                loss
+                + float(self.config.mcmc_opacity_reg) * opacities.mean()
+                + float(self.config.mcmc_scale_reg) * scales_lin.mean()
+            )
         if apply_tier1_reg:
             if (
                 self.config.lambda_depth > 0.0
@@ -727,25 +780,37 @@ class TemporalFisheyeGSTrainer:
                 del optimizers
                 release_cuda_cache()
 
-            # --- Stage 2: Global Polish + Dual Strategy (MCMC for 3DGUT, Default for EWA/Pinhole) ---
+            # --- Stage 2: Global Polish + Dual Strategy (MCMC or Default) ---
+            use_mcmc = bool(cfg.with_ut or str(cfg.strategy).lower() == "mcmc")
+            eff_sched = min(max(float(cfg.schedule_scale), 0.1), 1.0)
+            eff_refine_start = max(50, int(round(cfg.refine_start_iter * eff_sched))) if eff_sched < 1.0 else int(cfg.refine_start_iter)
+            eff_refine_every = max(25, int(round(cfg.refine_every * eff_sched))) if eff_sched < 1.0 else int(cfg.refine_every)
+            eff_sh_ramp = max(100, int(round(cfg.sh_ramp_every * eff_sched))) if eff_sched < 1.0 else int(cfg.sh_ramp_every)
+
+            eff_sel_adam = bool(cfg.use_selective_adam)
+            if use_mcmc and eff_sel_adam:
+                eff_sel_adam = False
+                print("[M4] strategy=mcmc: using fused Adam for safe relocation optimizer state.", flush=True)
+
             params = model.to_param_dict()
             optimizers = build_optimizers(
                 params,
                 scene_scale=r_scene,
-                use_selective_adam=cfg.use_selective_adam,
+                use_selective_adam=eff_sel_adam,
                 consistent_scale=cfg.consistent_scene_scale,
             )
-            lr_means_init = float(optimizers["means"].param_groups[0]["lr"])
+            base_lrs = {name: float(opt.param_groups[0]["lr"]) for name, opt in optimizers.items()}
+            lr_means_init = base_lrs["means"]
             lr_means_final = lr_means_init * 0.01
             strategy_scale = r_scene if cfg.consistent_scene_scale else min(scene_scale, 10.0)
             strategy: TrackedDefaultStrategy | MCMCStrategy
-            if cfg.with_ut:
-                strategy = MCMCStrategy(
+            if use_mcmc:
+                strategy = TrackedMCMCStrategy(
                     cap_max=cfg.max_gaussians,
-                    noise_lr=5e5 / max(strategy_scale, 1.0),
-                    refine_start_iter=cfg.refine_start_iter,
+                    noise_lr=float(cfg.mcmc_noise_lr) / max(strategy_scale, 1.0),
+                    refine_start_iter=eff_refine_start,
                     refine_stop_iter=refine_stop,
-                    refine_every=cfg.refine_every,
+                    refine_every=eff_refine_every,
                     min_opacity=cfg.prune_opa,
                     verbose=False,
                 )
@@ -761,9 +826,9 @@ class TemporalFisheyeGSTrainer:
                     prune_opa=cfg.prune_opa,
                     grow_grad2d=cfg.grow_grad2d,
                     refine_scale2d_stop_iter=r2d_stop,
-                    refine_start_iter=cfg.refine_start_iter,
+                    refine_start_iter=eff_refine_start,
                     refine_stop_iter=refine_stop,
-                    refine_every=cfg.refine_every,
+                    refine_every=eff_refine_every,
                     reset_every=cfg.reset_every,
                     pause_refine_after_reset=cfg.pause_refine_after_reset,
                     absgrad=cfg.absgrad,
@@ -800,7 +865,8 @@ class TemporalFisheyeGSTrainer:
                 if (is_single_lens_10 and hasattr(dataset, "_R_crops"))
                 else None
             )
-            pose_start_step = max(cfg.refine_start_iter, 2000) if stage2_iters > 2500 else cfg.refine_start_iter
+            raw_pose_start = max(cfg.refine_start_iter, 2000) if stage2_iters > 2500 else cfg.refine_start_iter
+            pose_start_step = max(eff_refine_start, int(round(raw_pose_start * eff_sched))) if eff_sched < 1.0 else raw_pose_start
             if pose_lr_init > 0.0:
                 if is_single_lens_10:
                     phys_keys = sorted({(int(kf), 0 if int(cid) < 5 else 1) for kf, cid in train_views})
@@ -848,9 +914,17 @@ class TemporalFisheyeGSTrainer:
                 sampling_cdf[-1] = 1.0
 
             for step in range(stage2_iters):
-                active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
+                active_sh = min(cfg.sh_degree, step // max(1, eff_sh_ramp))
                 lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
                 optimizers["means"].param_groups[0]["lr"] = lr_t
+                if float(cfg.rate_boost) > 1.0 and int(cfg.rate_boost_steps) > 0:
+                    rb = compute_rate_boost_multiplier(step, cfg.rate_boost, cfg.rate_boost_steps)
+                    rb2 = rb * rb
+                    optimizers["scales"].param_groups[0]["lr"] = base_lrs["scales"] * rb
+                    optimizers["quats"].param_groups[0]["lr"] = base_lrs["quats"] * rb
+                    optimizers["sh0"].param_groups[0]["lr"] = base_lrs["sh0"] * rb
+                    optimizers["shN"].param_groups[0]["lr"] = base_lrs["shN"] * rb
+                    optimizers["opacities"].param_groups[0]["lr"] = base_lrs["opacities"] * rb2
                 if pose_opt is not None:
                     p_lr = pose_lr_init * (0.1 ** (step / denom))
                     pose_opt.param_groups[0]["lr"] = p_lr
@@ -930,12 +1004,18 @@ class TemporalFisheyeGSTrainer:
                     if step >= stage2_iters - tail_window:
                         psnrs_tail.append(psnr_v)
                 if (step + 1) % 1000 == 0 or (step + 1) == stage2_iters:
-                    resets_now = int(getattr(strategy, "opacity_resets_fired", 0))
+                    if isinstance(strategy, MCMCStrategy):
+                        strat_tag = (
+                            f"reloc={int(getattr(strategy, 'relocated_total', 0))} | "
+                            f"added={int(getattr(strategy, 'added_total', 0))}"
+                        )
+                    else:
+                        strat_tag = f"resets={int(getattr(strategy, 'opacity_resets_fired', 0))}"
                     print(
                         f"[M4] Stage 2 step {step + 1}/{stage2_iters} | "
                         f"GS={params['means'].shape[0]} | SH={active_sh} | "
                         f"loss={loss_v:.4f} | psnr={psnr_v:.2f} dB | "
-                        f"resets={resets_now} | "
+                        f"{strat_tag} | "
                         f"elapsed={time.perf_counter() - t0:.1f}s",
                         flush=True,
                     )
@@ -943,6 +1023,8 @@ class TemporalFisheyeGSTrainer:
             model.sync_from_param_dict(params)
             _assert_finite_model(model)
             opacity_resets_fired = int(getattr(strategy, "opacity_resets_fired", 0))
+            mcmc_reloc_total = int(getattr(strategy, "relocated_total", 0))
+            mcmc_added_total = int(getattr(strategy, "added_total", 0))
             exposure_state_out: dict[str, Any] | None = None
             if exp_a_param is not None and exp_b_param is not None:
                 exposure_state_out = {
@@ -978,6 +1060,11 @@ class TemporalFisheyeGSTrainer:
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
             visdom_pruned_count=visdom_pruned_total,
             exposure_state=exposure_state_out,
+            strategy="mcmc" if use_mcmc else "default",
+            mcmc_relocated_total=mcmc_reloc_total,
+            mcmc_added_total=mcmc_added_total,
+            rate_boost=float(cfg.rate_boost),
+            schedule_scale=float(cfg.schedule_scale),
         )
 
     def polish_model(

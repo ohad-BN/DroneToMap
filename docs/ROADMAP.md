@@ -569,3 +569,16 @@ flowchart TD
 #### Known Pitfalls & Guardrails
 * Budget disk space before running all 3 full `.OSV` extractions (keyframes + checkpoints for 22+ GB of source video!). Add cleanup flags (`--keep-keyframes`) and disk-space preflight check.
 * Report honest failure cases (e.g., open moving water, extreme blur, unlit glass reflections) if encountered in any flight — never hide regressions.
+
+---
+
+## 5. Version 2 (`V2`) Roadmap — Pure Python + CUDA Quality & Speed Leap (`M2.1`–`M2.4`)
+
+Following `M11` (`PASS`) and our independent `spirula-studio` (`2026.12.15`, `GPLv3`) SOTA benchmark on `0006` `0–120 s` (`13m 56s`, `2.0M` GS, `SSIM 0.922–0.954`), `V2` adopts clean-room academic ideas **implemented 100% in original Python + PyTorch + CUDA (`gsplat 1.5.3`)** — zero `GPLv3` code copying — while preserving our unique CUDA Foveated Renderer (`105–423 FPS @ 1080p`). See [docs/milestones/V2_ROADMAP.md](milestones/V2_ROADMAP.md) for full baseline anchors and honest ceilings.
+
+| ID | Milestone | Status | Plan Document | Primary Deliverable | Key Exit Gate |
+|---|---|---|---|---|---|
+| **M2.1** | Fast GPU Ingest (`nvdec`), Dense Rig-BA Seeding & `MCMCStrategy` Core | **PASS w/ caveats** | [M2_1_PLAN.md](milestones/M2_1_PLAN.md) · [M2_1_REPORT.md](milestones/M2_1_REPORT.md) | `-hwaccel cuda` (`107.6 s`) + `79,402` dense pts + `MCMCStrategy` + `rate-boost`/`schedule-scale` | `0006_120s`: **`27m 27s`** (`9m 12s` faster), **`22.21/24.15 dB`** (`SSIM 0.744/0.752`), **`3.48 GB`** VRAM |
+| **M2.2** | Spatial 3D Bilateral Grid (`16×16×8`) & Diff. Skybox | **PLANNED** | TBD | `src/d2m/gs/{bilagrid,skybox}.py` + `trainer.py`/`eval.py` | Indoor↔outdoor exposure fix; **`>= 25.0–26.5 dB exp`**, **`SSIM >= 0.85`** |
+| **M2.3** | Loop-Safe Multi-Pass Chunked `MCMC` & Full-Flight Scale | **PLANNED** | TBD (subsumes [M12_HOTFIX_PLAN.md](milestones/M12_HOTFIX_PLAN.md)) | `pose_refine_lr=0` lock, `neighbor_dedup`, adaptive polish, `--save-chunks-dir` | Full `0006` **`>= +3.0 dB`** over `m12` (`18.42 dB`), zero starved chunks |
+| **M2.4** | `V2` Auto-Tiers, Studio UI v2 & 4-Way Paper Benchmark | **PLANNED** | TBD | `tiers.py`/`worker.py`/UI v2 + `docs/V2_BENCHMARK_REPORT.md` | `6 GB` laptop verified + `e6` vs `V1` vs `V2` vs `Spirula` report |

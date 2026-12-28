@@ -6,6 +6,7 @@ Stores parameters in the exact dict-key convention expected by ``gsplat.strategy
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 import torch
@@ -244,7 +245,7 @@ def _knn_isotropic_scales(
         return np.full((n, 3), min(max(0.05, min_scale_m), max_scale_m), dtype=np.float32)
     k_q = min(4, n)
     tree = cKDTree(xyz_np)
-    dists, _ = tree.query(xyz_np, k=k_q)
+    dists, _ = tree.query(xyz_np, k=k_q, workers=-1)
     # Exclude self distance at column 0.
     nn_dists = dists[:, 1:]
     mean_d = np.mean(nn_dists, axis=1)
@@ -319,7 +320,15 @@ def init_gaussians_from_landmarks(
         xyz_np = xyz_np[idx]
         rgb_np = rgb_np[idx]
 
+    t_init0 = time.perf_counter()
     scales_np = _knn_isotropic_scales(xyz_np, min_scale_m=min_scale_m, max_scale_m=max_scale_m)
+    if len(xyz_np) >= 10_000:
+        med_s = float(np.median(scales_np[:, 0]))
+        print(
+            f"[init] 3-NN scales for {len(xyz_np):,} landmarks in "
+            f"{time.perf_counter() - t_init0:.2f}s (median_scale={med_s:.4f} m)",
+            flush=True,
+        )
 
     if int(sky_shell_points) > 0:
         med = np.median(xyz_np, axis=0)
