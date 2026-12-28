@@ -349,3 +349,36 @@ export interface ViewerBundleResponse {
   has_course: boolean;
   synthesized_fallback: boolean;
 }
+
+export interface CollisionMeta {
+  schema_version: string;
+  encoding: string;
+  origin: [number, number, number];
+  voxel_m: number;
+  dims: [number, number, number];
+  stats?: {
+    solid_voxels?: number;
+    path_blocked_pct?: number;
+    ray_hit_pct?: number;
+    [key: string]: unknown;
+  };
+}
+
+export type HitboxType = "aabb" | "obb";
+export type HitboxKind = "building" | "obstacle" | "nofly";
+
+export interface HitboxItem {
+  id: string;
+  label: string;
+  type: HitboxType;
+  kind: HitboxKind;
+  center: [number, number, number];
+  size: [number, number, number];
+  quat_wxyz?: [number, number, number, number];
+}
+
+export interface HitboxesFile {
+  schema_version: "1.0";
+  coordinate_frame: "ENU_right_handed_meters";
+  boxes: HitboxItem[];
+}

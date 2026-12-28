@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AlertCircle, Gamepad2, Loader2, Sliders } from "lucide-react";
-import { getJob, getViewerPath, renderViewerSnapshot } from "../api/client";
+import {
+  getJob,
+  getViewerCollisionGrid,
+  getViewerCollisionMeta,
+  getViewerHitboxes,
+  getViewerPath,
+  renderViewerSnapshot,
+} from "../api/client";
 import type {
   CameraMode,
   FlightMode,
@@ -30,6 +37,7 @@ import {
   type FreeCameraState,
   type Mat4,
 } from "../viewer/cameraMath";
+import { CollisionWorld, type DebugWireBox } from "../viewer/collisionWorld";
 import {
   createSimState,
   FlightPhysicsEngine,
@@ -109,6 +117,10 @@ export function ViewerPage() {
     id: null,
     axes: [0, 0, 0, 0],
   });
+  const [showHitboxes, setShowHitboxes] = useState(false);
+  const [collisionStatus, setCollisionStatus] = useState("Loading...");
+  const [debugBoxes, setDebugBoxes] = useState<DebugWireBox[] | undefined>(undefined);
+  const [hitFlash, setHitFlash] = useState(false);
 
   // Refs synced for rAF loop without re-subscribing
   const tRef = useRef(0);
@@ -121,6 +133,9 @@ export function ViewerPage() {
   const simCamViewRef = useRef<SimCameraView>("fpv");
   const simEngineRef = useRef<FlightPhysicsEngine>(new FlightPhysicsEngine());
   const inputMgrRef = useRef<InputManager>(new InputManager());
+  const collisionWorldRef = useRef<CollisionWorld | null>(null);
+  const showHitboxesRef = useRef(false);
+  const prevHitRef = useRef(false);
   const foveaRef = useRef<FoveatedMode>("off");
   const ringRef = useRef(false);
   const gazeRef = useRef<[number, number]>([0.5, 0.5]);
@@ -139,6 +154,7 @@ export function ViewerPage() {
   camModeRef.current = cameraMode;
   viewerModeRef.current = viewerMode;
   simCamViewRef.current = simCameraView;
+  showHitboxesRef.current = showHitboxes;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
   resRef.current = resPreset;
@@ -260,6 +276,35 @@ export function ViewerPage() {
         if (active) setLoading(false);
       });
 
+    // M3.3: Load collision grid + explicit hitboxes in background (non-blocking)
+    setCollisionStatus("Loading...");
+    Promise.all([
+      getViewerCollisionMeta(jobId).catch(() => null),
+      getViewerCollisionGrid(jobId).catch(() => null),
+      getViewerHitboxes(jobId).catch(() => null),
+    ]).then(async ([metaRes, gridBytes, hbRes]) => {
+      if (!active) return;
+      const boxes = hbRes?.boxes ?? [];
+      if (metaRes && gridBytes) {
+        try {
+          const cw = await CollisionWorld.fromCompressed(gridBytes, metaRes, boxes);
+          if (!active) return;
+          collisionWorldRef.current = cw;
+          setCollisionStatus(`${cw.solidVoxelsCount.toLocaleString()} voxels · ${boxes.length} boxes`);
+          return;
+        } catch {
+          // fall through to boxes-only
+        }
+      }
+      if (boxes.length > 0) {
+        collisionWorldRef.current = CollisionWorld.fromBoxesOnly(boxes);
+        setCollisionStatus(`Boxes only (${boxes.length})`);
+      } else {
+        collisionWorldRef.current = null;
+        setCollisionStatus("No collision map");
+      }
+    });
+
     return () => {
       active = false;
     };
@@ -360,11 +405,26 @@ export function ViewerPage() {
         if (polled.actions.inspect360) {
           toast.push("info", "360° Inspector", "Pause & real 360° footage inspector arrives in M3.5.");
         }
+        if (polled.actions.toggleHitboxes) {
+          setShowHitboxes((v) => !v);
+        }
 
         const prev = eng.getState();
         const prevPos = prev.pos;
         const prevQuat = prev.quatWxyz;
-        const nextSt = eng.step(polled.flight, dtS);
+        const cw = collisionWorldRef.current;
+        const nextSt = eng.step(
+          polled.flight,
+          dtS,
+          cw ? (p0, p1, v, r) => cw.resolveSphere(p0, p1, v, r) : undefined
+        );
+
+        if (nextSt.lastHit && !prevHitRef.current) {
+          inputMgrRef.current.rumble(0.6, 110);
+          setHitFlash(true);
+          window.setTimeout(() => setHitFlash(false), 180);
+        }
+        prevHitRef.current = nextSt.lastHit;
 
         if (
           Math.hypot(nextSt.pos[0] - prevPos[0], nextSt.pos[1] - prevPos[1], nextSt.pos[2] - prevPos[2]) > 1e-5 ||
@@ -381,6 +441,11 @@ export function ViewerPage() {
           uiSyncAccum = 0;
           setSimState({ ...nextSt });
           setGamepadSnap(polled.gamepad);
+          if (showHitboxesRef.current && cw) {
+            setDebugBoxes(cw.sampleNearbyWireframeBoxes(nextSt.pos, 8.0, 160));
+          } else {
+            setDebugBoxes(undefined);
+          }
         }
       } else {
         if (playingRef.current) {
@@ -655,7 +720,7 @@ export function ViewerPage() {
         />
       )}
 
-      {/* Projected 3D route line overlay */}
+      {/* Projected 3D route line & debug hitbox wireframe overlay */}
       {!showMap3D && (
         <RouteOverlayCanvas
           visible={showRoute}
@@ -664,7 +729,12 @@ export function ViewerPage() {
           tS={tS}
           fovDeg={FOV_DEG}
           showDroneMarker={cameraMode !== "fpv"}
+          debugBoxes={viewerMode === "simulator" && showHitboxes ? debugBoxes : undefined}
         />
+      )}
+
+      {hitFlash && (
+        <div className="pointer-events-none fixed inset-0 z-20 ring-4 ring-inset ring-rose-500/70" />
       )}
 
       <FoveatedHud
@@ -777,6 +847,9 @@ export function ViewerPage() {
             setSimState({ ...simEngineRef.current.getState() });
             dirtyRef.current = true;
           }}
+          collisionStatus={collisionStatus}
+          showHitboxes={showHitboxes}
+          onToggleHitboxes={() => setShowHitboxes((v) => !v)}
         />
       )}
 

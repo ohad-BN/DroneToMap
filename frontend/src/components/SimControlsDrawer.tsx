@@ -18,6 +18,9 @@ export interface SimControlsDrawerProps {
   onHoverBrake: () => void;
   onRth: () => void;
   onResetHome: () => void;
+  collisionStatus: string;
+  showHitboxes: boolean;
+  onToggleHitboxes: () => void;
 }
 
 const FLIGHT_MODES: Array<{ key: FlightMode; label: string; desc: string }> = [
@@ -71,6 +74,9 @@ export function SimControlsDrawer({
   onHoverBrake,
   onRth,
   onResetHome,
+  collisionStatus,
+  showHitboxes,
+  onToggleHitboxes,
 }: SimControlsDrawerProps) {
   if (!open) return null;
 
@@ -250,6 +256,17 @@ export function SimControlsDrawer({
             className="accent-cyan-400"
           />
         </label>
+
+        <label className="flex items-center justify-between text-[11px] text-zinc-300">
+          <span>Show Hitboxes / Voxels</span>
+          <input
+            type="checkbox"
+            checked={showHitboxes}
+            onChange={onToggleHitboxes}
+            className="accent-cyan-400"
+          />
+        </label>
+        <div className="font-mono text-[10px] text-zinc-400">Collision: {collisionStatus}</div>
       </div>
 
       {/* Xbox / Gamepad Live Status */}

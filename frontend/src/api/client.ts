@@ -10,6 +10,8 @@ import type {
   PathJson,
   TiersResponse,
   UploadResponse,
+  CollisionMeta,
+  HitboxesFile,
   ViewerBundleResponse,
   ViewerReleaseResponse,
   ViewerRenderRequest,
@@ -220,6 +222,39 @@ export function getViewerBundle(
 ): Promise<ViewerBundleResponse> {
   return requestJson<ViewerBundleResponse>(
     `/api/viewer/${encodeURIComponent(jobId)}/bundle`,
+    { signal }
+  );
+}
+
+export function getViewerCollisionMeta(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<CollisionMeta> {
+  return requestJson<CollisionMeta>(
+    `/api/viewer/${encodeURIComponent(jobId)}/collision/meta`,
+    { signal }
+  );
+}
+
+export async function getViewerCollisionGrid(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  const res = await fetch(apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/collision/grid`), {
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export function getViewerHitboxes(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<HitboxesFile> {
+  return requestJson<HitboxesFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/hitboxes`,
     { signal }
   );
 }

@@ -236,3 +236,24 @@ class ViewerBundleResponse(BaseModel):
     has_hitboxes: bool = False
     has_course: bool = False
     synthesized_fallback: bool = False
+
+
+class CollisionMetaResponse(BaseModel):
+    """Metadata for ``collision_grid.bin`` returned by ``GET /api/viewer/{id}/collision/meta``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = "1.0"
+    encoding: str = "zlib_packbits_xmajor_msb"
+    origin: list[float]
+    voxel_m: float
+    dims: list[int]
+    stats: dict[str, Any] = Field(default_factory=dict)
+
+
+class HitboxesPayload(BaseModel):
+    """Payload for ``GET/PUT /api/viewer/{id}/hitboxes``."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    coordinate_frame: Literal["ENU_right_handed_meters"] = "ENU_right_handed_meters"
+    boxes: list[dict[str, Any]] = Field(default_factory=list)

@@ -14,9 +14,17 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from d2m.api.routes_jobs import collect_job_artifacts
-from d2m.api.schemas import JobRecord, ViewerBundleResponse, ViewerReleaseResponse, ViewerRenderRequest
+from d2m.api.schemas import (
+    CollisionMetaResponse,
+    HitboxesPayload,
+    JobRecord,
+    ViewerBundleResponse,
+    ViewerReleaseResponse,
+    ViewerRenderRequest,
+)
 from d2m.api.security import PathSecurityError, reject_nan_json, sanitize_filename
-from d2m.bundle import FramesIndex, SceneBundle
+from d2m.bundle import FramesIndex, SceneBundle, load_and_validate_bundle, write_scene_bundle
+from d2m.collision.hitboxes import HitboxesFile, load_hitboxes, write_hitboxes
 from d2m.api.store import JobStore
 from d2m.vram import release_cuda_cache, vram_snapshot
 
@@ -371,6 +379,88 @@ def get_viewer_bundle(request: Request, job_id: str) -> ViewerBundleResponse:
     store: JobStore = request.app.state.store
     _clean_id, job = _require_job(store, job_id)
     return resolve_job_bundle(store, job)
+
+
+def _resolve_job_run_dir(store: JobStore, job: JobRecord, clean_id: str) -> Path:
+    try:
+        scene_path, _path_json = resolve_job_scene_files(store, job)
+        return scene_path.parent
+    except FileNotFoundError as exc:
+        if job.source_run_dir:
+            cand = Path(job.source_run_dir)
+            if cand.is_dir():
+                return cand.resolve()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{job_id}/collision/meta", response_model=CollisionMetaResponse)
+def get_viewer_collision_meta(request: Request, job_id: str) -> CollisionMetaResponse:
+    """Serve ``collision_meta.json`` for ``job_id`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    meta_path = run_dir / "collision_meta.json"
+    if not meta_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No collision_meta.json found for job '{clean_id}'.",
+        )
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    reject_nan_json(raw)
+    return CollisionMetaResponse.model_validate(raw)
+
+
+@router.get("/{job_id}/collision/grid")
+def get_viewer_collision_grid(request: Request, job_id: str) -> Response:
+    """Serve raw zlib-compressed bitset ``collision_grid.bin`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    grid_path = run_dir / "collision_grid.bin"
+    if not grid_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No collision_grid.bin found for job '{clean_id}'.",
+        )
+    return Response(content=grid_path.read_bytes(), media_type="application/octet-stream")
+
+
+@router.get("/{job_id}/hitboxes", response_model=HitboxesPayload)
+def get_viewer_hitboxes(request: Request, job_id: str) -> HitboxesPayload:
+    """Serve ``hitboxes.json`` (returns empty box list if none authored yet) (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    hb_path = run_dir / "hitboxes.json"
+    if not hb_path.is_file():
+        return HitboxesPayload(boxes=[])
+    hb = load_hitboxes(hb_path)
+    return HitboxesPayload.model_validate(hb.model_dump())
+
+
+@router.put("/{job_id}/hitboxes", response_model=HitboxesPayload)
+def put_viewer_hitboxes(
+    request: Request,
+    job_id: str,
+    body: HitboxesPayload,
+) -> HitboxesPayload:
+    """Validate and atomically save ``hitboxes.json`` for ``job_id`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    try:
+        validated = HitboxesFile.model_validate(body.model_dump())
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    write_hitboxes(validated, run_dir / "hitboxes.json")
+    if (run_dir / "scene_bundle.json").is_file():
+        res = load_and_validate_bundle(run_dir)
+        if res.bundle is not None:
+            write_scene_bundle(
+                res.bundle.model_copy(update={"hitboxes_json": "hitboxes.json"}),
+                run_dir / "scene_bundle.json",
+            )
+    return HitboxesPayload.model_validate(validated.model_dump())
 
 
 @router.get("/{job_id}/skybox")

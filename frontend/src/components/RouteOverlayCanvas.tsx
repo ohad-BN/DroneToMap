@@ -3,9 +3,12 @@ import {
   clipSegmentToNearPlane,
   pinholeIntrinsics,
   projectCameraPoint,
+  quatRotateVec,
   worldToCamera,
   type Mat4,
+  type Vec3,
 } from "../viewer/cameraMath";
+import type { DebugWireBox } from "../viewer/collisionWorld";
 import type { TrajectoryController } from "../viewer/trajectory";
 
 export interface RouteOverlayCanvasProps {
@@ -15,6 +18,7 @@ export interface RouteOverlayCanvasProps {
   tS: number;
   fovDeg: number;
   showDroneMarker?: boolean;
+  debugBoxes?: DebugWireBox[];
 }
 
 function drawBadge(
@@ -62,6 +66,7 @@ export function RouteOverlayCanvas({
   tS,
   fovDeg,
   showDroneMarker = true,
+  debugBoxes,
 }: RouteOverlayCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -82,12 +87,64 @@ export function RouteOverlayCanvas({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    if (!visible || !trajectory || !viewmat) return;
+    if (!trajectory || !viewmat) return;
+    const hasBoxes = Boolean(debugBoxes && debugBoxes.length > 0);
+    if (!visible && !hasBoxes) return;
+
+    const intr = pinholeIntrinsics(width, height, fovDeg);
+
+    // M3.3 Debug Hitbox / Voxel Wireframe Overlay
+    if (hasBoxes && debugBoxes) {
+      const BOX_EDGES: Array<[number, number]> = [
+        [0, 1], [1, 3], [3, 2], [2, 0],
+        [4, 5], [5, 7], [7, 6], [6, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (const box of debugBoxes) {
+        const hx = box.size[0] * 0.5;
+        const hy = box.size[1] * 0.5;
+        const hz = box.size[2] * 0.5;
+        const corners: Vec3[] = [];
+        for (const sx of [-hx, hx]) {
+          for (const sy of [-hy, hy]) {
+            for (const sz of [-hz, hz]) {
+              const local: Vec3 = [sx, sy, sz];
+              const rot = box.quatWxyz ? quatRotateVec(box.quatWxyz, local) : local;
+              corners.push([box.center[0] + rot[0], box.center[1] + rot[1], box.center[2] + rot[2]]);
+            }
+          }
+        }
+        const camCorners = corners.map((c) => worldToCamera(c, viewmat));
+        ctx.strokeStyle =
+          box.kind === "nofly"
+            ? "rgba(244, 63, 94, 0.75)"
+            : box.kind === "building"
+              ? "rgba(251, 146, 60, 0.75)"
+              : box.kind === "obstacle"
+                ? "rgba(250, 204, 21, 0.75)"
+                : "rgba(34, 211, 238, 0.35)";
+        ctx.beginPath();
+        for (const [aIdx, bIdx] of BOX_EDGES) {
+          const seg = clipSegmentToNearPlane(camCorners[aIdx], camCorners[bIdx], 0.15);
+          if (!seg) continue;
+          const pa = projectCameraPoint(seg[0], intr, 0.15);
+          const pb = projectCameraPoint(seg[1], intr, 0.15);
+          if (!pa.visible || !pb.visible) continue;
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (!visible) return;
 
     const pts = trajectory.getRoutePoints();
     if (pts.length < 2) return;
 
-    const intr = pinholeIntrinsics(width, height, fovDeg);
     const camPts = pts.map((p) => worldToCamera(p, viewmat));
 
     // Remaining full path (subtle dashed light line)
@@ -200,7 +257,7 @@ export function RouteOverlayCanvas({
         ctx.restore();
       }
     }
-  }, [visible, trajectory, viewmat, tS, fovDeg, showDroneMarker]);
+  }, [visible, trajectory, viewmat, tS, fovDeg, showDroneMarker, debugBoxes]);
 
   return (
     <canvas
