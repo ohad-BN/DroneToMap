@@ -76,6 +76,19 @@ def _build_dataset(
     return StreamingFisheyeDataset(manifest_path, depth_path, poses_path, work_res=work_res)
 
 
+def _resolve_rasterize_mode(requested: str | None, run_dir: Path | None) -> str:
+    """Use the mode the model was trained with; scoring or tuning it in another mode is misleading."""
+    if requested is not None:
+        return str(requested)
+    for name in ("m5_ab_report.json", "prune_report.json", "train_summary.json"):
+        path = run_dir / name if run_dir is not None else None
+        if path is not None and path.is_file():
+            mode = json.loads(path.read_text(encoding="utf-8")).get("rasterize_mode")
+            if mode is not None:
+                return str(mode)
+    return "antialiased"  # d2m-train default; older runs did not record the mode
+
+
 def _probe_camera_and_mask(dataset: Any) -> tuple[str, np.ndarray]:
     cam_model = str(getattr(dataset, "camera_model", "fisheye"))
     if cam_model == "pinhole":
@@ -159,6 +172,7 @@ def _eval_arm(
     *,
     sh_degree: int,
     min_views: int,
+    rasterize_mode: str,
     device: str,
     eval_comp_path: Path | None = None,
     probe_grid_path: Path | None = None,
@@ -169,6 +183,7 @@ def _eval_arm(
         dataset,
         out_comparison_path=eval_comp_path,
         active_sh_degree=sh_degree,
+        rasterize_mode=rasterize_mode,
         device=device,
     )
     vis_audit: dict[str, Any]
@@ -191,6 +206,7 @@ def _eval_arm(
         active_sh_degree=sh_degree,
         out_grid_path=probe_grid_path,
         camera_model=probe_cam,
+        rasterize_mode=rasterize_mode,
         device=device,
     )
     dist_bins = evaluate_offpath_distance_bins(
@@ -199,6 +215,7 @@ def _eval_arm(
         device=device,
         active_sh_degree=sh_degree,
         camera_model=probe_cam,
+        rasterize_mode=rasterize_mode,
     )
     print(
         f"[M5 {arm_name}] GS={model.num_gaussians} | "
@@ -296,6 +313,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         out_dir=out_dir,
     )
     pose_state = apply_saved_pose_state(dataset, Path(args.ply).resolve().parent) if args.refined_poses else None
+    raster_mode = _resolve_rasterize_mode(args.rasterize_mode, Path(args.ply).resolve().parent)
     probe_cam, _probe_mask = _probe_camera_and_mask(dataset)
     model = load_ply_to_gaussian_model(args.ply, device=args.device)
     probes = generate_offpath_probes(
@@ -314,9 +332,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         probes,
         sh_degree=model.sh_degree,
         min_views=int(args.min_views),
+        rasterize_mode=raster_mode,
         device=args.device,
         probe_grid_path=out_dir / "offpath_probes.jpg",
     )
+    res["rasterize_mode"] = raster_mode
     res["pose_refinement"] = summarize_pose_state(pose_state)
     metrics_path = out_dir / "offpath_metrics.json"
     metrics_path.write_text(json.dumps(res, indent=2, allow_nan=False), encoding="utf-8")
@@ -368,6 +388,8 @@ def cmd_refine(args: argparse.Namespace) -> int:
     base_ply = (base_dir / "splat.ply") if base_dir is not None else None
     pose_state = apply_saved_pose_state(dataset, base_dir) if (base_dir is not None and args.refined_poses) else None
 
+    raster_mode = _resolve_rasterize_mode(args.rasterize_mode, base_dir)
+
     # --- Fast Non-Degrading Fine-Tune-Only Path (M10 default for single_lens/cubemap + --base-run) ---
     if fine_tune_only:
         if base_dir is None or base_ply is None or not base_ply.is_file():
@@ -387,6 +409,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             probes,
             sh_degree=base_model.sh_degree,
             min_views=int(args.min_views),
+            rasterize_mode=raster_mode,
             device=args.device,
             probe_grid_path=out_dir / "base_offpath_probes.jpg",
         )
@@ -420,6 +443,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 max_repair_views=int(args.max_repair_views),
                 retrain_iters=int(args.retrain_iters),
                 repair_loss_weight=float(args.repair_loss_weight),
+                rasterize_mode=raster_mode,
                 max_gaussians=max(int(args.max_gaussians), base_model.num_gaussians + 10_000),
                 vram_limit_mb=float(args.vram_limit_mb),
                 out_grid_path=out_dir / "tier2_repair_grid.jpg",
@@ -435,6 +459,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 probes,
                 sh_degree=base_sh_deg,
                 min_views=int(args.min_views),
+                rasterize_mode=raster_mode,
                 device=args.device,
                 eval_comp_path=out_dir / "eval_comparison.jpg",
                 probe_grid_path=out_dir / "offpath_probes.jpg",
@@ -503,6 +528,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             "run_id": out_dir.name,
             "dataset": dataset_name,
             "camera_mode": cam_mode,
+            "rasterize_mode": raster_mode,
             "fine_tune_only": True,
             "hole_trigger": hole_trigger,
             "decision": decision,
@@ -575,6 +601,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             probes,
             sh_degree=base_model.sh_degree,
             min_views=int(args.min_views),
+            rasterize_mode=raster_mode,
             device=args.device,
             probe_grid_path=out_dir / "base_offpath_probes.jpg",
         )
@@ -597,6 +624,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
         lambda_normal=float(args.lambda_normal),
         lambda_aniso=float(args.lambda_aniso),
         visdom_min_views=int(args.min_views),
+        rasterize_mode=raster_mode,
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -610,6 +638,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
         probes,
         sh_degree=int(args.sh_degree),
         min_views=int(args.min_views),
+        rasterize_mode=raster_mode,
         device=args.device,
         eval_comp_path=None if args.repair_blindspots else (out_dir / "eval_comparison.jpg"),
         probe_grid_path=None if args.repair_blindspots else (out_dir / "offpath_probes.jpg"),
@@ -644,6 +673,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             max_repair_views=int(args.max_repair_views),
             retrain_iters=int(args.retrain_iters),
             repair_loss_weight=float(args.repair_loss_weight),
+            rasterize_mode=raster_mode,
             max_gaussians=int(args.max_gaussians) + 10_000,
             vram_limit_mb=float(args.vram_limit_mb),
             out_grid_path=out_dir / "tier2_repair_grid.jpg",
@@ -660,6 +690,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             probes,
             sh_degree=int(args.sh_degree),
             min_views=int(args.min_views),
+            rasterize_mode=raster_mode,
             device=args.device,
             eval_comp_path=out_dir / "eval_comparison.jpg",
             probe_grid_path=out_dir / "offpath_probes.jpg",
@@ -734,6 +765,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
         "run_id": out_dir.name,
         "dataset": dataset_name,
         "camera_mode": cam_mode,
+        "rasterize_mode": raster_mode,
         "fine_tune_only": False,
         "decision": "accepted_repair" if tier2_metrics_leg else "retrained_tier1",
         "pose_refinement": summarize_pose_state(pose_state),
@@ -812,6 +844,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--poses", required=True)
     p_scan.add_argument("--ply", required=True)
     p_scan.add_argument("--out", required=True)
+    p_scan.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default=None, help="Rendering mode of the audited model (default: the mode recorded by its training run, else antialiased)")
     p_scan.add_argument("--refined-poses", action=argparse.BooleanOptionalAction, default=True, help="Use pose_refinement.npz found next to --ply (default: True)")
     p_scan.add_argument("--camera-mode", choices=["single_lens", "cubemap", "fisheye"], default="single_lens")
     p_scan.add_argument("--drone-mask-path", default=None)
@@ -827,6 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument("--poses", required=True)
     p_ref.add_argument("--out", required=True)
     p_ref.add_argument("--base-run", default=None, help="M4 run directory containing splat.ply")
+    p_ref.add_argument("--rasterize-mode", choices=["antialiased", "classic"], default=None, help="Rendering mode of the audited model (default: the mode recorded by its training run, else antialiased)")
     p_ref.add_argument("--refined-poses", action=argparse.BooleanOptionalAction, default=True, help="Use pose_refinement.npz found in --base-run (default: True)")
     p_ref.add_argument("--camera-mode", choices=["single_lens", "cubemap", "fisheye"], default="single_lens")
     p_ref.add_argument("--drone-mask-path", default=None)

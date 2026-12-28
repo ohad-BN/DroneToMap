@@ -8,13 +8,24 @@ import numpy as np
 import pytest
 import torch
 
+from d2m.blindspots.visdom import load_ply_to_gaussian_model
 from d2m.cli import blindspots, train_gs
 from d2m.gs.chunked import ChunkedSingleLensTrainer
 from d2m.gs.eval import evaluate_heldout
+from d2m.gs.export import export_ply
 from d2m.gs.pose_refine import load_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TrainConfig
 from tests.unit.test_single_lens_crops import _write_synth_dual_fisheye
+
+
+def _full_mask(tmp_path: Path) -> Path:
+    """Same bezel-only mask that ``--no-drone-mask`` training uses."""
+    yy, xx = np.mgrid[0:128, 0:128]
+    circle = np.hypot(xx - 63.5, yy - 63.5) / 64.0 <= 0.96
+    path = tmp_path / "mask.npz"
+    np.savez(path, mask_top=circle, mask_bot=circle)
+    return path
 
 
 @pytest.mark.cuda
@@ -55,7 +66,10 @@ def test_chunked_training_applies_refined_poses_to_dataset(tmp_path: Path, persi
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_standalone_commands_reuse_saved_refined_poses(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["antialiased", "classic"])
+def test_standalone_commands_match_training_poses_and_render_mode(
+    tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     m_path, p_path = _write_synth_dual_fisheye(tmp_path, n_kfs=8, raw_res=128)
     base = tmp_path / "base"
     base.mkdir()
@@ -64,6 +78,7 @@ def test_standalone_commands_reuse_saved_refined_poses(tmp_path: Path) -> None:
         "--work-res", "64", "--no-drone-mask", "--iters", "60", "--stage1-iters", "0", "--sh-degree", "0",
         "--refine-start-iter", "5", "--pose-refine-lr", "0.02", "--post-prune-polish", "5",
         "--max-gaussians", "3000", "--sky-shell-points", "200", "--min-opacity", "0",
+        "--rasterize-mode", mode,
     ]
     assert train_gs.main(train_args) == 0
     trained = json.loads((base / "train_summary.json").read_text())["eval_summary"]["mean_psnr_db"]
@@ -74,6 +89,7 @@ def test_standalone_commands_reuse_saved_refined_poses(tmp_path: Path) -> None:
             "prune", "--ply", str(base / "splat.ply"), "--manifest", str(m_path), "--poses", str(p_path),
             "--out", str(out), "--camera-mode", "single_lens", "--work-res", "64", "--no-drone-mask",
             "--post-polish-iters", "0", "--min-views", "0", "--min-opacity", "0", "--max-anisotropy", "1e9",
+            "--rasterize-mode", mode,
         ]
         assert train_gs.main([*args, *extra]) == 0
         return json.loads((out / "prune_report.json").read_text())["eval_summary"]["mean_psnr_db"]
@@ -88,7 +104,45 @@ def test_standalone_commands_reuse_saved_refined_poses(tmp_path: Path) -> None:
         "refine", str(m_path), "--poses", str(p_path), "--out", str(ref_out), "--base-run", str(base),
         "--work-res", "64", "--max-probes", "2", "--hole-trigger", "1.1",
     ]) == 0
-    assert json.loads((ref_out / "m5_ab_report.json").read_text())["pose_refinement"]["persisted"] is True
+    report = json.loads((ref_out / "m5_ab_report.json").read_text())
+    assert report["pose_refinement"]["persisted"] is True
+    assert report["rasterize_mode"] == mode
+
+    # Scanning the copied base must pick up both poses and mode and give the training score again.
+    scan_args = [
+        "scan", str(m_path), "--poses", str(p_path), "--ply", str(ref_out / "splat.ply"),
+        "--work-res", "64", "--max-probes", "2", "--drone-mask-path", str(_full_mask(tmp_path)),
+    ]
+    scan_out = tmp_path / "scan"
+    assert blindspots.main([*scan_args, "--out", str(scan_out)]) == 0
+    scan = json.loads((scan_out / "offpath_metrics.json").read_text())
+    assert scan["rasterize_mode"] == mode
+    assert scan["onpath_psnr_db"] == pytest.approx(trained, abs=0.01)
+
+    # Every render of audit, repair, fine-tune and re-audit must use the training mode.
+    import gsplat
+
+    seen: list[str] = []
+    real = gsplat.rasterization
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["rasterize_mode"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gsplat, "rasterization", spy)
+    model = load_ply_to_gaussian_model(base / "splat.ply", device="cpu")
+    model.scales.data -= 3.0  # shrink every Gaussian so the probes see real holes to repair
+    export_ply(model, base / "splat.ply", min_opacity=0.0)
+    fix_out = tmp_path / "repair"
+    assert blindspots.main([
+        "refine", str(m_path), "--poses", str(p_path), "--out", str(fix_out), "--base-run", str(base),
+        "--work-res", "64", "--max-probes", "2", "--hole-trigger", "0", "--repair-blindspots",
+        "--repair-backend", "telea_depth", "--retrain-iters", "10",
+    ]) == 0
+    fixed = json.loads((fix_out / "m5_ab_report.json").read_text())
+    assert fixed["tier1_tier2"]["repair_meta"]["views_repaired"] > 0
+    assert set(seen) == {mode}
+
     ds = StreamingSingleLensCropDataset(m_path, None, p_path, work_res=64, use_drone_mask=False)
     want = load_pose_state(base / "pose_refinement.npz", ds.cameras)
     for name in ("refined", "m5"):

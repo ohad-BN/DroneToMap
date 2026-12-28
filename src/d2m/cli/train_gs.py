@@ -382,6 +382,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "run_id": out_dir.name,
         "dataset": dataset_name,
         "camera_mode": str(args.camera_mode),
+        "rasterize_mode": str(args.rasterize_mode),
         "work_res": dataset.width,
         "depth_scale": round(dataset.depth_scale, 5),
         "scene_scale_m": round(dataset.scene_scale_m, 4),
@@ -607,6 +608,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
     report_payload = {
         "source_ply": str(ply_path),
         "prune_report": report,
+        "rasterize_mode": str(args.rasterize_mode),
         "pose_refinement": summarize_pose_state(pose_state),
         "eval_summary": asdict(eval_summary),
         "exported_gaussians": int(ply_meta["num_gaussians"]),

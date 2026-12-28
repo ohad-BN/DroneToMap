@@ -322,6 +322,7 @@ def run_decoupled_tier2_repair(
     max_gaussians: int = 350_000,
     vram_limit_mb: float = 7200.0,
     out_grid_path: Path | str | None = None,
+    rasterize_mode: str = "antialiased",
     device: str | torch.device = "cuda:0",
     seed: int = 42,
 ) -> Tier2RepairResult:
@@ -363,7 +364,7 @@ def run_decoupled_tier2_repair(
                 rgb, alpha, depth, _m = render_fisheye(
                     means=means, quats=quats, scales=scales, opacities=opas, colors=cols,
                     viewmat=vm, K=K_t, width=width, height=height,
-                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False,
+                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False, rasterize_mode=rasterize_mode,
                     camera_model=p_cam, render_mode="RGB+ED",
                 )
                 hole_t = active_mask_t & (alpha < float(alpha_hole_thresh))
@@ -530,7 +531,7 @@ def run_decoupled_tier2_repair(
                     pred_rgb, _a, _d, _m = render_fisheye(
                         means=params["means"], quats=quats, scales=scales_lin, opacities=opas, colors=colors,
                         viewmat=rt["viewmat"], K=rt["K"], width=width, height=height,
-                        sh_degree=sh_deg, radial_coeffs=rt["radial"], with_ut=False,
+                        sh_degree=sh_deg, radial_coeffs=rt["radial"], with_ut=False, rasterize_mode=rasterize_mode,
                         camera_model=rt_cam, render_mode="RGB+ED",
                     )
                     # Low-weight supervision strictly inside repaired hole mask (+ soft seam ring).
@@ -547,7 +548,7 @@ def run_decoupled_tier2_repair(
                     pred_rgb, _a, _d, _m = render_fisheye(
                         means=params["means"], quats=quats, scales=scales_lin, opacities=opas, colors=colors,
                         viewmat=sample.viewmat, K=sample.K, width=int(sample.rgb.shape[1]), height=int(sample.rgb.shape[0]),
-                        sh_degree=sh_deg, radial_coeffs=sample.radial, with_ut=False,
+                        sh_degree=sh_deg, radial_coeffs=sample.radial, with_ut=False, rasterize_mode=rasterize_mode,
                         camera_model=s_cam, render_mode="RGB+ED",
                     )
                     photo_loss, _l1, _ss = masked_photometric_loss(
@@ -588,7 +589,7 @@ def run_decoupled_tier2_repair(
                 _rgb, alpha, _d, _m = render_fisheye(
                     means=means, quats=quats, scales=scales, opacities=opas, colors=cols,
                     viewmat=vm, K=K_t, width=width, height=height,
-                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False,
+                    sh_degree=sh_deg, radial_coeffs=rad_t, with_ut=False, rasterize_mode=rasterize_mode,
                     camera_model=p_cam, render_mode="RGB+ED",
                 )
                 after_holes.append(float((active_mask_t & (alpha < float(alpha_hole_thresh))).sum().item()) / float(active_px))
