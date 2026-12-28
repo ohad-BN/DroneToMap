@@ -50,6 +50,48 @@ D2M_API int d2m_photometric_loss(
     int32_t width, int32_t height, float lambda_ssim,
     void* scratch, float* out_grad, float* out_values);
 
+// World-to-camera rotation (row major) and translation. Pixel i covers [i, i + 1), so its centre is i + 0.5.
+typedef struct D2mCamera {
+    float r[9], t[3];
+    float fx, fy, cx, cy;
+    int32_t width, height;
+    float near_z, far_z;
+} D2mCamera;
+
+typedef struct D2mRenderStats {
+    int64_t visible, intersections;
+    uint64_t memory_bytes;
+} D2mRenderStats;
+
+// Splat layout, device floats:
+//   geometry [count, 11]  mean xyz, quaternion wxyz (any length), log scale xyz, opacity logit
+//   colour   [count, 48]  16 spherical-harmonic coefficients x RGB
+typedef struct D2mRenderer D2mRenderer;
+D2M_API int d2m_renderer_create(D2mRenderer** out);
+D2M_API void d2m_renderer_destroy(D2mRenderer* renderer);
+
+//   active_tiles   device, [ceil(height / 16), ceil(width / 16)] uint8, zero to leave a tile black; or null
+//   out_rgb        device, [height, width, 3]; out_alpha: device, [height, width]
+D2M_API int d2m_render(
+    D2mRenderer* renderer, const float* geometry, const float* colour, int32_t count, const D2mCamera* camera,
+    int32_t sh_degree, const uint8_t* active_tiles, float* out_rgb, float* out_alpha);
+
+// Gradients of the last d2m_render, given its unchanged inputs and outputs.
+//   d_rgb          device, dL/d(rgb); d_alpha: dL/d(alpha), or null for zero
+//   error          device, [height, width], or null; when given, d2m_renderer_error_sums is filled
+//   out_geometry   device, [count, 11]; out_colour: device, [count, 48]
+//   out_pose       device, [6]: rotation, then translation, of the camera frame
+D2M_API int d2m_render_backward(
+    D2mRenderer* renderer, const float* geometry, const float* colour, int32_t count, const D2mCamera* camera,
+    int32_t sh_degree, const float* rgb, const float* alpha, const float* d_rgb, const float* d_alpha,
+    const float* error, float* out_geometry, float* out_colour, float* out_pose);
+
+D2M_API int d2m_renderer_stats(const D2mRenderer* renderer, D2mRenderStats* out);
+
+// Trains on a scene file written by src/d2m/gs/native_engine.py, printing progress to stdout.
+//   settings   [2 * setting_count] strings: name, value, name, value, ... (fields of train/trainer.h)
+D2M_API int d2m_train(const char* scene_path, const char* out_path, const char* const* settings, int32_t setting_count);
+
 #ifdef __cplusplus
 }
 #endif
