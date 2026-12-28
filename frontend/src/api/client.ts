@@ -10,6 +10,7 @@ import type {
   PathJson,
   TiersResponse,
   UploadResponse,
+  ViewerBundleResponse,
   ViewerReleaseResponse,
   ViewerRenderRequest,
 } from "./types";
@@ -211,6 +212,16 @@ export function compareJobE6(jobId: string, signal?: AbortSignal): Promise<Compa
 
 export function getViewerPath(jobId: string, signal?: AbortSignal): Promise<PathJson> {
   return requestJson<PathJson>(`/api/viewer/${encodeURIComponent(jobId)}/path`, { signal });
+}
+
+export function getViewerBundle(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<ViewerBundleResponse> {
+  return requestJson<ViewerBundleResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/bundle`,
+    { signal }
+  );
 }
 
 export interface SnapshotResult {

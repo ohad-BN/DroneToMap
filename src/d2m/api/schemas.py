@@ -17,6 +17,8 @@ EngineVersion = Literal["v1", "v2"]
 AppearanceMode = Literal["none", "affine", "bilagrid"]
 MergeMode = Literal["neighbor_dedup", "voronoi_global"]
 ImageFormat = Literal["jpeg", "webp"]
+BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav"]
+FrameFormat = Literal["dual_fisheye", "equirect"]
 
 
 class StageCheckpoint(BaseModel):
@@ -211,3 +213,26 @@ class JobLogsResponse(BaseModel):
 
     job_id: str
     lines: list[str]
+
+
+class ViewerBundleResponse(BaseModel):
+    """Engine-agnostic Scene Bundle metadata returned by ``GET /api/viewer/{id}/bundle`` (M3.1)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    bundle_version: str = "1.0"
+    scene_id: str
+    engine: BundleEngine = "d2m_v2"
+    coordinate_frame: str = "ENU_right_handed_meters"
+    has_splat: bool
+    has_skybox: bool
+    has_path: bool
+    has_frames: bool
+    frame_count: int = Field(default=0, ge=0)
+    frame_format: FrameFormat | None = None
+    has_rig_extrinsics: bool = False
+    has_collision: bool = False
+    has_hitboxes: bool = False
+    has_course: bool = False
+    synthesized_fallback: bool = False

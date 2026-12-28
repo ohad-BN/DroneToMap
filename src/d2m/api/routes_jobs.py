@@ -22,7 +22,7 @@ from d2m.vram import vram_snapshot
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 ALLOWED_ARTIFACT_EXTS: frozenset[str] = frozenset(
-    {".ply", ".splat", ".json", ".jpg", ".jpeg", ".png", ".csv", ".log"}
+    {".ply", ".splat", ".json", ".bin", ".jpg", ".jpeg", ".png", ".csv", ".log"}
 )
 _ARTIFACT_STAGE_PRIORITY: tuple[str, ...] = (
     "render_bench",

@@ -14,8 +14,9 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from d2m.api.routes_jobs import collect_job_artifacts
-from d2m.api.schemas import JobRecord, ViewerReleaseResponse, ViewerRenderRequest
+from d2m.api.schemas import JobRecord, ViewerBundleResponse, ViewerReleaseResponse, ViewerRenderRequest
 from d2m.api.security import PathSecurityError, reject_nan_json, sanitize_filename
+from d2m.bundle import FramesIndex, SceneBundle
 from d2m.api.store import JobStore
 from d2m.vram import release_cuda_cache, vram_snapshot
 
@@ -245,6 +246,131 @@ def resolve_job_scene_files(store: JobStore, job: JobRecord) -> tuple[Path, Path
             path_json = cand.resolve()
 
     return scene_path, path_json
+
+
+def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
+    """Resolve engine-agnostic ``ViewerBundleResponse`` without leaking host paths (M3.1)."""
+    artifacts = collect_job_artifacts(store, job)
+    run_dirs: list[Path] = []
+    if job.source_run_dir:
+        run_dirs.append(Path(job.source_run_dir))
+    for key in ("scene_bundle.json", "splat.ply", "scene.splat", "path.json"):
+        p = artifacts.get(key)
+        if p is not None:
+            run_dirs.append(p.parent)
+
+    bundle_path: Path | None = artifacts.get("scene_bundle.json")
+    if bundle_path is None:
+        for d in run_dirs:
+            cand = d / "scene_bundle.json"
+            if cand.is_file():
+                bundle_path = cand.resolve()
+                break
+
+    if bundle_path is not None and bundle_path.is_file():
+        b_dir = bundle_path.parent
+        bundle = SceneBundle.model_validate(json.loads(bundle_path.read_text(encoding="utf-8")))
+        has_splat = bool(bundle.splat_path and (b_dir / bundle.splat_path).is_file())
+        has_skybox = bool(bundle.skybox_path and (b_dir / bundle.skybox_path).is_file())
+        has_path = bool(bundle.path_json and (b_dir / bundle.path_json).is_file())
+        has_collision = bool(
+            bundle.collision_meta_json
+            and bundle.collision_grid_bin
+            and (b_dir / bundle.collision_meta_json).is_file()
+            and (b_dir / bundle.collision_grid_bin).is_file()
+        )
+        has_hitboxes = bool(bundle.hitboxes_json and (b_dir / bundle.hitboxes_json).is_file())
+        has_course = bool(bundle.course_json and (b_dir / bundle.course_json).is_file())
+
+        has_frames = False
+        frame_count = 0
+        frame_format = None
+        has_rig_extrinsics = False
+        if bundle.frames_index_json and (b_dir / bundle.frames_index_json).is_file():
+            idx = FramesIndex.model_validate(
+                json.loads((b_dir / bundle.frames_index_json).read_text(encoding="utf-8"))
+            )
+            has_frames = True
+            frame_count = idx.frame_count
+            frame_format = idx.frames[0].format if idx.frames else None
+            has_rig_extrinsics = idx.rig_extrinsics is not None
+
+        return ViewerBundleResponse(
+            job_id=job.job_id,
+            bundle_version=bundle.bundle_version,
+            scene_id=bundle.scene_id,
+            engine=bundle.engine,
+            coordinate_frame=bundle.coordinate_frame,
+            has_splat=has_splat,
+            has_skybox=has_skybox,
+            has_path=has_path,
+            has_frames=has_frames,
+            frame_count=frame_count,
+            frame_format=frame_format,
+            has_rig_extrinsics=has_rig_extrinsics,
+            has_collision=has_collision,
+            has_hitboxes=has_hitboxes,
+            has_course=has_course,
+            synthesized_fallback=False,
+        )
+
+    # Backward-compatible fallback for older V1/V2 runs lacking scene_bundle.json
+    scene_path: Path | None = None
+    path_json: Path | None = None
+    try:
+        scene_path, path_json = resolve_job_scene_files(store, job)
+    except FileNotFoundError:
+        pass
+
+    base_dir = scene_path.parent if scene_path is not None else (
+        Path(job.source_run_dir) if job.source_run_dir else None
+    )
+    has_skybox = bool(
+        (base_dir is not None and (base_dir / "skybox.npz").is_file())
+        or ("skybox.npz" in artifacts)
+    )
+    has_collision = bool(
+        base_dir is not None
+        and (base_dir / "collision_meta.json").is_file()
+        and (base_dir / "collision_grid.bin").is_file()
+    )
+    has_hitboxes = bool(
+        (base_dir is not None and (base_dir / "hitboxes.json").is_file())
+        or ("hitboxes.json" in artifacts)
+    )
+    has_course = bool(
+        (base_dir is not None and (base_dir / "course.json").is_file())
+        or ("course.json" in artifacts)
+    )
+    req_engine = job.request.engine_version if job.request is not None else None
+    engine = "d2m_v1" if req_engine == "v1" else "d2m_v2"
+
+    return ViewerBundleResponse(
+        job_id=job.job_id,
+        bundle_version="1.0",
+        scene_id=base_dir.name if base_dir is not None else job.job_id,
+        engine=engine,
+        coordinate_frame="ENU_right_handed_meters",
+        has_splat=scene_path is not None and scene_path.is_file(),
+        has_skybox=has_skybox,
+        has_path=path_json is not None and path_json.is_file(),
+        has_frames=False,
+        frame_count=0,
+        frame_format=None,
+        has_rig_extrinsics=False,
+        has_collision=has_collision,
+        has_hitboxes=has_hitboxes,
+        has_course=has_course,
+        synthesized_fallback=True,
+    )
+
+
+@router.get("/{job_id}/bundle", response_model=ViewerBundleResponse)
+def get_viewer_bundle(request: Request, job_id: str) -> ViewerBundleResponse:
+    """Return engine-agnostic Scene Bundle metadata for ``job_id`` (M3.1)."""
+    store: JobStore = request.app.state.store
+    _clean_id, job = _require_job(store, job_id)
+    return resolve_job_bundle(store, job)
 
 
 @router.get("/{job_id}/skybox")

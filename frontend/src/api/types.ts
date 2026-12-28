@@ -21,6 +21,8 @@ export type EngineVersion = "v1" | "v2";
 export type AppearanceMode = "none" | "affine" | "bilagrid";
 export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
+export type BundleEngine = "d2m_v1" | "d2m_v2" | "devenav";
+export type FrameFormat = "dual_fisheye" | "equirect";
 export type DatasetSource = "uploads" | "data_dir";
 
 export interface HealthResponse {
@@ -323,4 +325,23 @@ export interface ViewerReleaseResponse {
   released: boolean;
   job_id: string;
   vram_allocated_mb: number;
+}
+
+export interface ViewerBundleResponse {
+  job_id: string;
+  bundle_version: string;
+  scene_id: string;
+  engine: BundleEngine;
+  coordinate_frame: string;
+  has_splat: boolean;
+  has_skybox: boolean;
+  has_path: boolean;
+  has_frames: boolean;
+  frame_count: number;
+  frame_format: FrameFormat | null;
+  has_rig_extrinsics: boolean;
+  has_collision: boolean;
+  has_hitboxes: boolean;
+  has_course: boolean;
+  synthesized_fallback: boolean;
 }

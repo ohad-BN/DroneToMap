@@ -34,7 +34,7 @@ from d2m.depth.model import load_depth_manifest
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
-from d2m.gs.export import export_path_json, export_ply, export_splat
+from d2m.gs.export import export_path_json, export_ply, export_scene_bundle_artifacts, export_splat
 from d2m.gs.init_points import GaussianModel
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
@@ -469,6 +469,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             ply_meta = export_ply(final_model, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
             splat_meta = export_splat(final_model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
             path_meta = export_path_json(pm, out_dir / "path.json")
+        export_scene_bundle_artifacts(out_dir, pm, engine="d2m_v1", manifest_path=Path(args.manifest).resolve())
         export_s = round(time.perf_counter() - t_exp, 3)
         export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
 
@@ -673,6 +674,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
     ply_meta = export_ply(model, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
     splat_meta = export_splat(model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
     path_meta = export_path_json(pm, out_dir / "path.json")
+    export_scene_bundle_artifacts(out_dir, pm, engine="d2m_v1", manifest_path=Path(args.manifest).resolve())
     export_s = round(time.perf_counter() - t_exp, 3)
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
 
