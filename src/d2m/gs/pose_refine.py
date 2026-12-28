@@ -5,6 +5,7 @@ row is the physical-lens tangent ``(omega, trans)`` left-multiplied onto the len
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import cv2  # type: ignore
@@ -12,6 +13,8 @@ import numpy as np
 import torch
 
 LensKey = tuple[int, int]
+
+POSE_REFINEMENT_FILE = "pose_refinement.npz"
 
 
 def se3_delta_matrix(delta6: np.ndarray) -> np.ndarray:
@@ -35,7 +38,7 @@ def build_refined_lens_w2c(
 ) -> dict[LensKey, np.ndarray]:
     """Return refined lens w2c matrices for every key in *state* plus *interpolate_kfs*.
 
-    Keyframes in *interpolate_kfs* (held-out views, never optimized) receive the world-frame
+    Keyframes in *interpolate_kfs* that were never optimized (e.g. held-out views) get the world-frame
     correction interpolated between their nearest refined neighbours on the same lens, so no
     held-out pixel ever influences its own pose.
     """
@@ -94,6 +97,63 @@ def merge_chunk_pose_states(
     if not rows:
         return None
     return {"key_to_idx": key_to_idx, "deltas": torch.stack(rows)}
+
+
+def save_pose_state(run_dir: Path | str, state: dict[str, Any] | None, cameras: Any) -> Path | None:
+    """Write *state* next to ``splat.ply``; with no state, drop any stale file from an earlier run.
+
+    The unrefined w2c matrices are stored too, so loading can reject a different pose solve.
+    """
+    path = Path(run_dir) / POSE_REFINEMENT_FILE
+    if state is None or not state["key_to_idx"]:
+        path.unlink(missing_ok=True)
+        return None
+    items = sorted((int(kf), int(lens), int(row)) for (kf, lens), row in state["key_to_idx"].items())
+    kf_pos = np.array([i[0] for i in items], dtype=np.int32)
+    np.savez_compressed(
+        path,
+        kf_pos=kf_pos,
+        lens_id=np.array([i[1] for i in items], dtype=np.int32),
+        frame_idx=np.asarray(cameras.frame_idx)[kf_pos].astype(np.int32),
+        deltas=state["deltas"].detach().cpu().float().numpy()[[i[2] for i in items]],
+        base_w2c=np.stack([_base_w2c(cameras, (i[0], i[1])) for i in items]).astype(np.float32),
+    )
+    return path
+
+
+def load_pose_state(path: Path | str, cameras: Any) -> dict[str, Any]:
+    """Read a saved pose state, raising ``ValueError`` if it belongs to a different pose solve."""
+    with np.load(path) as data:
+        kf_pos, lens_id, frame_idx, deltas, base = (
+            data[k] for k in ("kf_pos", "lens_id", "frame_idx", "deltas", "base_w2c")
+        )
+    cam_frames = np.asarray(cameras.frame_idx)
+    keys: list[LensKey] = [(int(k), int(lens)) for k, lens in zip(kf_pos, lens_id)]
+    matches = (
+        int(kf_pos.max()) < len(cam_frames)
+        and np.array_equal(cam_frames[kf_pos], frame_idx)
+        and np.allclose(np.stack([_base_w2c(cameras, k) for k in keys]), base, atol=1e-5)
+    )
+    if not matches:
+        raise ValueError(
+            f"{path} was trained on a different pose solve than the given --poses. "
+            "Use the poses.json from that training run, or pass --no-refined-poses."
+        )
+    return {"key_to_idx": {k: i for i, k in enumerate(keys)}, "deltas": torch.from_numpy(deltas)}
+
+
+def apply_saved_pose_state(dataset: Any, run_dir: Path | str) -> dict[str, Any] | None:
+    """Make *dataset* serve the refined poses saved in *run_dir*; return them, or None if absent."""
+    path = Path(run_dir) / POSE_REFINEMENT_FILE
+    if not path.is_file():
+        return None
+    if not hasattr(dataset, "set_pose_refinement"):
+        print(f"[Poses] Ignoring {path}: refined poses apply to --camera-mode single_lens only.", flush=True)
+        return None
+    state = load_pose_state(path, dataset.cameras)
+    dataset.set_pose_refinement(state)
+    print(f"[Poses] Using {len(state['key_to_idx'])} refined lens poses from {path}", flush=True)
+    return state
 
 
 def summarize_pose_state(state: dict[str, Any] | None) -> dict[str, Any]:

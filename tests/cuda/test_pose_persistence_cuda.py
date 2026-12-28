@@ -1,14 +1,17 @@
 """End-to-end check that live SE(3) refinement survives chunk merge, polish and held-out eval."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+from d2m.cli import blindspots, train_gs
 from d2m.gs.chunked import ChunkedSingleLensTrainer
 from d2m.gs.eval import evaluate_heldout
+from d2m.gs.pose_refine import load_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TrainConfig
 from tests.unit.test_single_lens_crops import _write_synth_dual_fisheye
@@ -48,3 +51,46 @@ def test_chunked_training_applies_refined_poses_to_dataset(tmp_path: Path, persi
         assert state is None
         assert all(delta == 0.0 for delta in moved.values())
     assert np.isfinite(evaluate_heldout(out.train_result.model, ds).mean_psnr_db)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_standalone_commands_reuse_saved_refined_poses(tmp_path: Path) -> None:
+    m_path, p_path = _write_synth_dual_fisheye(tmp_path, n_kfs=8, raw_res=128)
+    base = tmp_path / "base"
+    base.mkdir()
+    train_args = [
+        "run", str(m_path), "--poses", str(p_path), "--out", str(base), "--camera-mode", "single_lens",
+        "--work-res", "64", "--no-drone-mask", "--iters", "60", "--stage1-iters", "0", "--sh-degree", "0",
+        "--refine-start-iter", "5", "--pose-refine-lr", "0.02", "--post-prune-polish", "5",
+        "--max-gaussians", "3000", "--sky-shell-points", "200", "--min-opacity", "0",
+    ]
+    assert train_gs.main(train_args) == 0
+    trained = json.loads((base / "train_summary.json").read_text())["eval_summary"]["mean_psnr_db"]
+
+    def prune(name: str, *extra: str) -> float:
+        out = tmp_path / name
+        args = [
+            "prune", "--ply", str(base / "splat.ply"), "--manifest", str(m_path), "--poses", str(p_path),
+            "--out", str(out), "--camera-mode", "single_lens", "--work-res", "64", "--no-drone-mask",
+            "--post-polish-iters", "0", "--min-views", "0", "--min-opacity", "0", "--max-anisotropy", "1e9",
+        ]
+        assert train_gs.main([*args, *extra]) == 0
+        return json.loads((out / "prune_report.json").read_text())["eval_summary"]["mean_psnr_db"]
+
+    # Nothing is pruned, so a rerun must reproduce the training run's own held-out score.
+    assert prune("refined") == pytest.approx(trained, abs=0.01)
+    assert abs(prune("raw", "--no-refined-poses") - trained) > 0.01
+    assert not (tmp_path / "raw" / "pose_refinement.npz").exists()
+
+    ref_out = tmp_path / "m5"
+    assert blindspots.main([
+        "refine", str(m_path), "--poses", str(p_path), "--out", str(ref_out), "--base-run", str(base),
+        "--work-res", "64", "--max-probes", "2", "--hole-trigger", "1.1",
+    ]) == 0
+    assert json.loads((ref_out / "m5_ab_report.json").read_text())["pose_refinement"]["persisted"] is True
+    ds = StreamingSingleLensCropDataset(m_path, None, p_path, work_res=64, use_drone_mask=False)
+    want = load_pose_state(base / "pose_refinement.npz", ds.cameras)
+    for name in ("refined", "m5"):
+        got = load_pose_state(tmp_path / name / "pose_refinement.npz", ds.cameras)
+        assert got["key_to_idx"] == want["key_to_idx"] and torch.equal(got["deltas"], want["deltas"])

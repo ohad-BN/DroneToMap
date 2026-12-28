@@ -29,7 +29,7 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
-from d2m.gs.pose_refine import summarize_pose_state
+from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.osv.schema import load_manifest
@@ -329,6 +329,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     t_exp = time.perf_counter()
     ply_meta = export_ply(train_res.model, out_dir / "splat.ply", min_opacity=eff_min_opa)
+    save_pose_state(out_dir, train_res.pose_state, dataset.cameras)
     splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
     export_s = round(time.perf_counter() - t_exp, 3)
@@ -491,6 +492,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
             max_cache_items=int(args.cache_items),
         )
 
+    pose_state = apply_saved_pose_state(dataset, ply_path.parent) if args.refined_poses else None
     model = load_ply_to_gaussian_model(ply_path, device=args.device)
     print(f"[Q4] Loaded {model.num_gaussians} GS from {ply_path}", flush=True)
     keep_mask, report = prune_by_render_weight(
@@ -566,6 +568,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
     )
 
     ply_meta = export_ply(model, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
+    save_pose_state(out_dir, pose_state, dataset.cameras)
     splat_meta = export_splat(model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
     path_meta = export_path_json(pm, out_dir / "path.json")
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
@@ -604,6 +607,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
     report_payload = {
         "source_ply": str(ply_path),
         "prune_report": report,
+        "pose_refinement": summarize_pose_state(pose_state),
         "eval_summary": asdict(eval_summary),
         "exported_gaussians": int(ply_meta["num_gaussians"]),
         "polish_s": polish_s,
@@ -693,6 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_prune.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_prune.add_argument("--out", required=True, help="Output directory")
+    p_prune.add_argument("--refined-poses", action=argparse.BooleanOptionalAction, default=True, help="Use pose_refinement.npz found next to --ply (default: True)")
     p_prune.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap")
     p_prune.add_argument("--crop-fov-deg", type=float, default=90.0)
     p_prune.add_argument("--crop-tilt-deg", type=float, default=52.0)

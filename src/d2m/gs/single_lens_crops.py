@@ -275,9 +275,9 @@ class StreamingSingleLensCropDataset:
         self._pinned_rgb_buf: torch.Tensor | None = None
 
     def set_pose_refinement(self, state: dict[str, Any] | None) -> None:
-        """Serve refined lens poses from now on (held-out keyframes get interpolated corrections)."""
+        """Serve refined lens poses from now on (keyframes missing from *state* get interpolated corrections)."""
         self._refined_lens_w2c = (
-            build_refined_lens_w2c(self.cameras, state, interpolate_kfs=self.eval_kf_positions)
+            build_refined_lens_w2c(self.cameras, state, interpolate_kfs=list(range(len(self.cameras.frame_idx))))
             if state is not None
             else {}
         )

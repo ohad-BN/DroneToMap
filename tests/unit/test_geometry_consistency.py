@@ -1,6 +1,7 @@
 """Regression tests: pixel-centre convention, balanced dense landmarks, persisted pose refinement."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2  # type: ignore
@@ -10,7 +11,9 @@ import torch
 
 from d2m.gs.pose_refine import (
     build_refined_lens_w2c,
+    load_pose_state,
     merge_chunk_pose_states,
+    save_pose_state,
     se3_delta_matrix,
     summarize_pose_state,
 )
@@ -24,7 +27,7 @@ def _cams(n: int = 7) -> SimpleNamespace:
     for i in range(n):
         mats[i, :3, :3] = cv2.Rodrigues(rng.normal(size=3))[0]
         mats[i, :3, 3] = rng.normal(size=3)
-    return SimpleNamespace(w2c_top=mats.astype(np.float32), w2c_bot=mats[::-1].astype(np.float32))
+    return SimpleNamespace(frame_idx=np.arange(n, dtype=np.int32) * 5, w2c_top=mats.astype(np.float32), w2c_bot=mats[::-1].astype(np.float32))
 
 
 def _center(w2c: np.ndarray) -> np.ndarray:
@@ -103,6 +106,27 @@ def test_chunk_pose_merge_uses_owning_chunk() -> None:
     got = {k: float(merged["deltas"][i, 0]) for k, i in merged["key_to_idx"].items()}
     assert got == {(0, 0): 1.0, (1, 0): 1.0, (2, 0): 2.0, (3, 0): 2.0}
     assert merge_chunk_pose_states([None], [[0]]) is None
+
+
+def test_pose_state_file_roundtrip_and_mismatch(tmp_path: Path) -> None:
+    cams = _cams()
+    deltas = torch.arange(18, dtype=torch.float32).reshape(3, 6) * 1e-3
+    state = {"key_to_idx": {(4, 0): 0, (2, 1): 1, (2, 0): 2}, "deltas": deltas}
+    path = save_pose_state(tmp_path, state, cams)
+    assert path is not None
+    loaded = load_pose_state(path, cams)
+    assert set(loaded["key_to_idx"]) == set(state["key_to_idx"])
+    for key, row in state["key_to_idx"].items():
+        assert torch.equal(loaded["deltas"][loaded["key_to_idx"][key]], deltas[row])
+
+    other = _cams()
+    other.w2c_top[4, 0, 3] += 0.01  # a different pose solve must be rejected, not silently mixed
+    with pytest.raises(ValueError, match="different pose solve"):
+        load_pose_state(path, other)
+
+    # Retraining into the same directory without refinement must not leave the old file behind.
+    assert save_pose_state(tmp_path, None, cams) is None
+    assert not path.exists()
 
 
 def test_se3_delta_matches_trainer() -> None:
