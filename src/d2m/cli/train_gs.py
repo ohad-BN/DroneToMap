@@ -24,13 +24,19 @@ from d2m.blindspots.visdom import (
     prune_by_render_weight,
 )
 from d2m.depth.model import load_depth_manifest
-from d2m.gs.chunked import ChunkedSingleLensTrainer
+from d2m.gs.chunked import (
+    ChunkedSingleLensTrainer,
+    _merge_skybox_states,
+    load_chunk_bundles,
+    merge_chunk_models,
+)
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_splat
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
+from d2m.gs.skybox import DirectionalSkybox
 from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.osv.schema import load_manifest
 from d2m.pose.schema import load_pose_manifest
@@ -57,12 +63,15 @@ def _check_gsplat_opacity_reset_patch() -> bool:
 def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
     """Resolve mode-dependent ``d2m-train run`` defaults (splatfacto parity for ``single_lens``)."""
     is_sl = args.camera_mode == "single_lens"
+    is_mcmc = str(getattr(args, "strategy", "default")).lower() == "mcmc"
     eff_iters = int(args.iters) if args.iters is not None else (20_000 if is_sl else 9_000)
     eff_refine_stop = (
         int(args.refine_stop_iter)
         if args.refine_stop_iter is not None
         else (int(0.65 * eff_iters) if (is_sl and eff_iters >= 15_000) else None)
     )
+    default_prune_opa = 0.005 if (is_sl and is_mcmc) else (0.015 if is_sl else 0.05)
+    default_prune_px = 0.1 if (is_sl and is_mcmc) else (0.2 if is_sl else 0.5)
     return {
         "iters": eff_iters,
         "max_gaussians": int(args.max_gaussians) if args.max_gaussians is not None else (900_000 if is_sl else 500_000),
@@ -71,10 +80,10 @@ def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
         "reset_every": int(args.reset_every) if getattr(args, "reset_every", None) is not None else 3_000,
         "lambda_aniso": float(args.lambda_aniso) if args.lambda_aniso is not None else (0.0005 if is_sl else 0.003),
         "exposure_comp": bool(args.exposure_comp) if args.exposure_comp is not None else is_sl,
-        "prune_min_opacity": float(args.prune_min_opacity) if args.prune_min_opacity is not None else (0.015 if is_sl else 0.05),
+        "prune_min_opacity": float(args.prune_min_opacity) if args.prune_min_opacity is not None else default_prune_opa,
         "prune_max_anisotropy": float(args.prune_max_anisotropy) if args.prune_max_anisotropy is not None else (40.0 if is_sl else 25.0),
-        "prune_min_px": float(args.prune_min_px) if getattr(args, "prune_min_px", None) is not None else (0.2 if is_sl else 0.5),
-        "min_opacity": float(args.min_opacity) if args.min_opacity is not None else (0.01 if is_sl else 0.02),
+        "prune_min_px": float(args.prune_min_px) if getattr(args, "prune_min_px", None) is not None else default_prune_px,
+        "min_opacity": float(args.min_opacity) if args.min_opacity is not None else (0.005 if (is_sl and is_mcmc) else (0.01 if is_sl else 0.02)),
         "cache_items": int(args.cache_items) if args.cache_items is not None else (2048 if is_sl else 1536),
         "refine_stop_iter": eff_refine_stop,
     }
@@ -171,6 +180,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         preload_info = dataset.preload_train_views()
         print(f"[M4] Preload: {preload_info}", flush=True)
 
+    eff_app_mode = getattr(args, "appearance_mode", None)
+    if eff_app_mode is None:
+        eff_app_mode = "affine" if eff_exposure_comp else "none"
+    eff_skybox = bool(getattr(args, "skybox", False))
+    eff_sky_shell = int(args.sky_shell_points)
+    if eff_skybox and getattr(args, "sky_shell_points", None) == 2000:
+        eff_sky_shell = 0
+
     cfg = TrainConfig(
         total_iters=eff_iters,
         stage1_iters=int(args.stage1_iters),
@@ -195,7 +212,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         persist_pose_refine=bool(args.persist_pose_refine),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         init_mode=eff_init_mode,
-        sky_shell_points=int(args.sky_shell_points),
+        sky_shell_points=eff_sky_shell,
         absgrad=bool(args.absgrad),
         revised_opacity=bool(args.revised_opacity),
         pause_refine_after_reset=int(args.pause_refine_after_reset),
@@ -206,8 +223,24 @@ def cmd_run(args: argparse.Namespace) -> int:
         exposure_comp=eff_exposure_comp,
         exp_anchor_weight=float(getattr(args, "exp_anchor_weight", 0.05)),
         exp_offdiag_weight=float(getattr(args, "exp_offdiag_weight", 1.0)),
+        appearance_mode=str(eff_app_mode),
+        bilagrid_shape=str(getattr(args, "bilagrid_shape", "auto")),
+        bilagrid_lr=float(getattr(args, "bilagrid_lr", 2e-3)),
+        bilagrid_tv_weight=float(getattr(args, "bilagrid_tv_weight", 10.0)),
+        bilagrid_anchor_weight=float(getattr(args, "bilagrid_anchor_weight", 0.05)),
+        skybox=eff_skybox,
+        skybox_res=int(getattr(args, "skybox_res", 64)),
+        skybox_lr=float(getattr(args, "skybox_lr", 1e-2)),
+        skybox_tv_weight=float(getattr(args, "skybox_tv_weight", 0.05)),
         importance_sampling=bool(getattr(args, "importance_sampling", False)),
         sky_weight=float(getattr(args, "sky_weight", 0.25)),
+        strategy=str(getattr(args, "strategy", "default")),
+        mcmc_noise_lr=float(getattr(args, "mcmc_noise_lr", 5e5)),
+        mcmc_opacity_reg=float(getattr(args, "mcmc_opacity_reg", 0.01)),
+        mcmc_scale_reg=float(getattr(args, "mcmc_scale_reg", 0.01)),
+        rate_boost=float(getattr(args, "rate_boost", 1.0)),
+        rate_boost_steps=int(getattr(args, "rate_boost_steps", 0)),
+        schedule_scale=float(getattr(args, "schedule_scale", 1.0)),
         vram_limit_mb=float(args.vram_limit_mb),
         seed=int(args.seed),
     )
@@ -232,6 +265,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             prune_min_px=eff_prune_min_px,
             prune_min_opacity=eff_prune_min_opa,
             prune_max_anisotropy=eff_prune_max_aniso,
+            merge_mode=str(getattr(args, "merge_mode", "neighbor_dedup")),  # type: ignore[arg-type]
+            voxel_dedup_m=float(getattr(args, "voxel_dedup_m", 0.08)),
+            allow_chunk_pose_refine=bool(getattr(args, "chunk_pose_refine", False)),
+            auto_polish_iters=bool(getattr(args, "auto_polish_iters", True)),
+            save_chunks_dir=getattr(args, "save_chunks_dir", None),
             device=args.device,
         )
         c_out = chunk_trainer.train(dataset)
@@ -289,6 +327,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     iters=int(args.post_prune_polish),
                     lambda_aniso=eff_lambda_aniso,
                     exposure_state=train_res.exposure_state,
+                    skybox_state=train_res.skybox_state,
+                    bilagrid_state=train_res.bilagrid_state,
                 )
                 model_out = pol_res.model
                 with torch.no_grad():
@@ -303,6 +343,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 train_res.peak_vram_mb = max(train_res.peak_vram_mb, pol_res.peak_vram_mb)
             train_res.model = model_out
 
+    eval_skybox = (
+        DirectionalSkybox.from_state(train_res.skybox_state, device=args.device)
+        if train_res.skybox_state is not None
+        else None
+    )
     comp_path = out_dir / "eval_comparison.jpg"
     eval_summary = evaluate_heldout(
         train_res.model,
@@ -311,6 +356,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         active_sh_degree=int(args.sh_degree),
         with_ut=bool(args.with_ut) if args.camera_mode == "fisheye" else False,
         rasterize_mode=str(args.rasterize_mode),
+        skybox=eval_skybox,
         device=args.device,
     )
     exp_eval_txt = (
@@ -332,6 +378,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     save_pose_state(out_dir, train_res.pose_state, dataset.cameras)
     splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
+    skybox_meta: dict[str, Any] | None = None
+    if eval_skybox is not None:
+        sb_npz = eval_skybox.save_npz(out_dir / "skybox.npz")
+        sb_png = out_dir / "skybox_equirect.png"
+        eval_skybox.export_equirect_image(sb_png)
+        skybox_meta = {
+            "enabled": True,
+            "res": int(eval_skybox.res),
+            "npz": str(sb_npz),
+            "equirect_png": str(sb_png),
+        }
     export_s = round(time.perf_counter() - t_exp, 3)
 
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
@@ -398,11 +455,27 @@ def cmd_run(args: argparse.Namespace) -> int:
             "exp_offdiag_weight": float(cfg.exp_offdiag_weight),
         },
         "pose_refinement": summarize_pose_state(train_res.pose_state),
+        "appearance": {
+            "mode": str(eff_app_mode),
+            "bilagrid_shape": (
+                tuple(train_res.bilagrid_state["grid_shape"])
+                if train_res.bilagrid_state is not None
+                else None
+            ),
+            "bilagrid_tv_weight": float(cfg.bilagrid_tv_weight),
+            "bilagrid_anchor_weight": float(cfg.bilagrid_anchor_weight),
+        },
+        "skybox": skybox_meta,
         "chunking": chunking_meta,
         "train": {
             "total_iters": train_res.total_iters,
             "stage1_iters": train_res.stage1_iters,
             "stage2_iters": train_res.stage2_iters,
+            "strategy": train_res.strategy,
+            "mcmc_relocated_total": train_res.mcmc_relocated_total,
+            "mcmc_added_total": train_res.mcmc_added_total,
+            "rate_boost": train_res.rate_boost,
+            "schedule_scale": train_res.schedule_scale,
             "initial_gaussians": train_res.initial_gaussians,
             "temporal_seeded_gaussians": train_res.temporal_seeded_gaussians,
             "final_gaussians": train_res.final_gaussians,
@@ -622,6 +695,39 @@ def cmd_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_merge_chunks(args: argparse.Namespace) -> int:
+    """Fast CPU offline re-merge of saved chunk bundles (M2.3.P1.2)."""
+    t0 = time.perf_counter()
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    models, chunks, _exps, sky_states, _bgs = load_chunk_bundles(args.chunks_dir)
+    merged, stats = merge_chunk_models(
+        models,
+        chunks,
+        max_total_gaussians=int(args.max_gaussians),
+        merge_mode=str(args.merge_mode),  # type: ignore[arg-type]
+        voxel_dedup_m=float(args.voxel_dedup_m),
+    )
+    ply_meta = export_ply(merged, out_dir / "splat.ply", min_opacity=float(args.min_opacity))
+    splat_meta = export_splat(merged, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
+    merged_sky = _merge_skybox_states(sky_states)
+    if merged_sky is not None:
+        sb = DirectionalSkybox.from_state(merged_sky, device="cpu")
+        sb.save_npz(out_dir / "skybox.npz")
+        sb.export_equirect_image(out_dir / "skybox_equirect.png")
+    elapsed = round(time.perf_counter() - t0, 3)
+    report = {
+        "chunks_dir": str(Path(args.chunks_dir).resolve()),
+        "merge_stats": stats,
+        "ply": ply_meta,
+        "splat": splat_meta,
+        "elapsed_s": elapsed,
+    }
+    (out_dir / "merge_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"[M2.3 merge-chunks] Done in {elapsed:.2f}s | final_GS={merged.num_gaussians:,} -> {out_dir}", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -676,13 +782,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--exposure-comp", action=argparse.BooleanOptionalAction, default=None, help="Enable per-(kf, lens) affine exposure compensation (default: True for single_lens, False otherwise)")
     p_run.add_argument("--exp-anchor-weight", type=float, default=0.05, help="Canonical zero-mean exposure anchor loss weight (default: 0.05)")
     p_run.add_argument("--exp-offdiag-weight", type=float, default=1.0, help="Off-diagonal exposure matrix penalty weight (default: 1.0)")
+    p_run.add_argument("--appearance-mode", choices=["none", "affine", "bilagrid"], default=None, help="Per-view appearance model: none, affine, or bilagrid (default: derived from --exposure-comp)")
+    p_run.add_argument("--bilagrid-shape", default="auto", help="Bilateral grid shape WxHxD or 'auto' (default: auto)")
+    p_run.add_argument("--bilagrid-lr", type=float, default=2e-3, help="Bilateral grid Adam LR (default: 2e-3)")
+    p_run.add_argument("--bilagrid-tv-weight", type=float, default=10.0, help="Bilateral grid TV smoothness loss weight (default: 10.0)")
+    p_run.add_argument("--bilagrid-anchor-weight", type=float, default=0.05, help="Bilateral grid global identity anchor weight (default: 0.05)")
+    p_run.add_argument("--skybox", action=argparse.BooleanOptionalAction, default=False, help="Enable differentiable 6-face ENU cubemap skybox (default: False)")
+    p_run.add_argument("--skybox-res", type=int, default=64, help="Cubemap face resolution for skybox (default: 64)")
+    p_run.add_argument("--skybox-lr", type=float, default=1e-2, help="Skybox Adam LR (default: 1e-2)")
+    p_run.add_argument("--skybox-tv-weight", type=float, default=0.05, help="Skybox TV + seam smoothness weight (default: 0.05)")
     p_run.add_argument("--chunked", action=argparse.BooleanOptionalAction, default=False, help="Enable overlapping spatial chunk training + Voronoi merge for Ultra+ (default: False)")
     p_run.add_argument("--chunk-length-m", type=float, default=22.0, help="Target arc length per spatial chunk in meters (default: 22.0)")
     p_run.add_argument("--chunk-overlap-kfs", type=int, default=4, help="Symmetric overlap keyframes added to each chunk (default: 4)")
     p_run.add_argument("--chunk-max-gaussians", type=int, default=1_100_000, help="Per-chunk Gaussian cap before Voronoi merge (default: 1100000)")
     p_run.add_argument("--chunk-iters", type=int, default=7_500, help="Training iterations per spatial chunk (default: 7500)")
+    p_run.add_argument("--merge-mode", choices=["neighbor_dedup", "voronoi_global"], default="neighbor_dedup", help="Chunk merge strategy: loop-safe neighbor_dedup or legacy voronoi_global (default: neighbor_dedup)")
+    p_run.add_argument("--voxel-dedup-m", type=float, default=0.08, help="Voxel size [m] for non-adjacent loop dedup (default: 0.08)")
+    p_run.add_argument("--save-chunks-dir", default=None, help="Optional dir to persist chunk bundles + manifest for fast offline re-merge")
+    p_run.add_argument("--auto-polish-iters", action=argparse.BooleanOptionalAction, default=True, help="Scale chunked post-merge polish to view count [post_polish_iters, 8000] (default: True)")
+    p_run.add_argument("--chunk-pose-refine", action=argparse.BooleanOptionalAction, default=False, help="Allow per-chunk SE(3) pose refinement (default: False locks global Rig-BA frame)")
     p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=False, help="Downweight sky crops and prioritize textured detail views (default: False)")
     p_run.add_argument("--sky-weight", type=float, default=0.25, help="Relative sampling weight for top_up sky crop (default: 0.25)")
+    p_run.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="Densification strategy: default or mcmc (V2 fast relocation, default: default)")
+    p_run.add_argument("--mcmc-noise-lr", type=float, default=5e5, help="MCMC position noise LR (auto-scaled by scene radius, default: 5e5)")
+    p_run.add_argument("--mcmc-opacity-reg", type=float, default=0.01, help="MCMC opacity regularization weight (default: 0.01)")
+    p_run.add_argument("--mcmc-scale-reg", type=float, default=0.01, help="MCMC scale regularization weight (default: 0.01)")
+    p_run.add_argument("--rate-boost", type=float, default=1.0, help="Fast-schedule LR boost (b on scales/quats/sh, b^2 on opacities, default: 1.0)")
+    p_run.add_argument("--rate-boost-steps", type=int, default=0, help="Hold steps for rate boost before linear cooldown to 1.0 (default: 0)")
+    p_run.add_argument("--schedule-scale", type=float, default=1.0, help="Scale refine_start/refine_every/sh_ramp proportionally (default: 1.0)")
     p_run.add_argument("--prune-render-weight", action=argparse.BooleanOptionalAction, default=None, help="Run exact blending-weight floater pruning after train (default: True for cubemap/single_lens)")
     p_run.add_argument("--prune-min-views", type=int, default=2, help="Min supporting train views for weight pruning (default: 2)")
     p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")
@@ -719,6 +846,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--device", default="cuda:0")
     p_prune.add_argument("--seed", type=int, default=42)
     p_prune.set_defaults(func=cmd_prune)
+
+    p_merge = sub.add_parser("merge-chunks", help="Fast CPU offline re-merge of saved chunk bundles (M2.3)")
+    p_merge.add_argument("chunks_dir", help="Directory containing chunks_manifest.json and chunk_XX.pt")
+    p_merge.add_argument("--out", required=True, help="Output directory for merged splat.ply / scene.splat / merge_report.json")
+    p_merge.add_argument("--merge-mode", choices=["neighbor_dedup", "voronoi_global"], default="neighbor_dedup")
+    p_merge.add_argument("--voxel-dedup-m", type=float, default=0.08)
+    p_merge.add_argument("--max-gaussians", type=int, default=2_200_000)
+    p_merge.add_argument("--min-opacity", type=float, default=0.005)
+    p_merge.set_defaults(func=cmd_merge_chunks)
     return parser
 
 

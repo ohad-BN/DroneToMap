@@ -26,10 +26,11 @@ class FoveatedRenderSession:
         *,
         trajectory: TrajectoryPlayer | None = None,
         mode: FoveatedMode = "balanced",
+        skybox: Any | None = None,
     ) -> None:
         self.scene = scene
         self.trajectory = trajectory
-        self.renderer = FoveatedRenderer(scene, mode=mode)
+        self.renderer = FoveatedRenderer(scene, mode=mode, skybox=skybox)
 
     @classmethod
     def from_paths(
@@ -48,7 +49,13 @@ class FoveatedRenderSession:
         else:
             raise ValueError(f"Unsupported scene file format: {p.suffix!r} (expected .ply or .splat)")
         traj = TrajectoryPlayer.from_path_json(path_json) if path_json is not None else None
-        return cls(scene, trajectory=traj, mode=mode)
+        skybox_obj = None
+        sb_cand = p.parent / "skybox.npz"
+        if sb_cand.is_file():
+            from d2m.gs.skybox import DirectionalSkybox
+
+            skybox_obj = DirectionalSkybox.from_npz(sb_cand, device=device)
+        return cls(scene, trajectory=traj, mode=mode, skybox=skybox_obj)
 
     def __enter__(self) -> "FoveatedRenderSession":
         return self

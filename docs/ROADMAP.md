@@ -569,3 +569,17 @@ flowchart TD
 #### Known Pitfalls & Guardrails
 * Budget disk space before running all 3 full `.OSV` extractions (keyframes + checkpoints for 22+ GB of source video!). Add cleanup flags (`--keep-keyframes`) and disk-space preflight check.
 * Report honest failure cases (e.g., open moving water, extreme blur, unlit glass reflections) if encountered in any flight — never hide regressions.
+
+---
+
+## 5. Version 2 (`V2`) Roadmap — Pure Python + CUDA Quality & Speed Leap (`M2.1`–`M2.4`)
+
+Following `M11` (`PASS`) and our independent `spirula-studio` (`2026.12.15`, `GPLv3`) SOTA benchmark on `0006` `0–120 s` (`13m 56s`, `2.0M` GS, `SSIM 0.922–0.954`), `V2` adopts clean-room academic ideas **implemented 100% in original Python + PyTorch + CUDA (`gsplat 1.5.3`)** — zero `GPLv3` code copying — while preserving our unique CUDA Foveated Renderer (`105–423 FPS @ 1080p`). See [docs/milestones/V2_ROADMAP.md](milestones/V2_ROADMAP.md) for full baseline anchors and honest ceilings.
+
+| ID | Milestone | Status | Plan Document | Primary Deliverable | Key Exit Gate |
+|---|---|---|---|---|---|
+| **M2.1** | Fast GPU Ingest (`nvdec`), Dense Rig-BA Seeding & `MCMCStrategy` Core | **PASS w/ caveats** | [M2_1_PLAN.md](milestones/M2_1_PLAN.md) · [M2_1_REPORT.md](milestones/M2_1_REPORT.md) | `-hwaccel cuda` (`107.6 s`) + `79,402` dense pts + `MCMCStrategy` + `rate-boost`/`schedule-scale` | `0006_120s`: **`27m 27s`** (`9m 12s` faster), **`22.21/24.15 dB`** (`SSIM 0.744/0.752`), **`3.48 GB`** VRAM |
+| **M2.2** | Spatial 3D Bilateral Grid & Diff. Skybox | **PASS w/ caveats** | [M2_2_PLAN.md](milestones/M2_2_PLAN.md) · [M2_2_REPORT.md](milestones/M2_2_REPORT.md) | `src/d2m/gs/{bilagrid,skybox}.py` + `trainer.py`/`eval.py`/`train_gs.py` | `0006_120s`: **`22.56 raw / 23.58 exp dB`** (`max 33.54`), `SSIM 0.746`, **`4.36 GB`** VRAM |
+| **M2.3** | Loop-Safe Multi-Pass Chunked `MCMC` & Full-Flight Scale | **L1–L3 PASS** | [M2_3_PLAN.md](milestones/M2_3_PLAN.md) · [M2_3_REPORT.md](milestones/M2_3_REPORT.md) | `chunked.py`/`trainer.py`/`train_gs.py` (`neighbor_dedup`, `pose_refine_lr=0`, `M2.2` state merge, `merge-chunks`) | **`199/199` pytest (`49.5 s`)**; real slice awaiting approval |
+| **M2.4** | `V2` Auto-Tiers, Studio UI v2 & 4-Way Paper Benchmark | **PASS** | [M2_4_PLAN.md](milestones/M2_4_PLAN.md) · [M2_4_REPORT.md](milestones/M2_4_REPORT.md) | `tiers.py`/`worker.py`/`schemas.py`/UI v2 + [V2_BENCHMARK_REPORT.md](V2_BENCHMARK_REPORT.md) | `6 GB` tier `1,500 MB`; UI build green; **`203/203`** pytest |
+| **M2.5** | Targeted CUDA C++ Hot-Path Kernels (`1536–1600px`) | **DRAFT** | [M2_5_PLAN.md](milestones/M2_5_PLAN.md) | `src/d2m/cuda_ops/` (fused sky+bilagrid, masked MCMC Adam, fused SSIM) | **`~2.0×–2.4×`** faster per iter @ `1536px` (`~70–85 ms/iter`) |

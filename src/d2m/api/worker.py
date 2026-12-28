@@ -568,7 +568,7 @@ class JobOrchestrator:
             if dataset_path is None:
                 raise FileNotFoundError(f"Dataset path missing for '{job.dataset_name}'.")
             tier = resolve_job_tier(req)
-            return resolve_cli_command("osv-extract", "d2m.cli.osv_extract") + [
+            cmd = resolve_cli_command("osv-extract", "d2m.cli.osv_extract") + [
                 "extract",
                 str(dataset_path),
                 "--out",
@@ -581,6 +581,9 @@ class JobOrchestrator:
                 str(tier.m1_resize),
                 "--no-plots",
             ]
+            if str(getattr(req, "engine_version", "v2")).lower() == "v2":
+                cmd += ["--hwaccel", "auto"]
+            return cmd
         if stage_name == "depth":
             tier = resolve_job_tier(req)
             return resolve_cli_command("d2m-warp", "d2m.cli.warp_demo") + [
@@ -603,6 +606,8 @@ class JobOrchestrator:
                 "--work-res",
                 str(pose_res),
             ]
+            if str(getattr(req, "engine_version", "v2")).lower() == "v2":
+                cmd += ["--max-features", "4000", "--dense-landmarks-cap", "120000"]
             if depth_manifest.is_file():
                 cmd += ["--depth", str(depth_manifest)]
             return cmd
@@ -699,8 +704,20 @@ class JobOrchestrator:
                     "--post-prune-polish",
                     str(p_iters),
                 ]
+                if str(getattr(req, "engine_version", "v2")).lower() == "v2":
+                    cmd += ["--save-chunks-dir", str(train_dir / "chunks")]
             if use_imp:
                 cmd += ["--importance-sampling"]
+            from d2m.api.tiers import resolve_v2_cli_flags
+
+            cmd += resolve_v2_cli_flags(
+                tier.id,
+                engine_version=str(getattr(req, "engine_version", "v2")),
+                skybox=getattr(req, "skybox", None),
+                appearance_mode=getattr(req, "appearance_mode", None),
+                merge_mode=getattr(req, "merge_mode", None),
+                use_chunked=use_chunked,
+            )
             drone_mask_path = pose_dir / "drone_mask.npz"
             if cam_mode == "single_lens" and drone_mask_path.is_file():
                 cmd += ["--drone-mask-path", str(drone_mask_path)]

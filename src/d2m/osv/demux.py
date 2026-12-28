@@ -1,12 +1,35 @@
-"""Direct raw dual-fisheye HEVC selective keyframe demuxer (M1.P4.1, zero stitching)."""
+"""Direct raw dual-fisheye HEVC selective keyframe demuxer (M1.P4.1 / M2.1.P1, zero stitching)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from d2m.config import check_free_disk_gb
+
+
+@lru_cache(maxsize=4)
+def probe_ffmpeg_cuda_hwaccel(ffmpeg_bin: str = "ffmpeg") -> bool:
+    """Return ``True`` when *ffmpeg_bin* advertises ``cuda`` hardware decoding."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-hwaccels"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return False
+        lines = {ln.strip().lower() for ln in proc.stdout.splitlines()}
+        return "cuda" in lines
+    except Exception:
+        return False
 
 
 def filter_osv_inputs(paths: list[Path | str]) -> list[Path]:
@@ -53,17 +76,25 @@ def build_ffmpeg_extract_cmd(
     *,
     image_format: str = "jpg",
     ffmpeg_bin: str = "ffmpeg",
+    hwaccel: str = "none",
     legacy_options: bool = False,
 ) -> list[str]:
     """Build argument-list FFmpeg command for exact selective raw fisheye extraction."""
     fmt = image_format.lower()
     if fmt not in ("jpg", "jpeg", "png"):
         raise ValueError(f"Unsupported image_format '{image_format}'. Expected 'jpg' or 'png'.")
+    hw = hwaccel.lower()
+    if hw not in ("none", "cuda"):
+        raise ValueError(f"Unsupported hwaccel '{hwaccel}'. Expected 'none' or 'cuda'.")
 
     cmd = [
         ffmpeg_bin,
         "-v", "error",
         "-y",
+    ]
+    if hw == "cuda":
+        cmd.extend(["-hwaccel", "cuda"])
+    cmd.extend([
         "-i", str(osv_path),
         "-map", f"0:{stream_idx}",
         *(
@@ -71,11 +102,22 @@ def build_ffmpeg_extract_cmd(
             if legacy_options
             else ["-/filter:v", str(filter_script_path), "-fps_mode", "passthrough"]
         ),
-    ]
+    ])
     if fmt in ("jpg", "jpeg"):
         cmd.extend(["-q:v", "2"])
     cmd.append(str(out_pattern))
     return cmd
+
+
+def _resolve_hwaccel(hwaccel: Literal["auto", "cuda", "none"], ffmpeg_bin: str) -> str:
+    mode = str(hwaccel).lower()
+    if mode == "none":
+        return "none"
+    if mode == "cuda":
+        return "cuda"
+    if mode == "auto":
+        return "cuda" if probe_ffmpeg_cuda_hwaccel(ffmpeg_bin) else "none"
+    raise ValueError(f"Unsupported hwaccel '{hwaccel}'. Expected 'auto', 'cuda', or 'none'.")
 
 
 def _extract_single_stream(
@@ -88,6 +130,7 @@ def _extract_single_stream(
     image_format: str = "jpg",
     resize: int | None = None,
     ffmpeg_bin: str = "ffmpeg",
+    hwaccel: Literal["auto", "cuda", "none"] = "auto",
     timeout_s: int = 600,
 ) -> list[Path]:
     ext = "png" if image_format.lower() == "png" else "jpg"
@@ -104,8 +147,9 @@ def _extract_single_stream(
     filter_script.write_text(build_select_filter(uniq, resize=resize), encoding="utf-8")
 
     out_pattern = stage_dir / f"seq_%06d.{ext}"
+    eff_hw = _resolve_hwaccel(hwaccel, ffmpeg_bin)
 
-    try:
+    def _run_once(mode: str) -> subprocess.CompletedProcess[str]:
         # ffmpeg 7 introduced "-/filter:v"; later releases dropped "-filter_script" and "-vsync".
         for legacy in (False, True):
             proc = subprocess.run(
@@ -116,6 +160,7 @@ def _extract_single_stream(
                     out_pattern,
                     image_format=ext,
                     ffmpeg_bin=ffmpeg_bin,
+                    hwaccel=mode,
                     legacy_options=legacy,
                 ),
                 stdout=subprocess.PIPE,
@@ -127,6 +172,18 @@ def _extract_single_stream(
             )
             if proc.returncode == 0 or "Unrecognized option" not in proc.stderr:
                 break
+        return proc
+
+    try:
+        proc = _run_once(eff_hw)
+        if proc.returncode != 0 and eff_hw == "cuda":
+            print(
+                f"[osv-extract] WARN: CUDA hwaccel failed on stream {stream_idx}; retrying on CPU.",
+                flush=True,
+            )
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            proc = _run_once("none")
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg dual-fisheye extract failed on stream {stream_idx}: {proc.stderr[-600:]}")
 
@@ -159,6 +216,8 @@ def extract_dual_fisheye_keyframes(
     resize: int | None = None,
     min_free_gb: float = 5.0,
     ffmpeg_bin: str = "ffmpeg",
+    hwaccel: Literal["auto", "cuda", "none"] = "auto",
+    parallel_streams: bool = True,
 ) -> dict[str, Any]:
     """Extract matched raw front & rear fisheye keyframes directly from an `.OSV` file."""
     osv_path = Path(osv_path)
@@ -168,19 +227,34 @@ def extract_dual_fisheye_keyframes(
     disk = check_free_disk_gb(out_dir, min_gb=min_free_gb)
     if not disk["ok"]:
         raise RuntimeError(
-            f"Insufficient disk space at '{out_dir}': {disk['free_gb']} GB free < {min_free_gb} GB required."
+            f"Insufficient free disk space at '{out_dir}': {disk['free_gb']} GB free < {min_free_gb} GB required."
         )
 
     front_dir = out_dir / "front"
     rear_dir = out_dir / "rear"
-    front_paths = _extract_single_stream(
-        osv_path, front_stream_idx, frame_indices_1based, front_dir, work_dir,
-        image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin,
-    )
-    rear_paths = _extract_single_stream(
-        osv_path, rear_stream_idx, frame_indices_1based, rear_dir, work_dir,
-        image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin,
-    )
+    if parallel_streams and front_stream_idx != rear_stream_idx:
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_front = ex.submit(
+                _extract_single_stream,
+                osv_path, front_stream_idx, frame_indices_1based, front_dir, work_dir,
+                image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel,
+            )
+            f_rear = ex.submit(
+                _extract_single_stream,
+                osv_path, rear_stream_idx, frame_indices_1based, rear_dir, work_dir,
+                image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel,
+            )
+            front_paths = f_front.result()
+            rear_paths = f_rear.result()
+    else:
+        front_paths = _extract_single_stream(
+            osv_path, front_stream_idx, frame_indices_1based, front_dir, work_dir,
+            image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel,
+        )
+        rear_paths = _extract_single_stream(
+            osv_path, rear_stream_idx, frame_indices_1based, rear_dir, work_dir,
+            image_format=image_format, resize=resize, ffmpeg_bin=ffmpeg_bin, hwaccel=hwaccel,
+        )
     if len(front_paths) != len(rear_paths):
         raise RuntimeError(f"Front/rear count mismatch: {len(front_paths)} vs {len(rear_paths)}")
 
@@ -190,6 +264,8 @@ def extract_dual_fisheye_keyframes(
         "count": len(uniq),
         "image_format": image_format.lower(),
         "resize": resize,
+        "hwaccel": _resolve_hwaccel(hwaccel, ffmpeg_bin),
+        "parallel_streams": bool(parallel_streams),
         "front_paths": {idx: f"front/{p.name}" for idx, p in zip(uniq, front_paths)},
         "rear_paths": {idx: f"rear/{p.name}" for idx, p in zip(uniq, rear_paths)},
     }

@@ -523,8 +523,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
             {0: w2c_top_out, 1: w2c_bot_out},
             {0: intr_top, 1: intr_bot},
             min_depth_m=0.3,
-            max_depth_m=120.0,
-            max_reproj_px=1.5,
+            max_depth_m=200.0,
+            max_reproj_px=2.5,
+            min_parallax_deg=1.5,
         )
         if len(dense_tri["xyz"]) > len(dense_xyz):
             dense_xyz = dense_tri["xyz"].astype(np.float32)
@@ -591,10 +592,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--depth", type=Path, default=None)
     ps.add_argument("--out", required=True, type=Path)
     ps.add_argument("--work-res", type=int, default=1024)
-    ps.add_argument("--max-features", type=int, default=3000)
+    ps.add_argument("--max-features", type=int, default=4000)
     ps.add_argument("--max-tracks", type=int, default=8000)
     ps.add_argument("--min-obs-per-cam", type=int, default=40)
-    ps.add_argument("--dense-landmarks-cap", type=int, default=30000)
+    ps.add_argument("--dense-landmarks-cap", type=int, default=120000)
     ps.add_argument("--match-window", type=int, default=3)
     ps.add_argument("--loop-radius", type=float, default=5.0)
     ps.add_argument("--lambda-rot", type=float, default=0.2)
