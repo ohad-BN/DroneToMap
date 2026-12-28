@@ -14,6 +14,8 @@ import type {
   CourseFile,
   CoursePreset,
   HitboxesFile,
+  NearestFrameResponse,
+  ViewerFramesResponse,
   ViewerBundleResponse,
   ViewerReleaseResponse,
   ViewerRenderRequest,
@@ -279,6 +281,42 @@ export function putViewerCourse(
   return requestJson<CourseFile>(
     `/api/viewer/${encodeURIComponent(jobId)}/course`,
     { method: "PUT", body: JSON.stringify(course) }
+  );
+}
+
+export function getViewerFrames(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<ViewerFramesResponse> {
+  return requestJson<ViewerFramesResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames`,
+    { signal }
+  );
+}
+
+export function getNearestViewerFrame(
+  jobId: string,
+  pos: [number, number, number],
+  signal?: AbortSignal
+): Promise<NearestFrameResponse> {
+  const q = new URLSearchParams({
+    x: String(pos[0]),
+    y: String(pos[1]),
+    z: String(pos[2]),
+  });
+  return requestJson<NearestFrameResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames/nearest?${q.toString()}`,
+    { signal }
+  );
+}
+
+export function viewerFrameImageUrl(
+  jobId: string,
+  frameId: string,
+  lens: "equirect" | "front" | "rear"
+): string {
+  return apiUrl(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames/${encodeURIComponent(frameId)}/image?lens=${encodeURIComponent(lens)}`
   );
 }
 

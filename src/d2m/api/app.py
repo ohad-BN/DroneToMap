@@ -11,6 +11,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from d2m.api.routes_frames import router as frames_router
 from d2m.api.routes_jobs import router as jobs_router
 from d2m.api.routes_viewer import ViewerSessionManager
 from d2m.api.routes_viewer import router as viewer_router
@@ -363,5 +364,6 @@ def create_app(
 
     app.include_router(jobs_router)
     app.include_router(viewer_router)
+    app.include_router(frames_router)
 
     return app

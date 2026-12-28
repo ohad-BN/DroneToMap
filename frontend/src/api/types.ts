@@ -402,3 +402,31 @@ export interface CourseFile {
   hover_dwell_s: number;
   gates: CourseGate[];
 }
+
+export interface ViewerFrameItem {
+  frame_id: string;
+  frame_idx: number;
+  t_s: number;
+  pos: [number, number, number];
+  quat_wxyz: [number, number, number, number];
+  format: FrameFormat;
+  has_front: boolean;
+  has_rear: boolean;
+  has_equirect: boolean;
+}
+
+export interface ViewerFramesResponse {
+  job_id: string;
+  coordinate_frame: string;
+  frame_count: number;
+  rig_extrinsics?: Record<string, unknown> | null;
+  frames: ViewerFrameItem[];
+}
+
+export interface NearestFrameResponse {
+  job_id: string;
+  frame: ViewerFrameItem;
+  distance_m: number;
+  prev_frame_id: string | null;
+  next_frame_id: string | null;
+}

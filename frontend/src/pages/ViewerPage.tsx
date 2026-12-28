@@ -3,9 +3,11 @@ import { Link, useParams } from "react-router-dom";
 import { AlertCircle, Gamepad2, Loader2, Sliders } from "lucide-react";
 import {
   getJob,
+  getNearestViewerFrame,
   getViewerCollisionGrid,
   getViewerCollisionMeta,
   getViewerCourse,
+  getViewerFrames,
   getViewerHitboxes,
   getViewerPath,
   renderViewerSnapshot,
@@ -18,6 +20,7 @@ import type {
   FoveatedMode,
   JobRecord,
   SimCameraView,
+  ViewerFrameItem,
   ViewerFrameMeta,
   ViewerMode,
   ViewerRenderRequest,
@@ -28,6 +31,7 @@ import { FoveatedHud } from "../components/FoveatedHud";
 import { PlaybackDock } from "../components/PlaybackDock";
 import { RouteOverlayCanvas } from "../components/RouteOverlayCanvas";
 import { SimControlsDrawer } from "../components/SimControlsDrawer";
+import { StreetViewModal } from "../components/StreetViewModal";
 import { useToast } from "../components/ToastProvider";
 import {
   chaseViewmat,
@@ -135,6 +139,17 @@ export function ViewerPage() {
   const [showHud, setShowHud] = useState(true);
   const [simProbes, setSimProbes] = useState<SixDirProbes | null>(null);
 
+  // M3.5 Pause & Real 360 Street-View state
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
+  const [streetViewFrame, setStreetViewFrame] = useState<ViewerFrameItem | null>(null);
+  const [streetViewDistM, setStreetViewDistM] = useState(0);
+  const [streetViewPrevId, setStreetViewPrevId] = useState<string | null>(null);
+  const [streetViewNextId, setStreetViewNextId] = useState<string | null>(null);
+  const [streetViewFramesList, setStreetViewFramesList] = useState<ViewerFrameItem[]>([]);
+  const [streetViewRig, setStreetViewRig] = useState<Record<string, unknown> | null>(null);
+  const [splatSnapUrl, setSplatSnapUrl] = useState<string | null>(null);
+  const streetViewOpenRef = useRef(false);
+
   // Refs synced for rAF loop without re-subscribing
   const tRef = useRef(0);
   const playingRef = useRef(false);
@@ -169,6 +184,7 @@ export function ViewerPage() {
   viewerModeRef.current = viewerMode;
   simCamViewRef.current = simCameraView;
   showHitboxesRef.current = showHitboxes;
+  streetViewOpenRef.current = streetViewOpen;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
   resRef.current = resPreset;
@@ -200,6 +216,59 @@ export function ViewerPage() {
     setSimDrawerOpen(true);
     dirtyRef.current = true;
   }, [simConfig]);
+
+  const openStreetView = useCallback(async () => {
+    if (!jobId) return;
+    setPlaying(false);
+    const pos =
+      viewerModeRef.current === "simulator"
+        ? simEngineRef.current.getState().pos
+        : freeCamRef.current.pos;
+    try {
+      const snap = canvasRef.current?.toDataURL("image/jpeg", 0.9) ?? null;
+      setSplatSnapUrl(snap);
+    } catch {
+      setSplatSnapUrl(null);
+    }
+
+    try {
+      const [nearest, allFrames] = await Promise.all([
+        getNearestViewerFrame(jobId, pos),
+        streetViewFramesList.length > 0
+          ? Promise.resolve(null)
+          : getViewerFrames(jobId).catch(() => null),
+      ]);
+      if (allFrames) {
+        setStreetViewFramesList(allFrames.frames);
+        setStreetViewRig(allFrames.rig_extrinsics ?? null);
+      }
+      setStreetViewFrame(nearest.frame);
+      setStreetViewDistM(nearest.distance_m);
+      setStreetViewPrevId(nearest.prev_frame_id);
+      setStreetViewNextId(nearest.next_frame_id);
+      setStreetViewOpen(true);
+    } catch (err) {
+      toast.push(
+        "error",
+        "360° Inspector Unavailable",
+        err instanceof Error ? err.message : "No frames_index.json found for this scene."
+      );
+    }
+  }, [jobId, streetViewFramesList.length, toast]);
+
+  const stepStreetViewFrame = useCallback(
+    (targetId: string) => {
+      const idx = streetViewFramesList.findIndex((f) => f.frame_id === targetId);
+      if (idx < 0) return;
+      setStreetViewFrame(streetViewFramesList[idx]);
+      setStreetViewDistM(0);
+      setStreetViewPrevId(idx > 0 ? streetViewFramesList[idx - 1].frame_id : null);
+      setStreetViewNextId(
+        idx + 1 < streetViewFramesList.length ? streetViewFramesList[idx + 1].frame_id : null
+      );
+    },
+    [streetViewFramesList]
+  );
 
   const buildRequest = useCallback((): ViewerRenderRequest | null => {
     const tc = trajRef.current;
@@ -424,6 +493,7 @@ export function ViewerPage() {
       let moved = false;
 
       if (viewerModeRef.current === "simulator") {
+        if (streetViewOpenRef.current) return;
         const polled = inputMgrRef.current.poll(dtS);
         const eng = simEngineRef.current;
 
@@ -440,7 +510,7 @@ export function ViewerPage() {
         if (polled.actions.rth) eng.triggerRTH();
         if (polled.actions.reset) eng.resetToHome();
         if (polled.actions.inspect360) {
-          toast.push("info", "360° Inspector", "Pause & real 360° footage inspector arrives in M3.5.");
+          void openStreetView();
         }
         if (polled.actions.toggleHitboxes) {
           setShowHitboxes((v) => !v);
@@ -540,7 +610,7 @@ export function ViewerPage() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [trajectory, pushCurrentFrame, toast]);
+  }, [trajectory, pushCurrentFrame, openStreetView]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -789,11 +859,37 @@ export function ViewerPage() {
           gamepad={gamepadSnap}
           probes={simProbes}
           courseProgress={showCourse ? courseProgress : null}
-          onInspect360={() =>
-            toast.push("info", "360° Inspector", "Pause & real 360° footage inspector arrives in M3.5.")
-          }
+          onInspect360={() => void openStreetView()}
         />
       )}
+
+      <StreetViewModal
+        open={streetViewOpen}
+        jobId={jobId}
+        frame={streetViewFrame}
+        distanceM={streetViewDistM}
+        prevFrameId={streetViewPrevId}
+        nextFrameId={streetViewNextId}
+        rigExtrinsics={streetViewRig}
+        initialYaw={viewerMode === "simulator" ? simState.yaw : freeCamRef.current.yaw}
+        initialPitch={viewerMode === "simulator" ? simState.pitch : freeCamRef.current.pitch}
+        splatSnapshotUrl={splatSnapUrl}
+        onStepFrame={stepStreetViewFrame}
+        onResume={() => {
+          setStreetViewOpen(false);
+          dirtyRef.current = true;
+        }}
+        onTeleportHere={(f) => {
+          if (viewerModeRef.current === "simulator") {
+            simEngineRef.current.resetToPose(f.pos, simState.yaw);
+            setSimState({ ...simEngineRef.current.getState() });
+          } else {
+            freeCamRef.current = { ...freeCamRef.current, pos: [...f.pos] };
+          }
+          setStreetViewOpen(false);
+          dirtyRef.current = true;
+        }}
+      />
 
       {hitFlash && (
         <div className="pointer-events-none fixed inset-0 z-20 ring-4 ring-inset ring-rose-500/70" />

@@ -272,3 +272,37 @@ class CoursePayload(BaseModel):
     preset: CoursePreset = "path_gates"
     hover_dwell_s: float = 3.0
     gates: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ViewerFrameItem(BaseModel):
+    """Sanitized keyframe entry exposed by ``GET /api/viewer/{id}/frames`` (M3.5)."""
+
+    frame_id: str
+    frame_idx: int
+    t_s: float
+    pos: list[float]
+    quat_wxyz: list[float]
+    format: FrameFormat = "dual_fisheye"
+    has_front: bool = False
+    has_rear: bool = False
+    has_equirect: bool = False
+
+
+class ViewerFramesResponse(BaseModel):
+    """Sanitized ``frames_index.json`` response without host filesystem paths (M3.5)."""
+
+    job_id: str
+    coordinate_frame: str = "ENU_right_handed_meters"
+    frame_count: int
+    rig_extrinsics: dict[str, Any] | None = None
+    frames: list[ViewerFrameItem] = Field(default_factory=list)
+
+
+class NearestFrameResponse(BaseModel):
+    """Nearest captured 360° keyframe lookup response (M3.5)."""
+
+    job_id: str
+    frame: ViewerFrameItem
+    distance_m: float
+    prev_frame_id: str | None = None
+    next_frame_id: str | None = None
