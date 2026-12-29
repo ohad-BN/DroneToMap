@@ -45,72 +45,239 @@ function createChevronGeometry(width = 0.7, length = 0.55, thickness = 0.16): TH
   return new THREE.ShapeGeometry(s);
 }
 
-function buildAvataDroneMesh(): { group: THREE.Group; rotors: THREE.Mesh[] } {
+function createCarbonTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext?.("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = "#26282c";
+  ctx.fillRect(0, 0, 64, 64);
+  for (let y = 0; y < 64; y += 8) {
+    for (let x = 0; x < 64; x += 8) {
+      const alt = ((x + y) / 8) % 2 === 0;
+      ctx.fillStyle = alt ? "#303339" : "#1f2125";
+      ctx.fillRect(x, y, 6, 4);
+      ctx.fillStyle = alt ? "#1f2125" : "#2d3036";
+      ctx.fillRect(x + 2, y + 4, 6, 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildAvataDroneMesh(): { group: THREE.Group; rotors: THREE.Group[] } {
   const group = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.45, metalness: 0.35 });
-  const ductMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.55, metalness: 0.25, side: THREE.DoubleSide });
-  const accentMat = new THREE.MeshBasicMaterial({ color: 0xe879f9 });
-  const rotorMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.42,
+  const bodyRoot = new THREE.Group();
+  // Slight forward-flight pitch (+X tilts +Z nose down slightly)
+  bodyRoot.rotation.x = 0.14;
+  group.add(bodyRoot);
+
+  const carbonTex = createCarbonTexture();
+  const shellMat = new THREE.MeshPhysicalMaterial({
+    color: 0x35383f,
+    map: carbonTex ?? undefined,
+    roughness: 0.42,
+    metalness: 0.28,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.35,
+  });
+  const darkPolymerMat = new THREE.MeshStandardMaterial({
+    color: 0x18191d,
+    roughness: 0.52,
+    metalness: 0.22,
     side: THREE.DoubleSide,
   });
+  const aluminumMat = new THREE.MeshStandardMaterial({
+    color: 0xa1a1aa,
+    roughness: 0.24,
+    metalness: 0.88,
+  });
+  const lensGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x082f49,
+    roughness: 0.05,
+    metalness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+  });
+  const frontLedMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  const rearLedMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+  const batLedMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const propBladeMat = new THREE.MeshStandardMaterial({
+    color: 0x111215,
+    roughness: 0.35,
+    metalness: 0.3,
+  });
+  const propBlurMat = new THREE.MeshBasicMaterial({
+    color: 0x94a3b8,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
 
-  // Main fuselage + top O3 battery unit
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.22), bodyMat);
-  group.add(chassis);
-  const battery = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.045, 0.14), bodyMat);
-  battery.position.set(0, 0.045, 0.01);
-  group.add(battery);
+  // 1. Sculpted Avata 2 aerodynamic fuselage (nose points +Z for Object3D.lookAt)
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(0, -0.115);
+  hullShape.bezierCurveTo(0.048, -0.11, 0.056, -0.04, 0.046, 0.04);
+  hullShape.bezierCurveTo(0.040, 0.09, 0.026, 0.118, 0, 0.122);
+  hullShape.bezierCurveTo(-0.026, 0.118, -0.040, 0.09, -0.046, 0.04);
+  hullShape.bezierCurveTo(-0.056, -0.04, -0.048, -0.11, 0, -0.115);
+  const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.036,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    steps: 1,
+    bevelSize: 0.008,
+    bevelThickness: 0.008,
+  });
+  hullGeo.rotateX(Math.PI * 0.5);
+  hullGeo.translate(0, 0.018, 0);
+  const hull = new THREE.Mesh(hullGeo, shellMat);
+  bodyRoot.add(hull);
 
-  // Front tilted FPV camera lens (-Z forward in local Three.js space)
-  const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.045, 0.045), bodyMat);
-  camBody.position.set(0, 0.01, -0.115);
-  camBody.rotation.x = 0.25;
-  group.add(camBody);
-  const lens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.016, 0.016, 0.02, 12),
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee })
-  );
-  lens.rotation.x = Math.PI * 0.5;
-  lens.position.set(0, 0.01, -0.138);
-  group.add(lens);
-
-  // Rear RIVAL LED bar (+Z rear)
-  const ledBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.018, 0.015), accentMat);
-  ledBar.position.set(0, 0.025, 0.115);
-  group.add(ledBar);
-
-  // 4 Cinewhoop ducted prop guards + spinning rotor discs
-  const ductGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.045, 18, 1, true);
-  const rimGeo = new THREE.TorusGeometry(0.085, 0.008, 6, 18);
-  const rotorGeo = new THREE.CircleGeometry(0.074, 14);
-  const offsets: Array<[number, number]> = [
-    [-0.125, -0.115],
-    [0.125, -0.115],
-    [-0.125, 0.115],
-    [0.125, 0.115],
-  ];
-  const rotors: THREE.Mesh[] = [];
-  for (const [ox, oz] of offsets) {
-    const duct = new THREE.Mesh(ductGeo, ductMat);
-    duct.position.set(ox, 0, oz);
-    group.add(duct);
-
-    const rim = new THREE.Mesh(rimGeo, accentMat);
-    rim.rotation.x = Math.PI * 0.5;
-    rim.position.set(ox, 0.022, oz);
-    group.add(rim);
-
-    const rotor = new THREE.Mesh(rotorGeo, rotorMat);
-    rotor.rotation.x = -Math.PI * 0.5;
-    rotor.position.set(ox, 0.005, oz);
-    group.add(rotor);
-    rotors.push(rotor);
+  // Top Intelligent Flight Battery pack + latch + 4 micro status LEDs
+  const batGeo = new THREE.BoxGeometry(0.068, 0.034, 0.125);
+  const battery = new THREE.Mesh(batGeo, darkPolymerMat);
+  battery.position.set(0, 0.036, -0.015);
+  bodyRoot.add(battery);
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.018), aluminumMat);
+  latch.position.set(0, 0.054, -0.072);
+  bodyRoot.add(latch);
+  for (let i = 0; i < 4; i++) {
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.004, 0.004), batLedMat);
+    led.position.set(-0.015 + i * 0.01, 0.054, -0.045);
+    bodyRoot.add(led);
   }
 
-  group.scale.setScalar(1.35);
+  // Bottom downward vision & ToF sensor pod
+  const sensorPod = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.014, 0.065), darkPolymerMat);
+  sensorPod.position.set(0, -0.022, 0.01);
+  bodyRoot.add(sensorPod);
+  for (const sx of [-0.012, 0.012]) {
+    const eye = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.006, 12), lensGlassMat);
+    eye.position.set(sx, -0.029, 0.018);
+    bodyRoot.add(eye);
+  }
+
+  // 2. Front 4K Stabilized Gimbal Camera (+Z nose)
+  const gimbalYoke = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.036, 0.026), aluminumMat);
+  gimbalYoke.position.set(0, 0.006, 0.118);
+  bodyRoot.add(gimbalYoke);
+
+  const camHousing = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.032, 0.034), darkPolymerMat);
+  camHousing.position.set(0, 0.006, 0.132);
+  camHousing.rotation.x = -0.18;
+  bodyRoot.add(camHousing);
+
+  const lensBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.018, 20), aluminumMat);
+  lensBarrel.rotation.x = Math.PI * 0.5;
+  lensBarrel.position.set(0, 0.008, 0.150);
+  bodyRoot.add(lensBarrel);
+
+  const lensGlass = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 18, 12), lensGlassMat);
+  lensGlass.scale.set(1, 1, 0.45);
+  lensGlass.position.set(0, 0.008, 0.158);
+  bodyRoot.add(lensGlass);
+
+  // Rear O3 / Rival LED lightbar (-Z tail)
+  const rearLed = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.010, 0.008), rearLedMat);
+  rearLed.position.set(0, 0.018, -0.122);
+  bodyRoot.add(rearLed);
+
+  // Cross-braced carbon arms connecting hull to ducts
+  const armGeo = new THREE.BoxGeometry(0.24, 0.012, 0.024);
+  const armF = new THREE.Mesh(armGeo, shellMat);
+  armF.position.set(0, 0.0, 0.092);
+  bodyRoot.add(armF);
+  const armR = new THREE.Mesh(armGeo, shellMat);
+  armR.position.set(0, 0.0, -0.092);
+  bodyRoot.add(armR);
+
+  // 3. Sculpted Flared Cinewhoop Prop Ducts (LatheGeometry) + 3-Blade Propellers
+  const ductProfile = [
+    new THREE.Vector2(0.072, -0.022),
+    new THREE.Vector2(0.078, -0.024),
+    new THREE.Vector2(0.083, -0.012),
+    new THREE.Vector2(0.083, 0.014),
+    new THREE.Vector2(0.079, 0.024),
+    new THREE.Vector2(0.072, 0.022),
+    new THREE.Vector2(0.072, -0.022),
+  ];
+  const ductGeo = new THREE.LatheGeometry(ductProfile, 28);
+  const rimLedGeo = new THREE.TorusGeometry(0.080, 0.0035, 8, 28);
+  const motorBellGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.016, 16);
+  const propNutGeo = new THREE.ConeGeometry(0.005, 0.008, 12);
+  const bladeGeo = new THREE.BoxGeometry(0.064, 0.0025, 0.014);
+  const blurDiscGeo = new THREE.RingGeometry(0.014, 0.068, 24);
+  const strutGeo = new THREE.BoxGeometry(0.074, 0.005, 0.006);
+
+  const offsets: Array<{ x: number; z: number; isFront: boolean; dir: number }> = [
+    { x: -0.118, z: 0.098, isFront: true, dir: 1 },
+    { x: 0.118, z: 0.098, isFront: true, dir: -1 },
+    { x: -0.118, z: -0.098, isFront: false, dir: -1 },
+    { x: 0.118, z: -0.098, isFront: false, dir: 1 },
+  ];
+
+  const rotors: THREE.Group[] = [];
+  for (const { x, z, isFront, dir } of offsets) {
+    const ductGroup = new THREE.Group();
+    ductGroup.position.set(x, 0.002, z);
+    bodyRoot.add(ductGroup);
+
+    ductGroup.add(new THREE.Mesh(ductGeo, darkPolymerMat));
+
+    // Top duct LED accent (orange front, cyan rear)
+    const rimLed = new THREE.Mesh(rimLedGeo, isFront ? frontLedMat : rearLedMat);
+    rimLed.rotation.x = Math.PI * 0.5;
+    rimLed.position.y = 0.023;
+    ductGroup.add(rimLed);
+
+    // 3 radial motor struts at bottom of duct
+    for (let s = 0; s < 3; s++) {
+      const strut = new THREE.Mesh(strutGeo, darkPolymerMat);
+      strut.position.y = -0.016;
+      strut.rotation.y = (s * Math.PI * 2) / 3;
+      strut.translateX(0.036);
+      ductGroup.add(strut);
+    }
+
+    // Brushless motor bell
+    const motor = new THREE.Mesh(motorBellGeo, aluminumMat);
+    motor.position.y = -0.006;
+    ductGroup.add(motor);
+
+    // Spinning 3-blade propeller + subtle motion-blur disc
+    const rotorHub = new THREE.Group();
+    rotorHub.position.y = 0.006;
+    rotorHub.userData.dir = dir;
+    for (let b = 0; b < 3; b++) {
+      const bladeWrap = new THREE.Group();
+      bladeWrap.rotation.y = (b * Math.PI * 2) / 3;
+      const blade = new THREE.Mesh(bladeGeo, propBladeMat);
+      blade.position.x = 0.034;
+      blade.rotation.x = 0.30 * dir;
+      bladeWrap.add(blade);
+      rotorHub.add(bladeWrap);
+    }
+    const nut = new THREE.Mesh(propNutGeo, aluminumMat);
+    nut.position.y = 0.006;
+    rotorHub.add(nut);
+
+    const blur = new THREE.Mesh(blurDiscGeo, propBlurMat);
+    blur.rotation.x = -Math.PI * 0.5;
+    rotorHub.add(blur);
+
+    ductGroup.add(rotorHub);
+    rotors.push(rotorHub);
+  }
+
+  group.scale.setScalar(1.45);
   return { group, rotors };
 }
 
@@ -129,7 +296,7 @@ export class SimOverlay3D {
   private readonly animGroup = new THREE.Group();
   private readonly racingGroup = new THREE.Group();
   private readonly reticleGroup = new THREE.Group();
-  private readonly avata: { group: THREE.Group; rotors: THREE.Mesh[] };
+  private readonly avata: { group: THREE.Group; rotors: THREE.Group[] };
   private readonly chevronGeo: THREE.ShapeGeometry;
 
   private lastGatesKey = "";
@@ -155,15 +322,20 @@ export class SimOverlay3D {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.sortObjects = true;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 400);
 
-    // Subtle lighting for 3D Avata drone & rings
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-    const dir = new THREE.DirectionalLight(0xffffff, 0.75);
-    dir.position.set(8, 20, 10);
-    this.scene.add(dir);
+    // 3-point PBR studio + sky/ground hemisphere lighting for photoreal DJI Avata 2
+    this.scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x27272a, 1.05));
+    const keyLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    keyLight.position.set(10, 22, 12);
+    this.scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.65);
+    rimLight.position.set(-12, 8, -14);
+    this.scene.add(rimLight);
 
     // Depth-only occlusion pass (renderOrder = 0)
     this.occluderMat = new THREE.MeshBasicMaterial({
@@ -527,7 +699,8 @@ export class SimOverlay3D {
     const tgt = this.avata.group.position.clone().add(fwd3);
     this.avata.group.lookAt(tgt);
     for (const r of this.avata.rotors) {
-      r.rotation.z = (nowMs * 0.035) % (Math.PI * 2);
+      const dir = (r.userData.dir as number) || 1;
+      r.rotation.y = ((nowMs * 0.055 * dir) % (Math.PI * 2));
     }
   }
 
