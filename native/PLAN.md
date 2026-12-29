@@ -8,14 +8,14 @@ viewer and Studio UI belong to `devohad`; this branch does not touch `frontend/`
 | # | Stage | Done when | Status |
 |---|---|---|---|
 | 1 | Sync with `devohad`, native skeleton | builds, loss matches Python | done |
-| 2 | Baselines | outdoor and indoor clips measured with the Python trainer | outdoor done; the Python recipe diverges indoors (see below) |
+| 2 | Baselines | outdoor and indoor clips measured with the Python trainer | done outdoors; the Python recipe diverges indoors (see below) |
 | 3 | Renderer | same image and gradients as gsplat, faster | done, 2.6x |
-| 4-5 | Training in C++ | outdoor quality at least the baseline's | above the baseline exposure-matched, 0.3 dB below it raw |
-| 5b | Indoor quality | target set from the indoor baseline, then met | in progress |
+| 4-5 | Training in C++ | outdoor quality at least the baseline's | done, 1.2 dB above the baseline raw, 0.65 dB exposure-matched |
+| 5b | Indoor quality | target set from the indoor baseline, then met | 24.32 dB / 0.849; no indoor baseline to compare with, since it diverges |
 | 6 | Integration | `d2m-train run --engine native`, Python stays the default; output contract below | done |
-| 7 | Faster training | 1.7x the baseline | 2.5x at 25,000 steps, 4.0x at 16,500 |
+| 7 | Faster training | 1.7x the baseline | done, 2.75x; 2.05x against `devohad` with its CUDA kernels on |
 | 8 | Faster extraction and poses | 1.9x and 3.1x, no accuracy loss | done; poses 3.7x (291 s -> 79 s) |
-| 9 | Final 120 s test and report | total 1.9x; compared with `devohad` | open |
+| 9 | Final 120 s test and report | total 1.9x; compared with `devohad` | total 2.7x; see [the report](../docs/ENGINE_REPORT_HE.md) (Hebrew) |
 
 ## Clips
 
@@ -35,23 +35,31 @@ Both are from flight 0006, so results are comparable across machines.
   6,000 and its loss rose. The native engine's `visible_only` updates only splats in view. In 5,000-step indoor
   runs that gave 22.34 dB / 0.815 instead of 18.55 dB / 0.773 (exposure-matched).
 
-## Indoor work, in order
+## Indoor work
 
-Each item stays only if it improves the held-out score on the indoor clip without hurting the outdoor one.
+What helped: updating only the splats in view, the rolling-shutter correction, slower exposure learning, and a
+splat budget that does not depend on image gradients. Measured and not needed:
 
-1. Splat count independent of image gradients. The 0008 run ended with 176k splats over 243 m because white
-   walls never reached the gradient threshold.
-2. More steps per image, paid for by the faster engine (0008 had about 11).
-3. Exposure per image, against lighting swings of up to 8 dB.
-4. Sharp-frame selection.
-5. Flat-surface guidance from depth or normals.
-6. Motion-blur modelling, only if 4 is not enough.
+- Sharp-frame selection and motion-blur modelling: keyframes from fast turns score no worse than the others.
+- Vignetting: about 1% or less.
+- Depth or normal guidance: training and held-out views score alike (22.3 and 21.9 dB in a short run), so the
+  model is not overfitting.
 
 ## Collisions
 
 The simulator builds its voxel grid from `splat.ply` and ignores faint and large splats. Two engine failures
 would show up there: floaters become invisible walls, and a plain wall covered by a few huge splats becomes a
 hole. Report both with every indoor result: blocked share of the flown path, and share of rays that hit something.
+
+| Run | Rays that hit | Ceiling | Floor | Path blocked | Opaque splats |
+|---|---|---|---|---|---|
+| Outdoor, Python baseline | 59.9% | 27.7% | 100% | 0% | 24% |
+| Outdoor, `devohad` with kernels | 53.4% | 17.0% | 100% | 0% | 26% |
+| Outdoor, native | 68.1% | 34.0% | 100% | 0% | 63% |
+| Indoor, native | 99.3% | 93.8% | 95.1% | 2.8% | 55% |
+
+Outdoors most missing rays point at the sky. `lr_opacity` decides how many splats become opaque: half the current
+rate scored 0.3 dB better but left too few solid ones for the grid.
 
 ## Output contract
 
