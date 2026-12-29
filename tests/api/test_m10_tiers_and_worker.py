@@ -107,6 +107,7 @@ def test_worker_build_stage_commands_single_lens_v2_and_nvme(tmp_path: Path, mon
 
     req = JobCreateRequest(
         dataset_name="DJI_0006_D.OSV",
+        engine_version="v2",
         slice_start_s=0.0,
         slice_end_s=120.0,
         tier="ultra",
@@ -162,6 +163,7 @@ def test_worker_build_stage_commands_single_lens_v2_and_nvme(tmp_path: Path, mon
     # Ultra+ Hero (25s) -> 1536px chunked + importance sampling
     req_up_hero = JobCreateRequest(
         dataset_name="DJI_0006_D.OSV",
+        engine_version="v2",
         slice_start_s=15.0,
         slice_end_s=40.0,
         tier="ultra_plus",
@@ -198,6 +200,7 @@ def test_legacy_job_request_and_finalize_metrics(tmp_path: Path) -> None:
     legacy = JobCreateRequest.model_validate(
         {
             "dataset_name": "legacy_clip.OSV",
+            "engine_version": "v2",
             "slice_start_s": 10.0,
             "slice_end_s": 40.0,
             "work_res": 768,

@@ -33,8 +33,8 @@ struct TrainConfig {
     int refine_start = 500, refine_stop = 9750, refine_every = 100;
     float growth = 1.05f;
     float min_opacity = 0.005f;
-    int split = 0;                // SplitMode
-    int error_score = 0;          // pick what to split by image error instead of opacity
+    int split = 1;                // SplitMode: cut long splats in two; stacked copies stay as blurry as their source
+    int error_score = 2;          // pick what to split by opacity (0), mean error per pixel (1) or total error (2)
     float score_power = 1.0f;
     int inherit_state = 2;        // RefineSettings::state
     float split_offset = 0.5f, split_long = 0.6f, split_short = 0.95f, split_opacity = 0.8f;

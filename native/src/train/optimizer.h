@@ -19,6 +19,7 @@ struct UpdateSettings {
     bool visible_only;     // leave splats outside the view alone: no momentum, regularisers or noise
     bool track_support;    // count this view towards the splats it draws
     float support_pixels;  // blending weight that makes a view count
+    bool total_error;      // score a splat by all the error under it, not by the mean per pixel
 };
 
 // Splat parameters with their Adam state, in device memory. Rows [0, count) are live.

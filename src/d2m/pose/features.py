@@ -168,17 +168,40 @@ def estimate_relative_pose_bearing(
 
     pi = (vi[cone, :2] / vi[cone, 2:3]).astype(np.float64)
     pj = (vj[cone, :2] / vj[cone, 2:3]).astype(np.float64)
+    finite = np.isfinite(pi).all(axis=1) & np.isfinite(pj).all(axis=1)
+    if int(np.sum(finite)) < 8:
+        return None
+    pi = pi[finite]
+    pj = pj[finite]
     thresh_norm = math.tan(math.radians(angular_thresh_deg))
 
-    E, _mask = cv2.findEssentialMat(
-        pi, pj, focal=1.0, pp=(0.0, 0.0), method=cv2.RANSAC, prob=0.999, threshold=thresh_norm
-    )
+    E: np.ndarray | None = None
+    try:
+        E, _mask = cv2.findEssentialMat(
+            pi, pj, focal=1.0, pp=(0.0, 0.0), method=cv2.RANSAC, prob=0.999, threshold=thresh_norm
+        )
+    except cv2.error:
+        # OpenCV 5.x solvePoly can assert on degenerate 5-point RANSAC samples; fall back to 8-pt FM_RANSAC.
+        try:
+            F, _mask = cv2.findFundamentalMat(
+                pi, pj, method=cv2.FM_RANSAC, ransacReprojThreshold=thresh_norm, confidence=0.999
+            )
+            if F is not None and F.shape == (3, 3):
+                U, _, Vt = np.linalg.svd(F)
+                if np.linalg.det(U @ Vt) < 0:
+                    Vt = -Vt
+                E = U @ np.diag([1.0, 1.0, 0.0]) @ Vt
+        except cv2.error:
+            return None
     if E is None or E.shape[0] < 3:
         return None
     if E.shape[0] > 3:
         E = E[:3, :]
 
-    _n_in, R, t, _pm = cv2.recoverPose(E, pi, pj, focal=1.0, pp=(0.0, 0.0))
+    try:
+        _n_in, R, t, _pm = cv2.recoverPose(E, pi, pj, focal=1.0, pp=(0.0, 0.0))
+    except cv2.error:
+        return None
     t_vec = t.reshape(3)
     t_norm = float(np.linalg.norm(t_vec))
     t_dir = t_vec / t_norm if t_norm > 1e-12 else t_vec

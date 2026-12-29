@@ -204,6 +204,7 @@ def test_worker_commands_and_non_degrading_m5_guard(tmp_path: Path) -> None:
 
     req = JobCreateRequest(
         dataset_name="flight.OSV",
+        engine_version="v2",
         slice_start_s=0.0,
         slice_end_s=120.0,
         work_res=1024,

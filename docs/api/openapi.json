@@ -1809,10 +1809,11 @@
             "type": "string",
             "enum": [
               "v1",
-              "v2"
+              "v2",
+              "native"
             ],
             "title": "Engine Version",
-            "default": "v2"
+            "default": "native"
           },
           "skybox": {
             "anyOf": [

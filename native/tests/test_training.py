@@ -149,7 +149,7 @@ def test_learns_scene_exposure_and_grows(tmp_path):
     assert gain[3] < np.delete(gain, 3).min() - 0.05
 
 
-@pytest.mark.parametrize("split,score", [(0, 0), (1, 0), (1, 1)])
+@pytest.mark.parametrize("split,score", [(0, 0), (1, 0), (1, 1), (0, 2), (1, 2)])
 def test_growth_keeps_the_picture(tmp_path, split, score):
     """Every way of splitting must leave the model usable: the loss right after growing stays close."""
     truth = splats(1500, 1)

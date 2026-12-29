@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from d2m.gs.native_paths import engine_path
+
 if TYPE_CHECKING:
     from d2m.api.schemas import JobCreateRequest
 
@@ -170,6 +172,23 @@ def resolve_ultra_plus_params(slice_duration_s: float) -> dict[str, Any]:
         "merge_mode": "neighbor_dedup",
         "auto_polish_iters": True,
     }
+
+
+# Steps and splat limit of the C++/CUDA engine for up to 120 s of flight. "standard" is the measured recipe.
+NATIVE_PRESETS: dict[TierId, tuple[int, int]] = {
+    "quick": (12_000, 1_000_000),
+    "standard": (23_500, 1_500_000),
+    "ultra": (23_500, 2_250_000),
+    "ultra_plus": (23_500, 3_000_000),
+}
+NATIVE_MAX_SPLATS = 4_000_000
+
+
+def resolve_native_params(tier_id: TierId, slice_duration_s: float) -> tuple[int, int]:
+    """``(steps, splat limit)`` of the native engine; longer flights have more to learn, so both grow with length."""
+    iters, splats = NATIVE_PRESETS[tier_id]
+    longer = min(3.0, max(1.0, float(slice_duration_s) / 120.0))
+    return int(round(iters * longer, -2)), min(NATIVE_MAX_SPLATS, int(round(splats * longer, -4)))
 
 
 def resolve_v2_cli_flags(
@@ -378,6 +397,7 @@ def serialize_tier(
     data["chunked"] = tier.id == "ultra_plus"
     data["importance_sampling"] = tier.id == "ultra_plus"
     data["engine_version"] = "v2"
+    data["native_iters"], data["native_max_gaussians"] = NATIVE_PRESETS[tier.id]
     data["v2_features"] = ["nvdec", "mcmc", "skybox", "bilagrid" if tier.id != "quick" else "affine"] + (
         ["neighbor_dedup"] if tier.id == "ultra_plus" else []
     )
@@ -406,6 +426,7 @@ def get_tiers_payload(
         "ram_total_mb": float(ram_total_mb),
         "avail_ram_mb": float(ram_avail_mb),
         "nvme_cache_free_gb": float(nvme_cache_free_gb),
+        "native_engine_ready": engine_path().is_file(),
         "tiers": [serialize_tier(TIERS[tid], avail_ram_mb=ram_avail_mb) for tid in TIER_ORDER],
     }
 

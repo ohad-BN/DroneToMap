@@ -467,8 +467,8 @@ sequenceDiagram
     W->>A: open the viewer
 ```
 
-A failed or cancelled job resumes from its last completed stage. The website currently trains with the Python
-engine; the native engine runs from the command line.
+A failed or cancelled job resumes from its last completed stage. The website trains with the native
+engine when it is built. After the last stage the server also builds the collision grid; if that fails, the scene stays usable.
 
 ### One frame in the simulator
 

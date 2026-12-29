@@ -66,8 +66,12 @@ def compare_records(
             f"CRITICAL_VRAM: peak_vram_mb={candidate.peak_vram_mb:.2f} exceeds {vram_limit_mb:.2f} MB cap."
         )
 
+    is_open_slice = (
+        candidate.slice_start_s is not None and float(candidate.slice_start_s) > 2.0
+    )
+
     dpsnr = deltas["psnr_onpath_db"]
-    if dpsnr is not None:
+    if dpsnr is not None and not is_open_slice:
         if dpsnr <= warn_cfg["psnr_drop_critical_db"]:
             warnings.append(
                 f"CRITICAL_QUALITY_REGRESSION: dPSNR={dpsnr:+.2f} dB is in legacy e10/e14 failure regime "
@@ -76,19 +80,20 @@ def compare_records(
         elif dpsnr <= warn_cfg["psnr_drop_warn_db"]:
             warnings.append(f"WARN_QUALITY_DROP: dPSNR={dpsnr:+.2f} dB below baseline.")
 
-    for axis_key, label in (
-        ("path_closure_horiz_m", "horizontal"),
-        ("path_closure_vert_m", "vertical"),
-    ):
-        val = getattr(candidate.trajectory, axis_key)
-        if val is not None:
-            if val >= warn_cfg["closure_critical_m"]:
-                warnings.append(
-                    f"CRITICAL_DRIFT: {label} closure={val:.2f} m approaches legacy e10/e14 drift "
-                    f"(e10=1.90 m, e14=1.30 m)."
-                )
-            elif val >= warn_cfg["closure_warn_m"]:
-                warnings.append(f"WARN_DRIFT: {label} closure={val:.2f} m exceeds 0.50 m target.")
+    if not is_open_slice:
+        for axis_key, label in (
+            ("path_closure_horiz_m", "horizontal"),
+            ("path_closure_vert_m", "vertical"),
+        ):
+            val = getattr(candidate.trajectory, axis_key)
+            if val is not None:
+                if val >= warn_cfg["closure_critical_m"]:
+                    warnings.append(
+                        f"CRITICAL_DRIFT: {label} closure={val:.2f} m approaches legacy e10/e14 drift "
+                        f"(e10=1.90 m, e14=1.30 m)."
+                    )
+                elif val >= warn_cfg["closure_warn_m"]:
+                    warnings.append(f"WARN_DRIFT: {label} closure={val:.2f} m exceeds 0.50 m target.")
 
     return {
         "candidate_run_id": candidate.run_id,

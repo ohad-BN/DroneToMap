@@ -18,13 +18,14 @@ out of training; higher is better.
 
 | Engine | GPU | Training | PSNR | SSIM | Peak GPU memory |
 |---|---|---:|---:|---:|---:|
-| C++/CUDA | RTX 4070 Laptop | **4.3 min** | **23.61 dB** | **0.770** | **1,492 MB** |
-| C++/CUDA | RTX 3050 Laptop | 19.8 min | 23.63 dB | 0.770 | 1,490 MB |
+| C++/CUDA, current | RTX 3050 Laptop | 18.7 min | **23.86 dB** | **0.781** | **1,462 MB** |
+| C++/CUDA, before error-guided growth | RTX 4070 Laptop | **4.3 min** | 23.61 dB | 0.770 | 1,492 MB |
+| C++/CUDA, before error-guided growth | RTX 3050 Laptop | 19.8 min | 23.63 dB | 0.770 | 1,490 MB |
 | Python with CUDA kernels | RTX 4070 Laptop | 22.5 min | 22.28 dB | 0.737 | 4,368 MB |
 | Python with CUDA kernels | RTX 3050 Laptop | 40.5 min | 22.40 dB | 0.741 | 3,483 MB |
 
 The Python run on the RTX 4070 also trained its sky and local-colour models, which the others left out.
-On a 60-second indoor clip the C++/CUDA engine scores 24.61 dB / 0.832, the Python one 21.55 dB / 0.801.
+On a 60-second indoor clip the C++/CUDA engine scores 24.77 dB / 0.838, the Python one 21.55 dB / 0.801.
 The method, more measurements and a comparison with Spirula Studio are in the
 [engine report](docs/ENGINE_REPORT_HE.md) (Hebrew); the Python engine has its own
 [benchmark report](docs/V2_BENCHMARK_REPORT.md).
@@ -58,13 +59,13 @@ Clone into a path of plain English characters: the CUDA compiler fails on others
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_env.ps1    # environment in C:\d2m_cache\venv
 powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1    # checks the GPU and the tools
-native\build.ps1                                                  # optional: the C++ engine
+native\build.ps1                                                  # the C++ engine; repeat after updating the code
 scripts\launch_app.bat                                            # website and server
 ```
 
 The website opens at http://127.0.0.1:5173 and the API documentation at http://127.0.0.1:8000/docs. Upload a
-recording, choose a time range and a quality tier, and follow the job until its scene can be opened. The website
-trains with the Python engine; use the command line for the C++ engine.
+recording, choose a time range, and follow the job until its scene can be opened. The website
+trains with the C++ engine when it is built, and otherwise says so and uses the slower Python one.
 
 ### From the command line
 
@@ -102,8 +103,8 @@ GitHub runs everything that needs no GPU on each pull request. See [testing](doc
 
 ## Limitations
 
-- Fine detail is still soft: 15-29% of the finest detail in the photos survives in the model.
-- Walls closer than about half a metre to the flight path can be missing.
+- Fine detail is still soft: indoors, about 30% of the finest detail in the photos survives in the model.
+- Surfaces within about a metre of the camera are the softest, and walls very close to the flight path can be missing.
 - The C++ engine has no sky model yet, and long flights are reconstructed in separate parts.
 - Results come from two clips of one flight. Moving people, glass and swaying trees are not modelled.
 

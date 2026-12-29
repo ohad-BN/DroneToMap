@@ -21,7 +21,7 @@ export type SimCameraView = "fpv" | "chase" | "los";
 export type ViewerMode = "playback" | "free" | "simulator";
 export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
 export type TierId = "quick" | "standard" | "ultra" | "ultra_plus";
-export type EngineVersion = "v1" | "v2";
+export type EngineVersion = "v1" | "v2" | "native";
 export type AppearanceMode = "none" | "affine" | "bilagrid";
 export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
@@ -89,6 +89,8 @@ export interface TierSpec {
   importance_sampling?: boolean;
   engine_version?: EngineVersion;
   v2_features?: string[];
+  native_iters?: number;
+  native_max_gaussians?: number;
 }
 
 export interface TiersResponse {
@@ -97,6 +99,7 @@ export interface TiersResponse {
   ram_total_mb: number;
   avail_ram_mb: number;
   nvme_cache_free_gb: number;
+  native_engine_ready?: boolean;
   tiers: TierSpec[];
 }
 

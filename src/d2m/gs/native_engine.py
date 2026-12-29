@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from d2m.gs.init_points import GaussianModel, init_gaussians_from_landmarks
+from d2m.gs.native_paths import engine_path
 from d2m.gs.single_lens_crops import CROP_LENS_IDS, StreamingSingleLensCropDataset
 from d2m.gs.trainer import TrainResult, compute_view_sampling_weights
 
@@ -43,11 +44,6 @@ def recipe(iters: int, max_splats: int, polish_iters: int) -> dict[str, Any]:
         "prune_at": iters if polish_iters > 0 else 0,
         "support_steps": min(2000, iters // 4),
     }
-
-
-def engine_path() -> Path:
-    """The engine built by native/build.ps1; D2M_NATIVE_BUILD overrides the build directory."""
-    return Path(os.environ.get("D2M_NATIVE_BUILD", r"C:\d2m_cache\native_build")) / "bin" / "d2m.exe"
 
 
 def lens_keys(dataset: StreamingSingleLensCropDataset) -> list[tuple[int, int]]:

@@ -43,7 +43,8 @@ d2m-train merge-chunks "C:\d2m_cache\chunks\clip" --out "C:\d2m_cache\runs\clip_
 
 Build it with `native\build.ps1`, then add `--engine native`. It needs `--camera-mode single_lens` and does not support
 `--chunked` or `--skybox`. By default it runs 23,500 steps plus a polish, with at most 1.5 million splats; `--iters` and
-`--max-gaussians` change that. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
+`--max-gaussians` change that. Growth cuts long splats in two where the image error is largest; `--native-setting split=0`
+with `--native-setting error_score=0` restores the earlier opacity-based growth. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
 [trainer.h](../native/src/train/trainer.h).
 
 ## Rendering speed
@@ -57,7 +58,18 @@ with full rendering (`off`, `balanced`, `aggressive`).
 
 ## Quality tiers
 
-The website offers four presets for the Python engine:
+The website trains with the C++ engine's `standard` recipe and has no tiers to choose from; steps and splat limit can be
+typed under Advanced. Through the API a tier sets both. They grow with flights longer than 120 seconds, up to three times
+the steps and 4 million splats. Only `standard` has been measured.
+
+| Tier | Steps | Splat limit |
+|---|---:|---:|
+| `quick` | 12,000 | 1.0 million |
+| `standard` (default) | 23,500 | 1.5 million |
+| `ultra` | 23,500 | 2.25 million |
+| `ultra_plus` | 23,500 | 3.0 million |
+
+With the Python engine, on the website (Advanced > engine) and in the API:
 
 | Tier | GPU | Extract / poses / training size | Features | Estimated GPU memory |
 |---|---|---|---|---:|

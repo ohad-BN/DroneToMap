@@ -151,6 +151,83 @@ describe("LaunchJobModal (M10.5)", () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the C++ engine whenever it is built, and leaves its recipe to the server", async () => {
+    mockGetTiers.mockResolvedValue({
+      recommended_tier: "quick",
+      vram_total_mb: 6144,
+      ram_total_mb: 16384,
+      avail_ram_mb: 6000,
+      nvme_cache_free_gb: 250,
+      native_engine_ready: true,
+      tiers: BASE_TIERS.map((t) => ({ ...t, native_iters: 23500, native_max_gaussians: 1500000 })),
+    });
+    render(
+      <ToastProvider>
+        <LaunchJobModal datasetName="clip.OSV" onClose={vi.fn()} onCreated={vi.fn()} />
+      </ToastProvider>
+    );
+    expect(await screen.findByTestId("native-engine-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("tier-card-quick")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Slice Start/i), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(/Slice End/i), { target: { value: "240" } });
+    expect(screen.getByTestId("native-engine-card")).toHaveTextContent(/1024px · 3.0M GS/);
+    expect(screen.getByTestId("preflight-bar")).toHaveTextContent(/temporary disk/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /Launch Pipeline/i }));
+    await waitFor(() => expect(mockCreateJob).toHaveBeenCalledTimes(1));
+    const sent = mockCreateJob.mock.calls[0][0];
+    expect(sent).toMatchObject({ engine_version: "native", tier: "standard", work_res: 1024, slice_end_s: 240 });
+    expect(sent).not.toHaveProperty("iters");
+    expect(sent).not.toHaveProperty("max_gaussians");
+  });
+
+  it("sends steps and splat limit typed by hand", async () => {
+    mockGetTiers.mockResolvedValue({
+      recommended_tier: "quick",
+      vram_total_mb: 6144,
+      ram_total_mb: 16384,
+      avail_ram_mb: 6000,
+      nvme_cache_free_gb: 250,
+      native_engine_ready: true,
+      tiers: BASE_TIERS,
+    });
+    render(
+      <ToastProvider>
+        <LaunchJobModal datasetName="clip.OSV" onClose={vi.fn()} onCreated={vi.fn()} />
+      </ToastProvider>
+    );
+    expect(await screen.findByTestId("native-engine-card")).toHaveTextContent(/23.5k iters/);
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
+    fireEvent.change(await screen.findByLabelText(/Iterations/i), { target: { value: "47000" } });
+    fireEvent.change(screen.getByLabelText(/Max Gaussians/i), { target: { value: "3000000" } });
+    fireEvent.click(screen.getByRole("button", { name: /Launch Pipeline/i }));
+    await waitFor(() =>
+      expect(mockCreateJob).toHaveBeenCalledWith(
+        expect.objectContaining({ engine_version: "native", iters: 47000, max_gaussians: 3000000 })
+      )
+    );
+  });
+
+  it("warns when the C++ engine is not built, and falls back to Python", async () => {
+    mockGetTiers.mockResolvedValue({
+      recommended_tier: "quick",
+      vram_total_mb: 6144,
+      ram_total_mb: 16384,
+      avail_ram_mb: 6000,
+      nvme_cache_free_gb: 250,
+      native_engine_ready: false,
+      tiers: BASE_TIERS,
+    });
+    render(
+      <ToastProvider>
+        <LaunchJobModal datasetName="clip.OSV" onClose={vi.fn()} onCreated={vi.fn()} />
+      </ToastProvider>
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/not built/i);
+    fireEvent.click(screen.getByRole("button", { name: /Launch Pipeline/i }));
+    await waitFor(() => expect(mockCreateJob).toHaveBeenCalledWith(expect.objectContaining({ engine_version: "v2" })));
+  });
+
   it("auto-selects ultra_plus on 8 GB / 40 GB RAM, adapts 1536<->1280, and sets Class Hero window", async () => {
     mockGetTiers.mockResolvedValue({
       recommended_tier: "ultra_plus",
