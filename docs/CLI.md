@@ -83,6 +83,11 @@ picked from two places on one indoor flight differed by about 1 cm (median of 23
 drone's telemetry. Two doors in that flight measured 1.99-2.03 m high, against a usual 2.0-2.1 m, so it is right to within
 about 5%; no tape measure has been used.
 
+## Free flight in the viewer
+
+The free camera stops at walls when the model has a collision grid. More than 3 m from the flight path, where little was
+filmed, a button offers the way back. R does the same: it moves to the closest point of the path and looks level.
+
 ## Floor plan
 
 ```powershell

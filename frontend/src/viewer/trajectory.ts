@@ -194,6 +194,20 @@ export class TrajectoryController {
     return { idx, alpha, tClamped };
   }
 
+  /** The recorded moment closest to a point, and how far it is. */
+  nearest(p: Vec3): { t: number; pos: Vec3; distM: number } {
+    let best = 0;
+    let bestSq = Infinity;
+    this.positions.forEach((q, i) => {
+      const sq = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
+      if (sq < bestSq) {
+        bestSq = sq;
+        best = i;
+      }
+    });
+    return { t: this.times[best] ?? 0, pos: this.positions[best] ?? p, distM: Math.sqrt(bestSq) };
+  }
+
   stepTime(
     currentTS: number,
     dtS: number,

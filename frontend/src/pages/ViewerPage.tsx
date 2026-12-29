@@ -102,6 +102,10 @@ function alignedRenderSize(preset: "720p" | "1080p"): { width: number; height: n
   return { width: w, height: h };
 }
 
+const FREE_SPEED_MPS = 2;
+const FREE_CAMERA_RADIUS_M = 0.25;
+const FAR_FROM_PATH_M = 3;
+
 export function ViewerPage() {
   const { jobId } = useParams();
   const toast = useToast();
@@ -132,6 +136,7 @@ export function ViewerPage() {
   const [hasReliability, setHasReliability] = useState(false);
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
+  const [offPathM, setOffPathM] = useState(0);
   const [floorPlanOpen, setFloorPlanOpen] = useState(false);
   const [tool, setTool] = useState<ViewerTool | null>(null);
   const [notes, setNotes] = useState<SceneNote[]>([]);
@@ -867,10 +872,14 @@ export function ViewerPage() {
             setViewerMode("free");
             setPlaying(false);
           }
-          freeCamRef.current = moveFreeCamera(
+          freeCamRef.current = stopAtWalls(
             freeCamRef.current,
-            { forward: fwd, right, up, sprint: keys.has("ShiftLeft") || keys.has("ShiftRight") },
-            dtS
+            moveFreeCamera(
+              freeCamRef.current,
+              { forward: fwd, right, up, sprint: keys.has("ShiftLeft") || keys.has("ShiftRight") },
+              dtS,
+              FREE_SPEED_MPS
+            )
           );
           moved = true;
         }
@@ -879,12 +888,40 @@ export function ViewerPage() {
       if (moved || dirtyRef.current) {
         dirtyRef.current = false;
         pushCurrentFrame();
+        const free = camModeRef.current === "free" && viewerModeRef.current !== "simulator";
+        const away = free ? Math.round(trajectory.nearest(freeCamRef.current.pos).distM) : 0;
+        setOffPathM(away >= FAR_FROM_PATH_M ? away : 0);
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [trajectory, pushCurrentFrame, openStreetView]);
+
+  // Lost in free flight: to the closest place the drone flew through, looking level the same way.
+  // Already on the path: back to its start.
+  const returnToPath = useCallback(() => {
+    if (!trajectory) return;
+    const cam = freeCamRef.current;
+    const near = trajectory.nearest(cam.pos);
+    const lost = camModeRef.current === "free" && near.distM > 0.1;
+    tRef.current = lost ? near.t : trajectory.tStart;
+    setTS(tRef.current);
+    if (lost) {
+      freeCamRef.current = { ...cam, pos: [...near.pos], pitch: 0 };
+    } else {
+      setCameraMode("fpv");
+      setViewerMode("playback");
+    }
+    setPlaying(false);
+    dirtyRef.current = true;
+  }, [trajectory]);
+
+  // Free flight stops at walls: behind them nothing was filmed and the picture is noise.
+  const stopAtWalls = (from: FreeCameraState, to: FreeCameraState): FreeCameraState => {
+    const world = collisionWorldRef.current;
+    return world ? { ...to, pos: world.resolveSphere(from.pos, to.pos, [0, 0, 0], FREE_CAMERA_RADIUS_M).pos } : to;
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -957,14 +994,7 @@ export function ViewerPage() {
       } else if (ev.code === "KeyM") {
         setShowMap3D((v) => !v);
       } else if (ev.code === "KeyR") {
-        if (trajectory) {
-          tRef.current = trajectory.tStart;
-          setTS(trajectory.tStart);
-          setCameraMode("fpv");
-          setViewerMode("playback");
-          setPlaying(false);
-          dirtyRef.current = true;
-        }
+        returnToPath();
       } else if (ev.code === "KeyV") {
         void openStreetView();
       } else if (ev.key === "?") {
@@ -1074,7 +1104,7 @@ export function ViewerPage() {
       setCameraMode("free");
       setPlaying(false);
     }
-    freeCamRef.current = dollyFreeCamera(freeCamRef.current, ev.deltaY < 0 ? 0.9 : -0.9);
+    freeCamRef.current = stopAtWalls(freeCamRef.current, dollyFreeCamera(freeCamRef.current, ev.deltaY < 0 ? 0.5 : -0.5));
     dirtyRef.current = true;
   };
 
@@ -1178,6 +1208,14 @@ export function ViewerPage() {
         />
       )}
 
+      {offPathM > 0 && viewerMode !== "simulator" && !showMap3D && (
+        <div role="status" className="glass-pill fixed bottom-32 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-xl px-4 py-2 text-xs text-[#f1efe9]">
+          <span>{offPathM} m from the flight path. Little was filmed here.</span>
+          <button type="button" onClick={returnToPath} className="rounded-lg bg-white/15 px-3 py-1 font-semibold hover:bg-white/25">
+            Back to the path (R)
+          </button>
+        </div>
+      )}
       {floorPlanOpen && jobId && <FloorPlanModal jobId={jobId} onClose={closeFloorPlan} />}
       {tool === "notes" && !showMap3D && (
         <NotesPanel

@@ -68,7 +68,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["WASD / Q E", "Fly free 6DOF (Shift to sprint)"],
   ["Drag / Wheel", "Look around / dolly forward-back"],
   ["Space", "Play / Pause flight recording"],
-  ["C / O / R", "Chase / Overview / Reset to flight path"],
+  ["C / O / R", "Chase / Overview / Back to the closest point of the flight path"],
   ["L / M", "Toggle 3D route line / Three.js 3D Map"],
   ["F / G", "Cycle Foveation mode / toggle debug ring"],
   ["N", "Show the notes and add one by a click"],

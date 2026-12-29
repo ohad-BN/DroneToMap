@@ -41,6 +41,10 @@ describe("TrajectoryController", () => {
     expect(flight.interpPosQuat(99).pos).toEqual([10, 10, 2]);
   });
 
+  it("finds the recorded moment closest to a point", () => {
+    expect(flight.nearest([10, 1, 5])).toEqual({ t: 2, pos: [10, 0, 2], distM: Math.sqrt(10) });
+  });
+
   it("steps forwards, backwards, in a loop, and stops at the end without one", () => {
     expect(flight.stepTime(3, 1, { speed: 2 })).toBeCloseTo(5);
     expect(flight.stepTime(1, 2, { reverse: true })).toBeCloseTo(9);
