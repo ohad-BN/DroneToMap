@@ -192,6 +192,7 @@ def detect_blindspots(
     out_grid_path: Path | str | None = None,
     max_grid_rows: int = 4,
     camera_model: str | None = None,
+    rasterize_mode: str = "antialiased",
     device: str | torch.device = "cuda:0",
 ) -> dict[str, Any]:
     """Render off-path probes, measure hole/depth-discontinuity blindspots, and write visual grid."""
@@ -237,6 +238,7 @@ def detect_blindspots(
                 sh_degree=sh_deg,
                 radial_coeffs=rad_t,
                 with_ut=False,
+                rasterize_mode=rasterize_mode,
                 camera_model=p_cam,
                 render_mode="RGB+ED",
             )
@@ -331,6 +333,7 @@ def _reprojected_consistency_psnr(
     probe_offset_m: float,
     max_views: int,
     active_sh_degree: int,
+    rasterize_mode: str,
     device: torch.device,
 ) -> float | None:
     """Warp real held-out RGB+depth into a laterally shifted virtual view and compute PSNR vs 3DGS."""
@@ -380,6 +383,7 @@ def _reprojected_consistency_psnr(
                 sh_degree=active_sh_degree,
                 radial_coeffs=sample.radial,
                 with_ut=False,
+                rasterize_mode=rasterize_mode,
                 render_mode="RGB+ED",
             )
             pred_rgb_c = pred_rgb.clamp(0.0, 1.0)
@@ -440,6 +444,7 @@ def evaluate_offpath_distance_bins(
     probe_offset_m: float = 1.5,
     max_consistency_views: int = 8,
     camera_model: str | None = None,
+    rasterize_mode: str = "antialiased",
 ) -> dict[str, Any]:
     """Bin held-out eval views by distance to nearest train camera + compute 1.5 m warp consistency PSNR."""
     dev = torch.device(device)
@@ -487,6 +492,7 @@ def evaluate_offpath_distance_bins(
                 sh_degree=sh_deg,
                 radial_coeffs=sample.radial,
                 with_ut=False,
+                rasterize_mode=rasterize_mode,
                 camera_model=s_cam,
                 render_mode="RGB+ED",
             )
@@ -513,6 +519,7 @@ def evaluate_offpath_distance_bins(
         probe_offset_m=probe_offset_m,
         max_views=max_consistency_views,
         active_sh_degree=sh_deg,
+        rasterize_mode=rasterize_mode,
         device=dev,
     )
     return {

@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { PathJson } from "../../api/types";
 import {
+  chaseViewmat,
   clipSegmentToNearPlane,
   det3,
   dollyFreeCamera,
   freeCameraFromViewmat,
   lookAtW2C,
+  losViewmat,
   moveFreeCamera,
   projectWorldPointToScreen,
+  quatApplyBodyRates,
+  quatFromYawPitchRoll,
   rotateFreeCamera,
   viewmatFromFreeCamera,
+  viewmatFromPose,
+  yawPitchRollFromQuat,
   type Mat4,
 } from "../cameraMath";
 import { slerpWxyz, TrajectoryController, type QuatWxyz } from "../trajectory";
@@ -145,5 +151,43 @@ describe("TrajectoryController & SLERP (L2 playback invariants)", () => {
     expectOrthonormalRightHanded(over.viewmat);
 
     expect(tc.distanceAt(12)).toBeCloseTo(4, 5);
+  });
+});
+
+describe("M3.2 3-Axis Quaternion Attitude & Simulator Views (L2)", () => {
+  it("quatFromYawPitchRoll & viewmatFromPose preserve orthonormal det(R) === +1", () => {
+    for (const [y, p, r] of [
+      [0, 0, 0],
+      [1.2, 0.35, -0.4],
+      [-2.1, -0.8, 0.9],
+    ]) {
+      const q = quatFromYawPitchRoll(y, p, r);
+      expect(Math.hypot(...q)).toBeCloseTo(1, 5);
+      const vm = viewmatFromPose([4, -3, 2.5], q);
+      expectOrthonormalRightHanded(vm);
+      const back = yawPitchRollFromQuat(q);
+      expect(back.yaw).toBeCloseTo(y, 3);
+      expect(back.pitch).toBeCloseTo(p, 3);
+    }
+  });
+
+  it("quatApplyBodyRates passes +/-90 deg pitch without gimbal lock", () => {
+    let q = quatFromYawPitchRoll(0, 0, 0);
+    for (let i = 0; i < 120; i++) {
+      q = quatApplyBodyRates(q, 0.4, 2.0, 0.3, 1 / 60);
+    }
+    expect(Math.hypot(...q)).toBeCloseTo(1, 5);
+    const vm = viewmatFromPose([0, 0, 5], q);
+    expectOrthonormalRightHanded(vm);
+    for (const row of vm) {
+      for (const v of row) expect(Number.isFinite(v)).toBe(true);
+    }
+  });
+
+  it("chaseViewmat and losViewmat remain valid including vertical singularity", () => {
+    const q = quatFromYawPitchRoll(0.5, 0.1, -0.2);
+    expectOrthonormalRightHanded(chaseViewmat([2, 3, 4], q));
+    expectOrthonormalRightHanded(losViewmat([0, 0, 1], [5, 6, 4]));
+    expectOrthonormalRightHanded(losViewmat([0, 0, 1], [0, 0, 15]));
   });
 });

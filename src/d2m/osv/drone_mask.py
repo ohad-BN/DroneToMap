@@ -1,6 +1,8 @@
 """Automatic per-lens static drone-body & bezel mask generator (M9.P2.1)."""
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -142,20 +144,18 @@ def compute_static_drone_masks(
     sel_idx = np.linspace(0, len(usable) - 1, n_pick, dtype=int)
     chosen = [usable[int(i)] for i in sel_idx]
 
-    frames_top: list[np.ndarray] = []
-    frames_bot: list[np.ndarray] = []
-    for kf in chosen:
-        assert kf.front_path is not None and kf.rear_path is not None
-        p_t = root / kf.front_path
-        p_b = root / kf.rear_path
-        im_t = cv2.imread(str(p_t), cv2.IMREAD_COLOR)
-        im_b = cv2.imread(str(p_b), cv2.IMREAD_COLOR)
-        if im_t is None or im_b is None:
-            continue
-        im_t = cv2.resize(im_t, (probe_res, probe_res), interpolation=cv2.INTER_AREA)
-        im_b = cv2.resize(im_b, (probe_res, probe_res), interpolation=cv2.INTER_AREA)
-        frames_top.append(cv2.cvtColor(im_t, cv2.COLOR_BGR2RGB).astype(np.float32))
-        frames_bot.append(cv2.cvtColor(im_b, cv2.COLOR_BGR2RGB).astype(np.float32))
+    def read(rel: str) -> np.ndarray | None:
+        im = cv2.imread(str(root / rel), cv2.IMREAD_COLOR)
+        if im is None:
+            return None
+        im = cv2.resize(im, (probe_res, probe_res), interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 4))) as pool:
+        images = list(pool.map(read, [str(rel) for kf in chosen for rel in (kf.front_path, kf.rear_path)]))
+    pairs = [(t, b) for t, b in zip(images[::2], images[1::2]) if t is not None and b is not None]
+    frames_top = [t for t, _ in pairs]
+    frames_bot = [b for _, b in pairs]
 
     if len(frames_top) < 2:
         raise RuntimeError(f"Could not read >=2 dual-fisheye frames from {m_path}")

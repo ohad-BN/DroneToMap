@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from d2m.osv.schema import FactoryLensParams
+
 
 def _finite(value: float) -> float:
     if not math.isfinite(value):
@@ -45,6 +47,8 @@ class LensIntrinsics(BaseModel):
     k2: FiniteFloat = 0.0
     k3: FiniteFloat = 0.0
     k4: FiniteFloat = 0.0
+    # When set, the values above describe the *ideal* image of ``d2m.pose.factory_lens``, not raw pixels.
+    factory: FactoryLensParams | None = None
 
 
 class LensExtrinsic(BaseModel):

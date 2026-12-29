@@ -285,6 +285,8 @@ def prune_by_render_weight(
     """
     import gsplat  # type: ignore
 
+    from d2m.gs.rasterizer import to_gsplat_K
+
     t0 = time.perf_counter()
     dev = torch.device(device)
     n = model.num_gaussians
@@ -317,7 +319,7 @@ def prune_by_render_weight(
         w_ds = max(64, w_full // ds_factor)
         sx = float(w_ds) / float(w_full)
         sy = float(h_ds) / float(h_full)
-        K_ds = sample.K.to(dev).clone()
+        K_ds = to_gsplat_K(sample.K.to(dev))  # edge-based cx/cy scale linearly
         K_ds[:, 0, 0] *= sx
         K_ds[:, 0, 2] *= sx
         K_ds[:, 1, 1] *= sy

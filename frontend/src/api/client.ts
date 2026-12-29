@@ -10,6 +10,13 @@ import type {
   PathJson,
   TiersResponse,
   UploadResponse,
+  CollisionMeta,
+  CourseFile,
+  CoursePreset,
+  HitboxesFile,
+  NearestFrameResponse,
+  ViewerFramesResponse,
+  ViewerBundleResponse,
   ViewerReleaseResponse,
   ViewerRenderRequest,
 } from "./types";
@@ -211,6 +218,106 @@ export function compareJobE6(jobId: string, signal?: AbortSignal): Promise<Compa
 
 export function getViewerPath(jobId: string, signal?: AbortSignal): Promise<PathJson> {
   return requestJson<PathJson>(`/api/viewer/${encodeURIComponent(jobId)}/path`, { signal });
+}
+
+export function getViewerBundle(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<ViewerBundleResponse> {
+  return requestJson<ViewerBundleResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/bundle`,
+    { signal }
+  );
+}
+
+export function getViewerCollisionMeta(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<CollisionMeta> {
+  return requestJson<CollisionMeta>(
+    `/api/viewer/${encodeURIComponent(jobId)}/collision/meta`,
+    { signal }
+  );
+}
+
+export async function getViewerCollisionGrid(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  const res = await fetch(apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/collision/grid`), {
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export function getViewerHitboxes(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<HitboxesFile> {
+  return requestJson<HitboxesFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/hitboxes`,
+    { signal }
+  );
+}
+
+export function getViewerCourse(
+  jobId: string,
+  preset: CoursePreset = "path_gates",
+  signal?: AbortSignal
+): Promise<CourseFile> {
+  return requestJson<CourseFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/course?preset=${encodeURIComponent(preset)}`,
+    { signal }
+  );
+}
+
+export function putViewerCourse(
+  jobId: string,
+  course: CourseFile
+): Promise<CourseFile> {
+  return requestJson<CourseFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/course`,
+    { method: "PUT", body: JSON.stringify(course) }
+  );
+}
+
+export function getViewerFrames(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<ViewerFramesResponse> {
+  return requestJson<ViewerFramesResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames`,
+    { signal }
+  );
+}
+
+export function getNearestViewerFrame(
+  jobId: string,
+  pos: [number, number, number],
+  signal?: AbortSignal
+): Promise<NearestFrameResponse> {
+  const q = new URLSearchParams({
+    x: String(pos[0]),
+    y: String(pos[1]),
+    z: String(pos[2]),
+  });
+  return requestJson<NearestFrameResponse>(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames/nearest?${q.toString()}`,
+    { signal }
+  );
+}
+
+export function viewerFrameImageUrl(
+  jobId: string,
+  frameId: string,
+  lens: "equirect" | "front" | "rear"
+): string {
+  return apiUrl(
+    `/api/viewer/${encodeURIComponent(jobId)}/frames/${encodeURIComponent(frameId)}/image?lens=${encodeURIComponent(lens)}`
+  );
 }
 
 export interface SnapshotResult {

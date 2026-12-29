@@ -145,6 +145,11 @@ def resolve_ultra_plus_params(slice_duration_s: float) -> dict[str, Any]:
             "reset_every": 3000,
             "polish_iters": 1_000,
             "importance_sampling": True,
+            "strategy": "mcmc",
+            "skybox": True,
+            "appearance_mode": "bilagrid",
+            "merge_mode": "neighbor_dedup",
+            "auto_polish_iters": True,
         }
     return {
         "hero_mode": False,
@@ -159,7 +164,45 @@ def resolve_ultra_plus_params(slice_duration_s: float) -> dict[str, Any]:
         "reset_every": 3000,
         "polish_iters": 1_200,
         "importance_sampling": True,
+        "strategy": "mcmc",
+        "skybox": True,
+        "appearance_mode": "bilagrid",
+        "merge_mode": "neighbor_dedup",
+        "auto_polish_iters": True,
     }
+
+
+def resolve_v2_cli_flags(
+    tier_id: TierId,
+    *,
+    engine_version: str = "v2",
+    skybox: bool | None = None,
+    appearance_mode: str | None = None,
+    merge_mode: str | None = None,
+    use_chunked: bool = False,
+) -> list[str]:
+    """Return engine-specific ``d2m-train`` CLI flags (``v2`` MCMC/Skybox/Bilagrid or empty for ``v1``)."""
+    if str(engine_version).lower() != "v2":
+        return []
+    use_sky = True if skybox is None else bool(skybox)
+    app_mode = str(appearance_mode) if appearance_mode is not None else (
+        "affine" if tier_id == "quick" else "bilagrid"
+    )
+    flags = [
+        "--strategy", "mcmc",
+        "--mcmc-noise-lr", "50000",
+        "--mcmc-opacity-reg", "0.002",
+        "--mcmc-scale-reg", "0.002",
+        "--appearance-mode", app_mode,
+    ]
+    if use_sky:
+        flags += ["--skybox", "--skybox-res", "64", "--skybox-lr", "0.01", "--skybox-tv-weight", "0.05"]
+    if app_mode == "bilagrid":
+        flags += ["--bilagrid-shape", "auto", "--bilagrid-lr", "0.002", "--bilagrid-tv-weight", "10.0", "--bilagrid-anchor-weight", "0.05"]
+    if use_chunked:
+        m_mode = str(merge_mode) if merge_mode is not None else "neighbor_dedup"
+        flags += ["--merge-mode", m_mode, "--voxel-dedup-m", "0.08", "--auto-polish-iters"]
+    return flags
 
 
 def detect_host_ram_mb() -> tuple[float, float]:
@@ -334,6 +377,10 @@ def serialize_tier(
     data["max_train_kfs_120s"] = estimate_max_train_kfs(tier, 120.0)
     data["chunked"] = tier.id == "ultra_plus"
     data["importance_sampling"] = tier.id == "ultra_plus"
+    data["engine_version"] = "v2"
+    data["v2_features"] = ["nvdec", "mcmc", "skybox", "bilagrid" if tier.id != "quick" else "affine"] + (
+        ["neighbor_dedup"] if tier.id == "ultra_plus" else []
+    )
     if tier.id == "ultra_plus":
         data["hero_params"] = resolve_ultra_plus_params(25.0)
         data["long_params"] = resolve_ultra_plus_params(60.0)

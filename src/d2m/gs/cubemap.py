@@ -16,6 +16,7 @@ import torch
 
 from d2m.gs.camera import FisheyeCameraSet
 from d2m.gs.dataset import FisheyeFrameSample, StreamingFisheyeDataset
+from d2m.pose.rig import scale_principal_point
 
 
 def _available_system_ram_bytes() -> int:
@@ -194,8 +195,8 @@ class StreamingCubemapDataset:
         sx = float(w0) / float(self.cameras.width)
         sy = float(h0) / float(self.cameras.height)
         f_kb = float(self.cameras.K[0, 0]) * sx
-        cx_kb = float(self.cameras.K[0, 2]) * sx
-        cy_kb = float(self.cameras.K[1, 2]) * sy
+        cx_kb = scale_principal_point(self.cameras.K[0, 2], sx)
+        cy_kb = scale_principal_point(self.cameras.K[1, 2], sy)
         k1 = float(self.cameras.radial_coeffs[0])
         k2 = float(self.cameras.radial_coeffs[1])
 

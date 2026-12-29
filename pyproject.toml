@@ -45,6 +45,8 @@ d2m-train = "d2m.cli.train_gs:main"
 d2m-blindspots = "d2m.cli.blindspots:main"
 d2m-render = "d2m.cli.render_foveated:main"
 d2m-api = "d2m.cli.serve_api:main"
+d2m-bundle = "d2m.cli.bundle:main"
+d2m-collision = "d2m.collision.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

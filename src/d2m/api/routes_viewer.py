@@ -14,8 +14,20 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from d2m.api.routes_jobs import collect_job_artifacts
-from d2m.api.schemas import JobRecord, ViewerReleaseResponse, ViewerRenderRequest
+from d2m.api.schemas import (
+    CollisionMetaResponse,
+    CoursePayload,
+    CoursePreset,
+    HitboxesPayload,
+    JobRecord,
+    ViewerBundleResponse,
+    ViewerReleaseResponse,
+    ViewerRenderRequest,
+)
 from d2m.api.security import PathSecurityError, reject_nan_json, sanitize_filename
+from d2m.bundle import FramesIndex, SceneBundle, load_and_validate_bundle, write_scene_bundle
+from d2m.collision.hitboxes import HitboxesFile, load_hitboxes, write_hitboxes
+from d2m.course import CourseFile, generate_course_preset, load_course, write_course
 from d2m.api.store import JobStore
 from d2m.vram import release_cuda_cache, vram_snapshot
 
@@ -245,6 +257,287 @@ def resolve_job_scene_files(store: JobStore, job: JobRecord) -> tuple[Path, Path
             path_json = cand.resolve()
 
     return scene_path, path_json
+
+
+def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
+    """Resolve engine-agnostic ``ViewerBundleResponse`` without leaking host paths (M3.1)."""
+    artifacts = collect_job_artifacts(store, job)
+    run_dirs: list[Path] = []
+    if job.source_run_dir:
+        run_dirs.append(Path(job.source_run_dir))
+    for key in ("scene_bundle.json", "splat.ply", "scene.splat", "path.json"):
+        p = artifacts.get(key)
+        if p is not None:
+            run_dirs.append(p.parent)
+
+    bundle_path: Path | None = artifacts.get("scene_bundle.json")
+    if bundle_path is None:
+        for d in run_dirs:
+            cand = d / "scene_bundle.json"
+            if cand.is_file():
+                bundle_path = cand.resolve()
+                break
+
+    if bundle_path is not None and bundle_path.is_file():
+        b_dir = bundle_path.parent
+        bundle = SceneBundle.model_validate(json.loads(bundle_path.read_text(encoding="utf-8")))
+        has_splat = bool(bundle.splat_path and (b_dir / bundle.splat_path).is_file())
+        has_skybox = bool(bundle.skybox_path and (b_dir / bundle.skybox_path).is_file())
+        has_path = bool(bundle.path_json and (b_dir / bundle.path_json).is_file())
+        has_collision = bool(
+            bundle.collision_meta_json
+            and bundle.collision_grid_bin
+            and (b_dir / bundle.collision_meta_json).is_file()
+            and (b_dir / bundle.collision_grid_bin).is_file()
+        )
+        has_hitboxes = bool(bundle.hitboxes_json and (b_dir / bundle.hitboxes_json).is_file())
+        has_course = bool(bundle.course_json and (b_dir / bundle.course_json).is_file())
+
+        has_frames = False
+        frame_count = 0
+        frame_format = None
+        has_rig_extrinsics = False
+        if bundle.frames_index_json and (b_dir / bundle.frames_index_json).is_file():
+            idx = FramesIndex.model_validate(
+                json.loads((b_dir / bundle.frames_index_json).read_text(encoding="utf-8"))
+            )
+            has_frames = True
+            frame_count = idx.frame_count
+            frame_format = idx.frames[0].format if idx.frames else None
+            has_rig_extrinsics = idx.rig_extrinsics is not None
+
+        return ViewerBundleResponse(
+            job_id=job.job_id,
+            bundle_version=bundle.bundle_version,
+            scene_id=bundle.scene_id,
+            engine=bundle.engine,
+            coordinate_frame=bundle.coordinate_frame,
+            has_splat=has_splat,
+            has_skybox=has_skybox,
+            has_path=has_path,
+            has_frames=has_frames,
+            frame_count=frame_count,
+            frame_format=frame_format,
+            has_rig_extrinsics=has_rig_extrinsics,
+            has_collision=has_collision,
+            has_hitboxes=has_hitboxes,
+            has_course=has_course,
+            synthesized_fallback=False,
+        )
+
+    # Backward-compatible fallback for older V1/V2 runs lacking scene_bundle.json
+    scene_path: Path | None = None
+    path_json: Path | None = None
+    try:
+        scene_path, path_json = resolve_job_scene_files(store, job)
+    except FileNotFoundError:
+        pass
+
+    base_dir = scene_path.parent if scene_path is not None else (
+        Path(job.source_run_dir) if job.source_run_dir else None
+    )
+    has_skybox = bool(
+        (base_dir is not None and (base_dir / "skybox.npz").is_file())
+        or ("skybox.npz" in artifacts)
+    )
+    has_collision = bool(
+        base_dir is not None
+        and (base_dir / "collision_meta.json").is_file()
+        and (base_dir / "collision_grid.bin").is_file()
+    )
+    has_hitboxes = bool(
+        (base_dir is not None and (base_dir / "hitboxes.json").is_file())
+        or ("hitboxes.json" in artifacts)
+    )
+    has_course = bool(
+        (base_dir is not None and (base_dir / "course.json").is_file())
+        or ("course.json" in artifacts)
+    )
+    req_engine = job.request.engine_version if job.request is not None else None
+    engine = "d2m_v1" if req_engine == "v1" else "d2m_v2"
+
+    return ViewerBundleResponse(
+        job_id=job.job_id,
+        bundle_version="1.0",
+        scene_id=base_dir.name if base_dir is not None else job.job_id,
+        engine=engine,
+        coordinate_frame="ENU_right_handed_meters",
+        has_splat=scene_path is not None and scene_path.is_file(),
+        has_skybox=has_skybox,
+        has_path=path_json is not None and path_json.is_file(),
+        has_frames=False,
+        frame_count=0,
+        frame_format=None,
+        has_rig_extrinsics=False,
+        has_collision=has_collision,
+        has_hitboxes=has_hitboxes,
+        has_course=has_course,
+        synthesized_fallback=True,
+    )
+
+
+@router.get("/{job_id}/bundle", response_model=ViewerBundleResponse)
+def get_viewer_bundle(request: Request, job_id: str) -> ViewerBundleResponse:
+    """Return engine-agnostic Scene Bundle metadata for ``job_id`` (M3.1)."""
+    store: JobStore = request.app.state.store
+    _clean_id, job = _require_job(store, job_id)
+    return resolve_job_bundle(store, job)
+
+
+def _resolve_job_run_dir(store: JobStore, job: JobRecord, clean_id: str) -> Path:
+    try:
+        scene_path, _path_json = resolve_job_scene_files(store, job)
+        return scene_path.parent
+    except FileNotFoundError as exc:
+        if job.source_run_dir:
+            cand = Path(job.source_run_dir)
+            if cand.is_dir():
+                return cand.resolve()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{job_id}/collision/meta", response_model=CollisionMetaResponse)
+def get_viewer_collision_meta(request: Request, job_id: str) -> CollisionMetaResponse:
+    """Serve ``collision_meta.json`` for ``job_id`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    meta_path = run_dir / "collision_meta.json"
+    if not meta_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No collision_meta.json found for job '{clean_id}'.",
+        )
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    reject_nan_json(raw)
+    return CollisionMetaResponse.model_validate(raw)
+
+
+@router.get("/{job_id}/collision/grid")
+def get_viewer_collision_grid(request: Request, job_id: str) -> Response:
+    """Serve raw zlib-compressed bitset ``collision_grid.bin`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    grid_path = run_dir / "collision_grid.bin"
+    if not grid_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No collision_grid.bin found for job '{clean_id}'.",
+        )
+    return Response(content=grid_path.read_bytes(), media_type="application/octet-stream")
+
+
+@router.get("/{job_id}/hitboxes", response_model=HitboxesPayload)
+def get_viewer_hitboxes(request: Request, job_id: str) -> HitboxesPayload:
+    """Serve ``hitboxes.json`` (returns empty box list if none authored yet) (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    hb_path = run_dir / "hitboxes.json"
+    if not hb_path.is_file():
+        return HitboxesPayload(boxes=[])
+    hb = load_hitboxes(hb_path)
+    return HitboxesPayload.model_validate(hb.model_dump())
+
+
+@router.put("/{job_id}/hitboxes", response_model=HitboxesPayload)
+def put_viewer_hitboxes(
+    request: Request,
+    job_id: str,
+    body: HitboxesPayload,
+) -> HitboxesPayload:
+    """Validate and atomically save ``hitboxes.json`` for ``job_id`` (M3.3)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    try:
+        validated = HitboxesFile.model_validate(body.model_dump())
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    write_hitboxes(validated, run_dir / "hitboxes.json")
+    if (run_dir / "scene_bundle.json").is_file():
+        res = load_and_validate_bundle(run_dir)
+        if res.bundle is not None:
+            write_scene_bundle(
+                res.bundle.model_copy(update={"hitboxes_json": "hitboxes.json"}),
+                run_dir / "scene_bundle.json",
+            )
+    return HitboxesPayload.model_validate(validated.model_dump())
+
+
+@router.get("/{job_id}/course", response_model=CoursePayload)
+def get_viewer_course(
+    request: Request,
+    job_id: str,
+    preset: CoursePreset = "path_gates",
+) -> CoursePayload:
+    """Serve ``course.json`` or auto-generate a safe preset from ``path.json`` (M3.4)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    course_path = run_dir / "course.json"
+    if preset == "custom" and course_path.is_file():
+        c = load_course(course_path)
+        return CoursePayload.model_validate(c.model_dump())
+
+    if preset == "path_gates" and course_path.is_file():
+        c = load_course(course_path)
+        if c.preset == "path_gates":
+            return CoursePayload.model_validate(c.model_dump())
+
+    path_json = run_dir / "path.json"
+    if not path_json.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No path.json or course.json found for job '{clean_id}'.",
+        )
+    path_data = json.loads(path_json.read_text(encoding="utf-8"))
+    generated = generate_course_preset(path_data, preset=preset)
+    return CoursePayload.model_validate(generated.model_dump())
+
+
+@router.put("/{job_id}/course", response_model=CoursePayload)
+def put_viewer_course(
+    request: Request,
+    job_id: str,
+    body: CoursePayload,
+) -> CoursePayload:
+    """Validate and atomically save ``course.json`` for ``job_id`` (M3.4)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run_dir = _resolve_job_run_dir(store, job, clean_id)
+    try:
+        validated = CourseFile.model_validate(body.model_dump())
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    write_course(validated, run_dir / "course.json")
+    if (run_dir / "scene_bundle.json").is_file():
+        res = load_and_validate_bundle(run_dir)
+        if res.bundle is not None:
+            write_scene_bundle(
+                res.bundle.model_copy(update={"course_json": "course.json"}),
+                run_dir / "scene_bundle.json",
+            )
+    return CoursePayload.model_validate(validated.model_dump())
+
+
+@router.get("/{job_id}/skybox")
+def get_viewer_skybox_preview(request: Request, job_id: str) -> Response:
+    """Serve ``skybox_equirect.png`` preview for V2 scenes (404 for V1 runs without skybox)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    try:
+        scene_path, _path_json = resolve_job_scene_files(store, job)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    png_path = scene_path.parent / "skybox_equirect.png"
+    if not png_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No skybox_equirect.png found for job '{clean_id}'.",
+        )
+    return Response(content=png_path.read_bytes(), media_type="image/png")
 
 
 @router.get("/{job_id}/path")

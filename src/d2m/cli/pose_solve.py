@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +22,10 @@ from d2m.bench.schema import (
 from d2m.depth.model import load_depth_manifest, load_depth_npz
 from d2m.depth.scale import align_scale_to_pair_median
 from d2m.osv.drone_mask import compute_static_drone_masks, resize_mask
-from d2m.osv.schema import load_manifest
+from d2m.osv.factory_calib import read_factory_calibration
+from d2m.osv.schema import OSVManifest, load_manifest
 from d2m.pose.ba import run_joint_bundle_adjustment
+from d2m.pose.factory_lens import FactoryLens
 from d2m.pose.features import (
     FrameFeatures,
     PairwiseEdge,
@@ -32,6 +37,7 @@ from d2m.pose.features import (
     extract_rootsift,
     find_loop_closure_candidates,
     match_features_mutual,
+    select_balanced_tracks,
     select_stratified_tracks,
 )
 from d2m.pose.handeye import (
@@ -44,7 +50,9 @@ from d2m.pose.rig import (
     default_bottom_nadir_R_cam_from_body,
     default_top_zenith_R_cam_from_body,
     quat_wxyz_to_rotmat,
+    unproject_kb,
 )
+from d2m.pose.rolling_shutter import READOUT_S, body_rates, to_mid_frame
 from d2m.pose.schema import (
     LensExtrinsic,
     LensIntrinsics,
@@ -111,7 +119,55 @@ def _save_diagnostics_plot(
     return True
 
 
+def resolve_factory_lenses(m1: OSVManifest) -> tuple[FactoryLens, FactoryLens] | None:
+    """Factory lenses from the manifest, or from the source .OSV for manifests extracted before they were saved."""
+    pair = (m1.calibration.top, m1.calibration.bottom)
+    if pair[0] is None or pair[1] is None:
+        src = Path(m1.source_files[0].path) if m1.source_files else None
+        read = read_factory_calibration(src, m1.streams.cam_meta_idx) if src is not None and src.is_file() else None
+        if read is None:
+            return None
+        pair = read
+    return FactoryLens(pair[0]), FactoryLens(pair[1])
+
+
+def _read_pairs(src_root: Path, kfs: list[Any], indices: np.ndarray, pool: ThreadPoolExecutor) -> list[tuple[int, np.ndarray, np.ndarray]]:
+    """``(keyframe position, top image, bottom image)`` of the keyframes whose two images can be read."""
+
+    def read(rel: str | None) -> np.ndarray | None:
+        return cv2.imread(str(src_root / rel)) if rel and (src_root / rel).exists() else None
+
+    paths = [rel for i in indices for rel in (kfs[int(i)].front_path, kfs[int(i)].rear_path)]
+    images = list(pool.map(read, paths))
+    return [(int(i), t, b) for i, t, b in zip(indices, images[::2], images[1::2]) if t is not None and b is not None]
+
+
+def _track_colors(
+    tracks: list[list[tuple[int, int, float, float]]],
+    uv_rgb_map: dict[tuple[int, int], dict[tuple[float, float], np.ndarray]],
+) -> np.ndarray:
+    """Median colour of each track's observations, or grey when none was sampled."""
+    out = np.full((len(tracks), 3), 0.5, dtype=np.float32)
+    by_count: dict[int, tuple[list[int], list[list[np.ndarray]]]] = {}
+    empty: dict[tuple[float, float], np.ndarray] = {}
+    for idx, tr in enumerate(tracks):
+        found = [uv_rgb_map.get((kf, lens), empty).get((round(u, 2), round(v, 2))) for kf, lens, u, v in tr]
+        samples = [c for c in found if c is not None]
+        if samples:
+            ids, colors = by_count.setdefault(len(samples), ([], []))
+            ids.append(idx)
+            colors.append(samples)
+    for ids, colors in by_count.values():
+        out[ids] = np.median(np.array(colors), axis=1)
+    return out
+
+
 def cmd_solve(args: argparse.Namespace) -> int:
+    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 4))) as pool:
+        return _solve(args, pool)
+
+
+def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
     t0 = time.perf_counter()
     manifest_path = Path(args.manifest).resolve()
     src_root = manifest_path.parent
@@ -136,16 +192,14 @@ def cmd_solve(args: argparse.Namespace) -> int:
         if dm_res.get("npz_path"):
             drone_mask_npz = Path(dm_res["npz_path"])
 
+    factory = resolve_factory_lenses(m1) if bool(args.factory_calibration) else None
+    if bool(args.factory_calibration) and factory is None:
+        raise RuntimeError("No factory calibration in the manifest or the source .OSV; run without --factory-calibration.")
+    fac_top, fac_bot = factory if factory is not None else (None, None)
+
     # 0b. Data-driven initial fisheye FOV from equator overlap phase correlation
     fov_sample_idx = np.linspace(0, n_cams - 1, min(6, n_cams), dtype=int)
-    fov_pairs: list[tuple[np.ndarray, np.ndarray]] = []
-    for si in fov_sample_idx:
-        k = kfs[int(si)]
-        if k.front_path and k.rear_path and (src_root / k.front_path).exists() and (src_root / k.rear_path).exists():
-            im_t = cv2.imread(str(src_root / k.front_path))
-            im_b = cv2.imread(str(src_root / k.rear_path))
-            if im_t is not None and im_b is not None:
-                fov_pairs.append((im_t, im_b))
+    fov_pairs = [(t, b) for _i, t, b in _read_pairs(src_root, kfs, fov_sample_idx, pool)]
     # Initial nominal back-to-back rig rotation (matches Avata 360 top/bottom orientation)
     r_bt_nom = np.diag([-1.0, 1.0, -1.0]).astype(np.float32)
     fov_init_deg, init_eq_dy = calibrate_initial_fov_from_equator(fov_pairs, r_bt_nom)
@@ -162,6 +216,14 @@ def cmd_solve(args: argparse.Namespace) -> int:
         "k4": 0.0,
     }
     print(f"[M3] Initial FOV from equator overlap: {fov_init_deg:.2f} deg (f={f_init:.2f}, dy={init_eq_dy:.2f} px)", flush=True)
+    intr_init_top = fac_top.base_intrinsics(work_res) if fac_top is not None else intr_init
+    intr_init_bot = fac_bot.base_intrinsics(work_res) if fac_bot is not None else intr_init
+    optimize_intrinsics = factory is None or bool(args.refine_factory_calibration)
+    print(
+        "[M3] Lens calibration: "
+        + ("self-calibrated" if factory is None else "factory (.OSV)" + (" + refinement" if optimize_intrinsics else "")),
+        flush=True,
+    )
 
     # Center local ENU around keyframe 0 (avoids ~636 m float precision loss!)
     enu_origin = np.array(kfs[0].enu_pos_m, dtype=np.float64) if kfs[0].enu_pos_m else np.zeros(3)
@@ -186,81 +248,92 @@ def cmd_solve(args: argparse.Namespace) -> int:
 
     # 1. Extract RootSIFT features & sample exact RGB colors for bottom (1) and top (0) lenses
     print(f"[M3] Extracting RootSIFT on {n_cams} keyframes @ {work_res}x{work_res}...")
-    feats: dict[int, list[FrameFeatures]] = {0: [], 1: []}
-    uv_rgb_map: dict[tuple[int, int], dict[tuple[float, float], np.ndarray]] = {}
-    for kf_pos, k in enumerate(kfs):
-        for lid, rel_path in ((1, k.rear_path), (0, k.front_path)):
-            if rel_path is None or not (src_root / rel_path).exists():
-                feats[lid].append(
-                    FrameFeatures(kf_pos, k.frame_idx, lid, np.zeros((0, 2), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 128), np.float32))
-                )
-                continue
-            im = cv2.imread(str(src_root / rel_path))
-            im = cv2.resize(im, (work_res, work_res), interpolation=cv2.INTER_AREA)
-            cm = mask_top_res if lid == 0 else mask_bot_res
-            uv, br, desc = extract_rootsift(
-                im, valid_frac=0.94, max_features=args.max_features,
-                f=intr_init["f"], cx=intr_init["cx"], cy=intr_init["cy"],
-                custom_mask=cm,
-            )
-            feats[lid].append(FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc))
-            if len(uv) > 0:
-                ui = np.clip(np.rint(uv[:, 0]).astype(np.int32), 0, work_res - 1)
-                vi = np.clip(np.rint(uv[:, 1]).astype(np.int32), 0, work_res - 1)
-                # BGR uint8 -> RGB float32 in [0, 1]
-                rgb_pts = im[vi, ui, ::-1].astype(np.float32) * (1.0 / 255.0)
-                uv_rgb_map[(kf_pos, lid)] = {
-                    (round(float(uv[idx, 0]), 2), round(float(uv[idx, 1]), 2)): rgb_pts[idx]
-                    for idx in range(len(uv))
-                }
 
-    # 2. Sequential matching + unit-sphere Essential RANSAC
+    def extract(job: tuple[int, int]) -> tuple[FrameFeatures, np.ndarray]:
+        kf_pos, lid = job
+        k = kfs[kf_pos]
+        rel_path = k.rear_path if lid == 1 else k.front_path
+        if rel_path is None or not (src_root / rel_path).exists():
+            nothing = FrameFeatures(kf_pos, k.frame_idx, lid, np.zeros((0, 2), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 128), np.float32))
+            return nothing, np.zeros((0, 3), np.float32)
+        im = cv2.imread(str(src_root / rel_path))
+        im = cv2.resize(im, (work_res, work_res), interpolation=cv2.INTER_AREA)
+        intr_lens = intr_init_top if lid == 0 else intr_init_bot
+        uv_raw, br, desc = extract_rootsift(
+            im, valid_frac=0.94, max_features=args.max_features,
+            custom_mask=mask_top_res if lid == 0 else mask_bot_res, **intr_lens
+        )
+        uv = uv_raw
+        fac_lens = fac_top if lid == 0 else fac_bot
+        if fac_lens is not None and len(uv_raw) > 0:
+            uv = np.stack(fac_lens.raw_to_ideal(uv_raw[:, 0], uv_raw[:, 1], work_res), axis=1).astype(np.float32)
+            br = unproject_kb(torch.from_numpy(uv).double(), **intr_lens).numpy().astype(np.float32)
+        ui = np.clip(np.rint(uv_raw[:, 0]).astype(np.int32), 0, work_res - 1)
+        vi = np.clip(np.rint(uv_raw[:, 1]).astype(np.int32), 0, work_res - 1)
+        # BGR uint8 -> RGB float32 in [0, 1]
+        rgb_pts = im[vi, ui, ::-1].astype(np.float32) * (1.0 / 255.0)
+        return FrameFeatures(kf_pos, k.frame_idx, lid, uv, br, desc), rgb_pts
+
+    extracted = {(kf_pos, lid): pool.submit(extract, (kf_pos, lid)) for kf_pos in range(n_cams) for lid in (1, 0)}
+
+    def features(lid: int, kf_pos: int) -> FrameFeatures:
+        return extracted[(kf_pos, lid)].result()[0]
+
+    # 2. Sequential matching + unit-sphere Essential RANSAC, on the GPU while the CPU is still extracting
     print("[M3] Matching sequential pairs + spherical Essential RANSAC...")
-    edges: list[PairwiseEdge] = []
-    handeye_pairs: dict[int, tuple[list[np.ndarray], list[np.ndarray]]] = {0: ([], []), 1: ([], [])}
+    device_desc: dict[tuple[int, int], torch.Tensor] = {}
 
-    for lid in (1, 0):
-        for i in range(n_cams):
-            for step in range(1, args.match_window + 1):
-                j = i + step
-                if j >= n_cams:
-                    continue
-                fi, fj = feats[lid][i], feats[lid][j]
-                mi, mj = match_features_mutual(fi.desc, fj.desc, ratio=0.75)
-                res = estimate_relative_pose_bearing(fi.bearings[mi], fj.bearings[mj], angular_thresh_deg=2.0, min_inliers=12)
-                if res is None:
-                    continue
-                R_ji, t_dir, inl = res
-                edges.append(
-                    PairwiseEdge(
-                        kf_i=i, kf_j=j, lens_id=lid, R_j_from_i=R_ji, t_dir_j_from_i=t_dir,
-                        inlier_kp_i=mi[inl], inlier_kp_j=mj[inl],
-                        uv_i=fi.uv[mi[inl]], uv_j=fj.uv[mj[inl]], is_loop=False,
-                    )
-                )
-                if step == 1:
-                    handeye_pairs[lid][0].append(R_wb_init[j].T @ R_wb_init[i])
-                    handeye_pairs[lid][1].append(R_ji)
+    def on_device(ff: FrameFeatures) -> torch.Tensor:
+        key = (ff.lens_id, ff.kf_pos)
+        if key not in device_desc:
+            while len(device_desc) >= 64:  # ~2 MB each
+                device_desc.pop(next(iter(device_desc)))
+            device_desc[key] = torch.from_numpy(ff.desc).to(args.device)
+        return device_desc[key]
+
+    def verified_edges(pairs: list[tuple[int, int, int]], min_inliers: int, is_loop: bool) -> list[PairwiseEdge]:
+        """Match ``(lens, i, j)`` pairs and keep those with a consistent relative pose."""
+
+        def verify(lid: int, i: int, j: int, mi: np.ndarray, mj: np.ndarray) -> PairwiseEdge | None:
+            fi, fj = features(lid, i), features(lid, j)
+            res = estimate_relative_pose_bearing(fi.bearings[mi], fj.bearings[mj], angular_thresh_deg=2.0, min_inliers=min_inliers)
+            if res is None:
+                return None
+            R_ji, t_dir, inl = res
+            return PairwiseEdge(
+                kf_i=i, kf_j=j, lens_id=lid, R_j_from_i=R_ji, t_dir_j_from_i=t_dir,
+                inlier_kp_i=mi[inl], inlier_kp_j=mj[inl],
+                uv_i=fi.uv[mi[inl]], uv_j=fj.uv[mj[inl]], is_loop=is_loop,
+            )
+
+        jobs = {}
+        for lid, i, j in sorted(pairs, key=lambda pair: pair[2]):  # in the order the features arrive
+            matches = match_features_mutual(on_device(features(lid, i)), on_device(features(lid, j)), ratio=0.75)
+            jobs[(lid, i, j)] = pool.submit(verify, lid, i, j, *matches)
+        return [e for e in (jobs[pair].result() for pair in pairs) if e is not None]
+
+    edges = verified_edges(
+        [
+            (lid, i, i + step)
+            for lid in (1, 0) for i in range(n_cams) for step in range(1, args.match_window + 1)
+            if i + step < n_cams
+        ],
+        min_inliers=12, is_loop=False,
+    )
+    handeye_pairs: dict[int, tuple[list[np.ndarray], list[np.ndarray]]] = {0: ([], []), 1: ([], [])}
+    for e in edges:
+        if e.kf_j == e.kf_i + 1:
+            handeye_pairs[e.lens_id][0].append(R_wb_init[e.kf_j].T @ R_wb_init[e.kf_i])
+            handeye_pairs[e.lens_id][1].append(e.R_j_from_i)
 
     # 3. Spatial loop-closure detection & verification (bottom nadir lens)
-    loop_edges: list[LoopClosureEdge] = []
     candidates = find_loop_closure_candidates(times_s, t_wb_init[:, :2], min_loop_gap_s=5.0, loop_radius_m=args.loop_radius)
-    for i, j in candidates:
-        fi, fj = feats[1][i], feats[1][j]
-        mi, mj = match_features_mutual(fi.desc, fj.desc, ratio=0.75)
-        res = estimate_relative_pose_bearing(fi.bearings[mi], fj.bearings[mj], angular_thresh_deg=2.0, min_inliers=30)
-        if res is None:
-            continue
-        R_ji, t_dir, inl = res
-        n_inl = int(np.sum(inl))
-        edges.append(
-            PairwiseEdge(
-                kf_i=i, kf_j=j, lens_id=1, R_j_from_i=R_ji, t_dir_j_from_i=t_dir,
-                inlier_kp_i=mi[inl], inlier_kp_j=mj[inl],
-                uv_i=fi.uv[mi[inl]], uv_j=fj.uv[mj[inl]], is_loop=True,
-            )
-        )
-        loop_edges.append(LoopClosureEdge(frame_i=kfs[i].frame_idx, frame_j=kfs[j].frame_idx, inliers=n_inl))
+    loops = verified_edges([(1, i, j) for i, j in candidates], min_inliers=30, is_loop=True)
+    edges += loops
+    loop_edges = [
+        LoopClosureEdge(frame_i=kfs[e.kf_i].frame_idx, frame_j=kfs[e.kf_j].frame_idx, inliers=len(e.inlier_kp_i)) for e in loops
+    ]
+    device_desc.clear()
 
     # 4. Automatic hand-eye R_cam_from_body calibration
     print(f"[M3] Solving hand-eye R_cam_from_body ({len(edges)} edges, {len(loop_edges)} loop closures)...")
@@ -275,21 +348,41 @@ def cmd_solve(args: argparse.Namespace) -> int:
     except ValueError:
         R_cb_top_init = default_top_zenith_R_cam_from_body()
 
+    # 4a. Undo the rolling shutter. Everything up to here tolerates it; bundle adjustment works at a fraction of a pixel.
+    rates = body_rates(manifest_path.parent / "telemetry.csv", [k.frame_idx for k in kfs]) if args.rolling_shutter else None
+    print(f"[M3] Rolling shutter: {'not corrected' if rates is None else f'{READOUT_S * 1e3:.1f} ms readout'}", flush=True)
+
+    def steady(uv: np.ndarray, kf_pos: int, lid: int) -> np.ndarray:
+        if rates is None:
+            return uv
+        r_cb, intr_lens = (R_cb_top_init, intr_init_top) if lid == 0 else (R_cb_bot_init, intr_init_bot)
+        return to_mid_frame(uv, r_cb @ rates[kf_pos], intr_lens, work_res)
+
+    steady_uv = {(kf_pos, lid): steady(features(lid, kf_pos).uv, kf_pos, lid) for kf_pos, lid in extracted}
+    edges = [
+        dataclasses.replace(
+            e, uv_i=steady_uv[(e.kf_i, e.lens_id)][e.inlier_kp_i], uv_j=steady_uv[(e.kf_j, e.lens_id)][e.inlier_kp_j]
+        )
+        for e in edges
+    ]
+    uv_rgb_map = {
+        key: {(round(u, 2), round(v, 2)): c for (u, v), c in zip(steady_uv[key].tolist(), job.result()[1])}
+        for key, job in extracted.items()
+    }
+
     # 4b. Extract drone-masked cross-lens equator tie-points
     r_bt_init = (R_cb_bot_init @ R_cb_top_init.T).astype(np.float32)
     tie_idx = np.linspace(0, n_cams - 1, min(16, n_cams), dtype=int)
-    tie_pairs: list[tuple[int, np.ndarray, np.ndarray]] = []
-    for ti in tie_idx:
-        k = kfs[int(ti)]
-        if k.front_path and k.rear_path and (src_root / k.front_path).exists() and (src_root / k.rear_path).exists():
-            im_t = cv2.imread(str(src_root / k.front_path))
-            im_b = cv2.imread(str(src_root / k.rear_path))
-            if im_t is not None and im_b is not None:
-                tie_pairs.append((int(ti), im_t, im_b))
+    tie_pairs = _read_pairs(src_root, kfs, tie_idx, pool)
     cross_ties = extract_cross_lens_equator_matches(
-        tie_pairs, r_bt_init, intr_init, intr_init, work_res,
+        tie_pairs, r_bt_init, intr_init_top, intr_init_bot, work_res,
         mask_top=mask_top_res, mask_bot=mask_bot_res,
+        factory_top=fac_top, factory_bot=fac_bot,
     )
+    cross_ties = [
+        (kf_pos, *steady(np.array([tie[:2]]), kf_pos, 0)[0].tolist(), *steady(np.array([tie[2:]]), kf_pos, 1)[0].tolist())
+        for kf_pos, *tie in cross_ties
+    ]
     print(f"[M3] Cross-lens equator tie-points: {len(cross_ties)} across {len(tie_pairs)} keyframes", flush=True)
 
     # 5. Build multi-view tracks & select stratified balanced subset for BA
@@ -316,7 +409,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
     tri = triangulate_tracks_midpoint(
         ba_tracks,
         {0: w2c_top_init, 1: w2c_bot_init},
-        {0: intr_init, 1: intr_init},
+        {0: intr_init_top, 1: intr_init_bot},
         min_depth_m=0.3,
         max_depth_m=120.0,
         max_reproj_px=20.0,
@@ -337,8 +430,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
         tri["xyz"],
         tri["tracks"],
         intr_init,
-        intrinsics_top_init=intr_init,
-        intrinsics_bot_init=intr_init,
+        intrinsics_top_init=intr_init_top,
+        intrinsics_bot_init=intr_init_bot,
+        optimize_intrinsics=optimize_intrinsics,
         cross_lens_ties=cross_ties,
         independent_intrinsics=True,
         use_schur_lm=True,
@@ -414,8 +508,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
     pose_manifest = PoseRigManifest(
         source_manifest=str(manifest_path),
         enu_origin_m=(float(enu_origin[0]), float(enu_origin[1]), float(enu_origin[2])),
-        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, **intr_top),
-        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, **intr_bot),
+        top_lens=LensIntrinsics(lens_id=0, role="top_zenith", width=work_res, height=work_res, factory=fac_top.params if fac_top else None, **intr_top),
+        bottom_lens=LensIntrinsics(lens_id=1, role="bottom_nadir", width=work_res, height=work_res, factory=fac_bot.params if fac_bot else None, **intr_bot),
         top_extrinsic=LensExtrinsic(lens_id=0, R_cam_from_body_3x3=_mat3_tuple(ba_res["R_cb_top"])),
         bottom_extrinsic=LensExtrinsic(
             lens_id=1,
@@ -450,6 +544,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
         w2c_top=w2c_top_out,
         w2c_bot=w2c_bot_out,
         enu_origin_m=enu_origin,
+        **({} if rates is None else {"rate_body": rates, "readout_s": READOUT_S}),
         intrinsics=np.array([intr_bot["f"], intr_bot["cx"], intr_bot["cy"], intr_bot["k1"], intr_bot["k2"]], dtype=np.float64),
         intrinsics_top=np.array(
             [intr_top["f"], intr_top["cx"], intr_top["cy"], intr_top["k1"], intr_top["k2"], intr_top.get("k3", 0.0), intr_top.get("k4", 0.0)],
@@ -461,39 +556,21 @@ def cmd_solve(args: argparse.Namespace) -> int:
         ),
     )
     # Post-BA dense colored triangulation using independent refined poses & intrinsics
-    def _median_rgb_for_tracks(track_list: list[list[tuple[int, int, float, float]]]) -> np.ndarray:
-        if not track_list:
-            return np.zeros((0, 3), dtype=np.float32)
-        out = np.empty((len(track_list), 3), dtype=np.float32)
-        fallback = np.array([0.5, 0.5, 0.5], dtype=np.float32)
-        for t_idx, tr in enumerate(track_list):
-            samples: list[np.ndarray] = []
-            for kf_pos, lid, u, v in tr:
-                m = uv_rgb_map.get((int(kf_pos), int(lid)))
-                if m is not None:
-                    c = m.get((round(float(u), 2), round(float(v), 2)))
-                    if c is not None:
-                        samples.append(c)
-            if samples:
-                out[t_idx] = np.median(np.stack(samples, axis=0), axis=0)
-            else:
-                out[t_idx] = fallback
-        return out
-
     dense_xyz = np.asarray(ba_res["landmarks_xyz"], dtype=np.float32)
-    dense_rgb = _median_rgb_for_tracks(ba_res.get("tracks", tri["tracks"][: len(dense_xyz)]))
+    dense_rgb = _track_colors([tri["tracks"][int(i)] for i in ba_res["landmark_ids"]], uv_rgb_map)
     if int(args.dense_landmarks_cap) > 0 and len(all_raw_tracks) > 0:
         dense_tri = triangulate_tracks_midpoint(
-            all_raw_tracks[: int(args.dense_landmarks_cap)],
+            select_balanced_tracks(all_raw_tracks, int(args.dense_landmarks_cap)),
             {0: w2c_top_out, 1: w2c_bot_out},
             {0: intr_top, 1: intr_bot},
             min_depth_m=0.3,
-            max_depth_m=120.0,
-            max_reproj_px=1.5,
+            max_depth_m=200.0,
+            max_reproj_px=2.5,
+            min_parallax_deg=1.5,
         )
         if len(dense_tri["xyz"]) > len(dense_xyz):
             dense_xyz = dense_tri["xyz"].astype(np.float32)
-            dense_rgb = _median_rgb_for_tracks(dense_tri["tracks"])
+            dense_rgb = _track_colors(dense_tri["tracks"], uv_rgb_map)
 
     np.savez_compressed(
         out_dir / "sparse_points.npz",
@@ -556,16 +633,28 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--depth", type=Path, default=None)
     ps.add_argument("--out", required=True, type=Path)
     ps.add_argument("--work-res", type=int, default=1024)
-    ps.add_argument("--max-features", type=int, default=3000)
+    ps.add_argument("--max-features", type=int, default=4000)
     ps.add_argument("--max-tracks", type=int, default=8000)
     ps.add_argument("--min-obs-per-cam", type=int, default=40)
-    ps.add_argument("--dense-landmarks-cap", type=int, default=30000)
+    ps.add_argument("--dense-landmarks-cap", type=int, default=120000)
     ps.add_argument("--match-window", type=int, default=3)
     ps.add_argument("--loop-radius", type=float, default=5.0)
     ps.add_argument("--lambda-rot", type=float, default=0.2)
     ps.add_argument("--lambda-xy", type=float, default=0.02)
     ps.add_argument("--soft-height-weight", type=float, default=0.02)
     ps.add_argument("--drone-mask", action=argparse.BooleanOptionalAction, default=True)
+    ps.add_argument(
+        "--factory-calibration", action=argparse.BooleanOptionalAction, default=False,
+        help="Use the lens calibration DJI stores in the .OSV instead of self-calibrating (default: False)",
+    )
+    ps.add_argument(
+        "--refine-factory-calibration", action=argparse.BooleanOptionalAction, default=False,
+        help="With --factory-calibration, let bundle adjustment adjust it (default: False)",
+    )
+    ps.add_argument(
+        "--rolling-shutter", action=argparse.BooleanOptionalAction, default=True,
+        help="Correct for the sensor's row-by-row readout, here and in the training crops (default: True)",
+    )
     ps.add_argument("--sampson-check", action=argparse.BooleanOptionalAction, default=True)
     ps.add_argument("--stage-a-iters", type=int, default=250)
     ps.add_argument("--stage-b-iters", type=int, default=200)

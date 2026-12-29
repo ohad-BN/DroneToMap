@@ -174,6 +174,14 @@ def unproject_kb(
     return rays / torch.clamp(torch.linalg.norm(rays, dim=-1, keepdim=True), min=1e-12)
 
 
+def scale_principal_point(c: float, scale: float) -> float:
+    """Rescale a principal point stored with integer pixel centres (pixel ``i`` centred at ``i``).
+
+    Image resizing maps pixel *edges* linearly, so ``c * scale`` alone is off by ``(scale - 1) / 2`` px.
+    """
+    return (float(c) + 0.5) * float(scale) - 0.5
+
+
 def active_circle_mask(width: int, height: int, valid_frac: float = 0.94) -> np.ndarray:
     """Boolean mask ``[H, W]`` excluding outer black fisheye bezel (``r <= valid_frac * r_max``)."""
     if not (0.0 < valid_frac <= 1.0):

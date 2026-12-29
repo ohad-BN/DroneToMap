@@ -199,3 +199,30 @@ def export_path_json(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     return payload
+
+
+def export_scene_bundle_artifacts(
+    out_dir: Path | str,
+    pose_manifest: PoseRigManifest | Path | str | None = None,
+    *,
+    engine: str = "d2m_v2",
+    manifest_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Emit ``frames_index.json`` and ``scene_bundle.json`` alongside splat exports (M3.1)."""
+    from d2m.bundle import build_and_write_bundle
+
+    eff_pm: Any = pose_manifest
+    if eff_pm is not None and not isinstance(eff_pm, (str, Path, dict)) and not hasattr(eff_pm, "model_dump"):
+        eff_pm = None
+
+    bundle, frames_idx = build_and_write_bundle(
+        out_dir,
+        engine=engine,  # type: ignore[arg-type]
+        pose_manifest=eff_pm,
+        manifest_path=manifest_path,
+    )
+    return {
+        "scene_id": bundle.scene_id,
+        "engine": bundle.engine,
+        "frame_count": frames_idx.frame_count if frames_idx is not None else 0,
+    }

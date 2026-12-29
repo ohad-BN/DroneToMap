@@ -66,6 +66,25 @@ class HeightDriftNotice(BaseModel):
     warning: str = ""
 
 
+class FactoryLensParams(BaseModel):
+    """Factory fisheye model of one lens, in pixels of a ``width x height`` frame (pixel ``i`` centred at ``i``).
+
+    ``theta_d = theta * (1 + k1*theta^2 + ... + k5*theta^10)``, then tangential ``p1, p2`` on the
+    equidistant coordinates (OpenCV order), then ``fx, fy, cx, cy``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fx: FiniteFloat = Field(gt=0.0)
+    fy: FiniteFloat = Field(gt=0.0)
+    cx: FiniteFloat
+    cy: FiniteFloat
+    k: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+    p: tuple[FiniteFloat, FiniteFloat] = (0.0, 0.0)
+
+
 class CameraCalibrationInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,6 +92,8 @@ class CameraCalibrationInfo(BaseModel):
     has_factory_calibration: bool = False
     camd_packet_count: int = Field(default=0, ge=0)
     notes: str = ""
+    top: FactoryLensParams | None = None
+    bottom: FactoryLensParams | None = None
 
 
 class KeyframeEntry(BaseModel):

@@ -16,7 +16,10 @@ import torch
 from d2m.gs.camera import FisheyeCameraSet
 from d2m.gs.cubemap import _available_system_ram_bytes
 from d2m.gs.dataset import FisheyeFrameSample, StreamingFisheyeDataset
+from d2m.gs.pose_refine import build_refined_lens_w2c
 from d2m.osv.drone_mask import compute_static_drone_masks, load_drone_masks, resize_mask
+from d2m.pose.rig import scale_principal_point
+from d2m.pose.rolling_shutter import source_offsets
 
 CROP_NAMES: tuple[str, ...] = (
     "top_up",
@@ -112,7 +115,9 @@ def _lens_intrinsics_for_raw(
     k2 = float(rad_flat[1]) if rad_flat.size > 1 else 0.0
     k3 = float(rad_flat[2]) if rad_flat.size > 2 else 0.0
     k4 = float(rad_flat[3]) if rad_flat.size > 3 else 0.0
-    return float(K[0, 0]) * sx, float(K[0, 2]) * sx, float(K[1, 2]) * sy, k1, k2, k3, k4
+    cx = scale_principal_point(K[0, 2], sx)
+    cy = scale_principal_point(K[1, 2], sy)
+    return float(K[0, 0]) * sx, cx, cy, k1, k2, k3, k4
 
 
 class StreamingSingleLensCropDataset:
@@ -242,7 +247,17 @@ class StreamingSingleLensCropDataset:
         )
         dirs_crop /= np.linalg.norm(dirs_crop, axis=-1, keepdims=True)
 
-        self._maps: list[tuple[np.ndarray, np.ndarray]] = []
+        # Rolling shutter: every keyframe shifts the maps by a smooth offset, computed on a coarse grid.
+        self._rates = (self.cameras.rate_top, self.cameras.rate_bot)
+        self._lens_intr = (intr_top, intr_bot)
+        self._coarse = 33
+        step = (self.width - 1) / (self._coarse - 1)
+        self._coarse_at = (xx / step, yy / step)
+        coarse = np.linspace(0, self.width - 1, self._coarse)
+        cu, cv_ = np.meshgrid(coarse, coarse)
+        self._coarse_dirs = np.stack([(cu - cx_pin) / f_pin, (cv_ - cy_pin) / f_pin, np.ones_like(cu)], axis=-1)
+
+        self._maps: list[tuple[np.ndarray, np.ndarray | None]] = []
         self._crop_masks_np: list[np.ndarray] = []
         self._crop_all_valid: list[bool] = []
         for cid in range(10):
@@ -250,7 +265,14 @@ class StreamingSingleLensCropDataset:
             dirs_lens = dirs_crop @ self._R_crops[cid]
             f_kb, cx_kb, cy_kb, k1, k2, k3, k4 = intr_top if lid == 0 else intr_bot
             u, v, theta = _project_kb4_grid(dirs_lens, f_kb, cx_kb, cy_kb, k1, k2, k3, k4)
-            self._maps.append(cv2.convertMaps(u, v, cv2.CV_16SC2))
+            factory = self.cameras.factory_top if lid == 0 else self.cameras.factory_bot
+            if factory is not None:
+                # Rays past the usable circle are masked below; clamp them to keep the inversion defined.
+                u_raw, v_raw = factory.ideal_to_raw(u, v, w0)
+                usable = theta <= max_th_rad
+                u = np.where(usable, u_raw, -1.0).astype(np.float32)
+                v = np.where(usable, v_raw, -1.0).astype(np.float32)
+            self._maps.append(cv2.convertMaps(u, v, cv2.CV_16SC2) if self._rates[lid] is None else (np.dstack([u, v]), None))
 
             lens_mask_full = m_top_full if lid == 0 else m_bot_full
             in_bounds = (u >= 0.0) & (u <= float(w0 - 1)) & (v >= 0.0) & (v <= float(h0 - 1)) & (theta <= max_th_rad)
@@ -265,13 +287,44 @@ class StreamingSingleLensCropDataset:
         self._nvme_cache_dir: Path | None = Path(nvme_cache_dir).resolve() if nvme_cache_dir is not None else None
         self._nvme_ready: set[tuple[int, int]] = set()
         self._w2c_crops: dict[tuple[int, int], np.ndarray] = {}
+        self._refined_lens_w2c: dict[tuple[int, int], np.ndarray] = {}
         self._dev_static: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         self._dev_masks: dict[str, list[torch.Tensor]] = {}
         self._pinned_rgb_buf: torch.Tensor | None = None
 
+    def use_half_pixel_centres(self) -> None:
+        """Make ``K`` count pixel i as centred at i + 0.5, as gsplat and the native engine do.
+
+        The crops are sampled with pixel i centred at i, so without this the renderer sees every crop half a
+        pixel off. The Python trainer keeps the old ``K``, and its models must be evaluated the same way.
+        """
+        if self.K[0, 2] == (self.width - 1) * 0.5:
+            self.K[:2, 2] += 0.5
+            self._dev_static.clear()
+
+    def set_pose_refinement(self, state: dict[str, Any] | None) -> None:
+        """Serve refined lens poses from now on (keyframes missing from *state* get interpolated corrections)."""
+        self._refined_lens_w2c = (
+            build_refined_lens_w2c(self.cameras, state, interpolate_kfs=list(range(len(self.cameras.frame_idx))))
+            if state is not None
+            else {}
+        )
+        self._w2c_crops.clear()
+
     @property
     def cache_size(self) -> int:
         return len(self._cache)
+
+    def _crop_maps(self, kf_pos: int, cid: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """``cv2.remap`` maps of a crop, as if all rows had been read together with the middle one."""
+        lid = CROP_LENS_IDS[cid]
+        rates = self._rates[lid]
+        if rates is None:
+            return self._maps[cid]
+        offsets = source_offsets(
+            self._coarse_dirs @ self._R_crops[cid], rates[kf_pos], self._lens_intr[lid], self._raw_hw[0], self.cameras.readout_s
+        )
+        return self._maps[cid][0] + cv2.remap(offsets, *self._coarse_at, cv2.INTER_LINEAR), None
 
     def _render_keyframe_crops(self, kf_pos: int) -> list[tuple[int, np.ndarray]]:
         """Thread-safe pure synthesis of 10 single-lens crops (zero cross-lens blending)."""
@@ -295,7 +348,7 @@ class StreamingSingleLensCropDataset:
         out: list[tuple[int, np.ndarray]] = []
         for cid in range(10):
             src = rgb_t if CROP_LENS_IDS[cid] == 0 else rgb_b
-            m1, m2 = self._maps[cid]
+            m1, m2 = self._crop_maps(kf_pos, cid)
             crop_u8 = cv2.remap(
                 src,
                 m1,
@@ -335,6 +388,24 @@ class StreamingSingleLensCropDataset:
                 return arr
         self._synthesize_keyframe_crops(int(kf_pos))
         return self._cache[key]
+
+    def write_train_crops(self, max_workers: int | None = None) -> int:
+        """Write every training crop to the NVMe cache directory; returns how many."""
+        if self._nvme_cache_dir is None:
+            raise ValueError("No nvme_cache_dir to write crops to.")
+        self._nvme_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        def write(kf_pos: int) -> int:
+            crops = self._render_keyframe_crops(kf_pos)
+            for cid, crop_u8 in crops:
+                np.save(self._nvme_crop_path(kf_pos, cid), crop_u8)
+                self._nvme_ready.add((kf_pos, cid))
+            return len(crops)
+
+        kfs = [int(kf) for kf in self.train_kf_positions]
+        workers = max(1, min(int(max_workers or min(8, os.cpu_count() or 4)), len(kfs)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return sum(ex.map(write, kfs))
 
     def preload_train_views(
         self,
@@ -382,27 +453,11 @@ class StreamingSingleLensCropDataset:
             }
 
         if self._nvme_cache_dir is not None:
-            self._nvme_cache_dir.mkdir(parents=True, exist_ok=True)
-            kfs_to_write = [int(kf) for kf in self.train_kf_positions]
-
-            def _write_kf(kf_pos: int) -> int:
-                count = 0
-                for cid, crop_u8 in self._render_keyframe_crops(kf_pos):
-                    p = self._nvme_crop_path(kf_pos, cid)
-                    np.save(p, crop_u8)
-                    count += 1
-                return count
-
-            workers = max(1, min(int(max_workers or min(8, os.cpu_count() or 4)), len(kfs_to_write)))
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                total = sum(ex.map(_write_kf, kfs_to_write))
-            for kf_pos in kfs_to_write:
-                for cid in range(10):
-                    self._nvme_ready.add((kf_pos, cid))
+            total = self.write_train_crops(max_workers)
             return {
                 "mode": "nvme_ring",
                 "preloaded": total,
-                "kfs_synthesized": len(kfs_to_write),
+                "kfs_synthesized": len(self.train_kf_positions),
                 "ram_mb": round((len(self._cache) * bytes_per_view) / (1024 ** 2), 1),
                 "nvme_mb": round((total * bytes_per_view) / (1024 ** 2), 1),
                 "elapsed_s": round(time.perf_counter() - t0, 3),
@@ -430,6 +485,7 @@ class StreamingSingleLensCropDataset:
         device: str | torch.device = "cuda:0",
         *,
         need_depth: bool = False,
+        lens_w2c_override: np.ndarray | None = None,
     ) -> FisheyeFrameSample:
         """Return one unstitched single-lens pinhole crop with exact camera center & drone mask."""
         del need_depth
@@ -453,15 +509,20 @@ class StreamingSingleLensCropDataset:
             rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).mul_(1.0 / 255.0)
 
         wkey = (int(kf_pos), cid)
-        w2c_crop = self._w2c_crops.get(wkey)
+        w2c_crop = self._w2c_crops.get(wkey) if lens_w2c_override is None else None
         if w2c_crop is None:
             lid = CROP_LENS_IDS[cid]
-            w2c_lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
+            w2c_lens = lens_w2c_override
+            if w2c_lens is None:
+                w2c_lens = self._refined_lens_w2c.get((int(kf_pos), lid))
+            if w2c_lens is None:
+                w2c_lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
             r_crop = self._R_crops[cid]
             w2c_crop = np.eye(4, dtype=np.float32)
             w2c_crop[:3, :3] = r_crop @ w2c_lens[:3, :3]
             w2c_crop[:3, 3] = r_crop @ w2c_lens[:3, 3]
-            self._w2c_crops[wkey] = w2c_crop
+            if lens_w2c_override is None:
+                self._w2c_crops[wkey] = w2c_crop
 
         dkey = str(dev)
         static = self._dev_static.get(dkey)

@@ -22,9 +22,11 @@ from d2m.blindspots.regularizers import (
     masked_depth_loss,
 )
 from d2m.blindspots.visdom import compute_gaussian_visibility, prune_visdom_floaters
+from d2m.gs.bilagrid import BilateralGridAppearance, select_auto_bilagrid_shape
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel, init_gaussians_from_landmarks, init_gaussians_hybrid
 from d2m.gs.rasterizer import masked_photometric_loss, psnr_metric, render_fisheye
+from d2m.gs.skybox import DirectionalSkybox, estimate_sky_init_rgb
 from d2m.gs.temporal import seed_gaussians_from_frame
 from d2m.vram import VRAMTracker, release_cuda_cache
 
@@ -64,6 +66,7 @@ class TrainConfig:
     visdom_min_views: int = 0
     visdom_prune_at_frac: float = 0.5
     pose_refine_lr: float = 0.0
+    persist_pose_refine: bool = True
     with_ut: bool = False
     init_mode: str = "hybrid"
     sky_shell_points: int = 2_000
@@ -77,8 +80,24 @@ class TrainConfig:
     exposure_comp: bool = False
     exp_anchor_weight: float = 0.05
     exp_offdiag_weight: float = 1.0
+    appearance_mode: str | None = None
+    bilagrid_shape: str = "auto"
+    bilagrid_lr: float = 2e-3
+    bilagrid_tv_weight: float = 10.0
+    bilagrid_anchor_weight: float = 0.05
+    skybox: bool = False
+    skybox_res: int = 64
+    skybox_lr: float = 1e-2
+    skybox_tv_weight: float = 0.05
     importance_sampling: bool = False
     sky_weight: float = 0.25
+    strategy: str = "default"
+    mcmc_noise_lr: float = 5e5
+    mcmc_opacity_reg: float = 0.01
+    mcmc_scale_reg: float = 0.01
+    rate_boost: float = 1.0
+    rate_boost_steps: int = 0
+    schedule_scale: float = 1.0
     vram_limit_mb: float = 7200.0
     seed: int = 42
 
@@ -112,6 +131,14 @@ class TrainResult:
     peak_vram_mb: float
     visdom_pruned_count: int = 0
     exposure_state: dict[str, Any] | None = None
+    pose_state: dict[str, Any] | None = None
+    skybox_state: dict[str, Any] | None = None
+    bilagrid_state: dict[str, Any] | None = None
+    strategy: str = "default"
+    mcmc_relocated_total: int = 0
+    mcmc_added_total: int = 0
+    rate_boost: float = 1.0
+    schedule_scale: float = 1.0
 
 
 def build_optimizers(
@@ -146,6 +173,43 @@ def build_optimizers(
         name: torch.optim.Adam([param], lr=lrs[name], eps=1e-15)
         for name, param in params.items()
     }
+
+
+def compute_rate_boost_multiplier(
+    step: int,
+    rate_boost: float,
+    rate_boost_steps: int,
+) -> float:
+    """Return LR multiplier for fast-schedule ``rate_boost`` with linear cooldown."""
+    b = float(rate_boost)
+    hold = int(rate_boost_steps)
+    if b <= 1.0 or hold <= 0:
+        return 1.0
+    if step < hold:
+        return b
+    if step < 2 * hold:
+        t = float(step - hold) / float(hold)
+        return b + (1.0 - b) * t
+    return 1.0
+
+
+class TrackedMCMCStrategy(MCMCStrategy):
+    """``MCMCStrategy`` subclass tracking relocated and newly added Gaussian counts."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.relocated_total: int = 0
+        self.added_total: int = 0
+
+    def _relocate_gs(self, params: Any, optimizers: Any, binoms: Any) -> int:
+        n = int(super()._relocate_gs(params, optimizers, binoms))
+        self.relocated_total += n
+        return n
+
+    def _add_new_gs(self, params: Any, optimizers: Any, binoms: Any) -> int:
+        n = int(super()._add_new_gs(params, optimizers, binoms))
+        self.added_total += n
+        return n
 
 
 class TrackedDefaultStrategy(DefaultStrategy):
@@ -325,6 +389,11 @@ class TemporalFisheyeGSTrainer:
         exp_params: tuple[torch.Tensor, torch.Tensor] | None = None,
         exp_all_params: tuple[torch.Tensor, torch.Tensor] | None = None,
         exp_opt: torch.optim.Optimizer | None = None,
+        skybox: DirectionalSkybox | None = None,
+        skybox_opt: torch.optim.Optimizer | None = None,
+        bilagrid: BilateralGridAppearance | None = None,
+        bg_key_idx: int | None = None,
+        bg_opt: torch.optim.Optimizer | None = None,
         compute_metrics: bool = True,
     ) -> tuple[float, float, int]:
         quats = params["quats"] / torch.clamp(torch.linalg.norm(params["quats"], dim=-1, keepdim=True), min=1e-8)
@@ -364,8 +433,71 @@ class TemporalFisheyeGSTrainer:
         if strategy is not None and state is not None:
             strategy.step_pre_backward(params, optimizers, state, step, meta)
 
+        sky_reg: torch.Tensor | None = None
         exp_reg: torch.Tensor | None = None
-        if exp_params is not None:
+        used_fused_sb = False
+        if skybox is not None and pred_rgb.is_cuda and pred_rgb.dtype == torch.float32:
+            from d2m.cuda_ops import fused_sky_bilagrid, load_cuda_ops
+
+            if load_cuda_ops() is not None:
+                h_img, w_img = int(sample.rgb.shape[0]), int(sample.rgb.shape[1])
+                rays_cam = skybox.compute_camera_rays_cam(
+                    sample.K, w_img, h_img,
+                    camera_model=cam_model, radial_coeffs=sample.radial,
+                    device=pred_rgb.device,
+                )
+                r_w2c = eff_viewmat[0, :3, :3] if eff_viewmat.ndim == 3 else eff_viewmat[:3, :3]
+                bg_slice = (
+                    bilagrid.grids[int(bg_key_idx)]
+                    if (bilagrid is not None and bg_key_idx is not None)
+                    else None
+                )
+                pred_rgb = fused_sky_bilagrid(
+                    pred_rgb, pred_alpha, rays_cam, r_w2c,
+                    skybox.faces_rgb, bg_slice,
+                    horizon_mask=True,
+                )
+                used_fused_sb = True
+                if skybox_opt is not None and float(self.config.skybox_tv_weight) > 0.0:
+                    sky_reg = float(self.config.skybox_tv_weight) * skybox.tv_loss()
+                if bilagrid is not None and bg_key_idx is not None and bg_opt is not None:
+                    tv_w = float(self.config.bilagrid_tv_weight)
+                    anc_w = float(self.config.bilagrid_anchor_weight)
+                    reg_terms: list[torch.Tensor] = []
+                    if tv_w > 0.0:
+                        reg_terms.append(tv_w * bilagrid.tv_loss(bg_key_idx))
+                    if anc_w > 0.0:
+                        reg_terms.append(anc_w * bilagrid.identity_anchor_loss(bg_key_idx))
+                    if reg_terms:
+                        exp_reg = sum(reg_terms)
+
+        if not used_fused_sb and skybox is not None:
+            sky_rgb = skybox.sample_view(
+                eff_viewmat,
+                sample.K,
+                int(sample.rgb.shape[1]),
+                int(sample.rgb.shape[0]),
+                camera_model=cam_model,
+                radial_coeffs=sample.radial,
+                horizon_mask=True,
+            )
+            pred_rgb = pred_rgb + (1.0 - pred_alpha).unsqueeze(-1) * sky_rgb
+            if skybox_opt is not None and float(self.config.skybox_tv_weight) > 0.0:
+                sky_reg = float(self.config.skybox_tv_weight) * skybox.tv_loss()
+
+        if not used_fused_sb and bilagrid is not None and bg_key_idx is not None:
+            pred_rgb = bilagrid(pred_rgb, bg_key_idx)
+            if bg_opt is not None:
+                tv_w = float(self.config.bilagrid_tv_weight)
+                anc_w = float(self.config.bilagrid_anchor_weight)
+                reg_terms = []
+                if tv_w > 0.0:
+                    reg_terms.append(tv_w * bilagrid.tv_loss(bg_key_idx))
+                if anc_w > 0.0:
+                    reg_terms.append(anc_w * bilagrid.identity_anchor_loss(bg_key_idx))
+                if reg_terms:
+                    exp_reg = sum(reg_terms)
+        elif not used_fused_sb and exp_params is not None:
             exp_a, exp_b = exp_params
             pred_rgb = torch.einsum("hwc,dc->hwd", pred_rgb, exp_a) + exp_b
             if exp_opt is not None:
@@ -392,12 +524,18 @@ class TemporalFisheyeGSTrainer:
             all_valid=bool(getattr(sample, "all_valid_mask", False)),
         )
         loss = photo_loss
+        if sky_reg is not None:
+            loss = loss + sky_reg
         if exp_reg is not None:
             loss = loss + exp_reg
         if self.config.lambda_scale_reg > 0.0:
             loss = loss + self.config.lambda_scale_reg * F.relu(scales_lin - 0.25).mean()
         if isinstance(strategy, MCMCStrategy):
-            loss = loss + 0.005 * opacities.mean() + 0.005 * scales_lin.mean()
+            loss = (
+                loss
+                + float(self.config.mcmc_opacity_reg) * opacities.mean()
+                + float(self.config.mcmc_scale_reg) * scales_lin.mean()
+            )
         if apply_tier1_reg:
             if (
                 self.config.lambda_depth > 0.0
@@ -423,8 +561,14 @@ class TemporalFisheyeGSTrainer:
             raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
 
         loss.backward()
+        use_masked_mcmc = False
+        if isinstance(strategy, MCMCStrategy) and params["means"].is_cuda:
+            from d2m.cuda_ops import load_cuda_ops, masked_adam_step
+
+            use_masked_mcmc = load_cuda_ops() is not None
+
         vis_mask: torch.Tensor | None = None
-        if any(isinstance(opt, SelectiveAdam) for opt in optimizers.values()):
+        if use_masked_mcmc or any(isinstance(opt, SelectiveAdam) for opt in optimizers.values()):
             n_gs = params["means"].shape[0]
             if "gaussian_ids" in meta:
                 vis_mask = torch.zeros(n_gs, dtype=torch.bool, device=params["means"].device)
@@ -437,6 +581,26 @@ class TemporalFisheyeGSTrainer:
         for opt in optimizers.values():
             if isinstance(opt, SelectiveAdam):
                 opt.step(visibility=vis_mask)
+            elif use_masked_mcmc and vis_mask is not None:
+                with torch.no_grad():
+                    for group in opt.param_groups:
+                        lr_g = float(group["lr"])
+                        b1, b2 = group["betas"]
+                        eps_g = float(group["eps"])
+                        for p in group["params"]:
+                            if p.grad is None:
+                                continue
+                            st = opt.state[p]
+                            if not st:
+                                st["step"] = torch.tensor(0.0, device=p.device, dtype=torch.float32)
+                                st["exp_avg"] = torch.zeros_like(p, memory_format=torch.contiguous_format)
+                                st["exp_avg_sq"] = torch.zeros_like(p, memory_format=torch.contiguous_format)
+                            st["step"] += 1.0
+                            step_i = int(st["step"].item())
+                            masked_adam_step(
+                                p, p.grad, st["exp_avg"], st["exp_avg_sq"], vis_mask,
+                                lr=lr_g, beta1=float(b1), beta2=float(b2), eps=eps_g, step_t=step_i,
+                            )
             else:
                 opt.step()
             opt.zero_grad(set_to_none=True)
@@ -446,6 +610,12 @@ class TemporalFisheyeGSTrainer:
         if exp_opt is not None:
             exp_opt.step()
             exp_opt.zero_grad(set_to_none=True)
+        if skybox_opt is not None:
+            skybox_opt.step()
+            skybox_opt.zero_grad(set_to_none=True)
+        if bg_opt is not None:
+            bg_opt.step()
+            bg_opt.zero_grad(set_to_none=True)
 
         visdom_pruned_step = 0
         if strategy is not None and state is not None:
@@ -727,25 +897,37 @@ class TemporalFisheyeGSTrainer:
                 del optimizers
                 release_cuda_cache()
 
-            # --- Stage 2: Global Polish + Dual Strategy (MCMC for 3DGUT, Default for EWA/Pinhole) ---
+            # --- Stage 2: Global Polish + Dual Strategy (MCMC or Default) ---
+            use_mcmc = bool(cfg.with_ut or str(cfg.strategy).lower() == "mcmc")
+            eff_sched = min(max(float(cfg.schedule_scale), 0.1), 1.0)
+            eff_refine_start = max(50, int(round(cfg.refine_start_iter * eff_sched))) if eff_sched < 1.0 else int(cfg.refine_start_iter)
+            eff_refine_every = max(25, int(round(cfg.refine_every * eff_sched))) if eff_sched < 1.0 else int(cfg.refine_every)
+            eff_sh_ramp = max(100, int(round(cfg.sh_ramp_every * eff_sched))) if eff_sched < 1.0 else int(cfg.sh_ramp_every)
+
+            eff_sel_adam = bool(cfg.use_selective_adam)
+            if use_mcmc and eff_sel_adam:
+                eff_sel_adam = False
+                print("[M4] strategy=mcmc: using fused Adam for safe relocation optimizer state.", flush=True)
+
             params = model.to_param_dict()
             optimizers = build_optimizers(
                 params,
                 scene_scale=r_scene,
-                use_selective_adam=cfg.use_selective_adam,
+                use_selective_adam=eff_sel_adam,
                 consistent_scale=cfg.consistent_scene_scale,
             )
-            lr_means_init = float(optimizers["means"].param_groups[0]["lr"])
+            base_lrs = {name: float(opt.param_groups[0]["lr"]) for name, opt in optimizers.items()}
+            lr_means_init = base_lrs["means"]
             lr_means_final = lr_means_init * 0.01
             strategy_scale = r_scene if cfg.consistent_scene_scale else min(scene_scale, 10.0)
             strategy: TrackedDefaultStrategy | MCMCStrategy
-            if cfg.with_ut:
-                strategy = MCMCStrategy(
+            if use_mcmc:
+                strategy = TrackedMCMCStrategy(
                     cap_max=cfg.max_gaussians,
-                    noise_lr=5e5 / max(strategy_scale, 1.0),
-                    refine_start_iter=cfg.refine_start_iter,
+                    noise_lr=float(cfg.mcmc_noise_lr) / max(strategy_scale, 1.0),
+                    refine_start_iter=eff_refine_start,
                     refine_stop_iter=refine_stop,
-                    refine_every=cfg.refine_every,
+                    refine_every=eff_refine_every,
                     min_opacity=cfg.prune_opa,
                     verbose=False,
                 )
@@ -761,9 +943,9 @@ class TemporalFisheyeGSTrainer:
                     prune_opa=cfg.prune_opa,
                     grow_grad2d=cfg.grow_grad2d,
                     refine_scale2d_stop_iter=r2d_stop,
-                    refine_start_iter=cfg.refine_start_iter,
+                    refine_start_iter=eff_refine_start,
                     refine_stop_iter=refine_stop,
-                    refine_every=cfg.refine_every,
+                    refine_every=eff_refine_every,
                     reset_every=cfg.reset_every,
                     pause_refine_after_reset=cfg.pause_refine_after_reset,
                     absgrad=cfg.absgrad,
@@ -800,7 +982,8 @@ class TemporalFisheyeGSTrainer:
                 if (is_single_lens_10 and hasattr(dataset, "_R_crops"))
                 else None
             )
-            pose_start_step = max(cfg.refine_start_iter, 2000) if stage2_iters > 2500 else cfg.refine_start_iter
+            raw_pose_start = max(cfg.refine_start_iter, 2000) if stage2_iters > 2500 else cfg.refine_start_iter
+            pose_start_step = max(eff_refine_start, int(round(raw_pose_start * eff_sched))) if eff_sched < 1.0 else raw_pose_start
             if pose_lr_init > 0.0:
                 if is_single_lens_10:
                     phys_keys = sorted({(int(kf), 0 if int(cid) < 5 else 1) for kf, cid in train_views})
@@ -827,7 +1010,40 @@ class TemporalFisheyeGSTrainer:
                     return (int(kf), int(v_id))
                 return (int(kf), 0)
 
-            if cfg.exposure_comp:
+            eff_app_mode = (
+                str(cfg.appearance_mode).strip().lower()
+                if cfg.appearance_mode is not None
+                else ("affine" if cfg.exposure_comp else "none")
+            )
+            skybox_mod: DirectionalSkybox | None = None
+            skybox_opt: torch.optim.Optimizer | None = None
+            if cfg.skybox:
+                init_sky_rgb = estimate_sky_init_rgb(dataset)
+                skybox_mod = DirectionalSkybox(res=int(cfg.skybox_res), init_rgb=init_sky_rgb).to(self.device)
+                skybox_opt = torch.optim.Adam([skybox_mod.logits], lr=float(cfg.skybox_lr), eps=1e-15)
+                print(
+                    f"[M2.2] Skybox ON: 6x{skybox_mod.res}x{skybox_mod.res} ENU cubemap "
+                    f"(init_rgb=({init_sky_rgb[0]:.2f},{init_sky_rgb[1]:.2f},{init_sky_rgb[2]:.2f}), "
+                    f"tv={cfg.skybox_tv_weight})",
+                    flush=True,
+                )
+
+            bilagrid_mod: BilateralGridAppearance | None = None
+            bg_opt: torch.optim.Optimizer | None = None
+            bg_key_idx_map: dict[tuple[int, int], int] = {}
+            if eff_app_mode == "bilagrid":
+                unique_bg_keys = sorted({(int(kf), int(v)) for kf, v in train_views})
+                bg_key_idx_map = {k: i for i, k in enumerate(unique_bg_keys)}
+                bg_shape = select_auto_bilagrid_shape(len(unique_bg_keys), cfg.bilagrid_shape)
+                bilagrid_mod = BilateralGridAppearance(len(unique_bg_keys), shape=bg_shape).to(self.device)
+                bg_opt = torch.optim.Adam([bilagrid_mod.grids], lr=float(cfg.bilagrid_lr), eps=1e-15)
+                bg_mb = (bilagrid_mod.grids.numel() * 4) / (1024 ** 2)
+                print(
+                    f"[M2.2] Bilagrid ON: {len(unique_bg_keys)} views x {bg_shape[0]}x{bg_shape[1]}x{bg_shape[2]} "
+                    f"({bg_mb:.1f} MB params, tv={cfg.bilagrid_tv_weight}, anchor={cfg.bilagrid_anchor_weight})",
+                    flush=True,
+                )
+            elif eff_app_mode == "affine":
                 unique_exp_keys = sorted({_exp_key(kf, v) for kf, v in train_views})
                 exp_key_idx = {ek: i for i, ek in enumerate(unique_exp_keys)}
                 exp_a_param = nn.Parameter(
@@ -848,9 +1064,17 @@ class TemporalFisheyeGSTrainer:
                 sampling_cdf[-1] = 1.0
 
             for step in range(stage2_iters):
-                active_sh = min(cfg.sh_degree, step // max(1, cfg.sh_ramp_every))
+                active_sh = min(cfg.sh_degree, step // max(1, eff_sh_ramp))
                 lr_t = lr_means_init * ((lr_means_final / lr_means_init) ** (step / denom))
                 optimizers["means"].param_groups[0]["lr"] = lr_t
+                if float(cfg.rate_boost) > 1.0 and int(cfg.rate_boost_steps) > 0:
+                    rb = compute_rate_boost_multiplier(step, cfg.rate_boost, cfg.rate_boost_steps)
+                    rb2 = rb * rb
+                    optimizers["scales"].param_groups[0]["lr"] = base_lrs["scales"] * rb
+                    optimizers["quats"].param_groups[0]["lr"] = base_lrs["quats"] * rb
+                    optimizers["sh0"].param_groups[0]["lr"] = base_lrs["sh0"] * rb
+                    optimizers["shN"].param_groups[0]["lr"] = base_lrs["shN"] * rb
+                    optimizers["opacities"].param_groups[0]["lr"] = base_lrs["opacities"] * rb2
                 if pose_opt is not None:
                     p_lr = pose_lr_init * (0.1 ** (step / denom))
                     pose_opt.param_groups[0]["lr"] = p_lr
@@ -922,6 +1146,15 @@ class TemporalFisheyeGSTrainer:
                         else None
                     ),
                     exp_opt=exp_opt if e_pair is not None else None,
+                    skybox=skybox_mod,
+                    skybox_opt=skybox_opt,
+                    bilagrid=bilagrid_mod,
+                    bg_key_idx=(
+                        bg_key_idx_map[(int(v_kf), int(v_lens))]
+                        if bilagrid_mod is not None
+                        else None
+                    ),
+                    bg_opt=bg_opt,
                     compute_metrics=need_m,
                 )
                 visdom_pruned_total += vp_step
@@ -930,12 +1163,18 @@ class TemporalFisheyeGSTrainer:
                     if step >= stage2_iters - tail_window:
                         psnrs_tail.append(psnr_v)
                 if (step + 1) % 1000 == 0 or (step + 1) == stage2_iters:
-                    resets_now = int(getattr(strategy, "opacity_resets_fired", 0))
+                    if isinstance(strategy, MCMCStrategy):
+                        strat_tag = (
+                            f"reloc={int(getattr(strategy, 'relocated_total', 0))} | "
+                            f"added={int(getattr(strategy, 'added_total', 0))}"
+                        )
+                    else:
+                        strat_tag = f"resets={int(getattr(strategy, 'opacity_resets_fired', 0))}"
                     print(
                         f"[M4] Stage 2 step {step + 1}/{stage2_iters} | "
                         f"GS={params['means'].shape[0]} | SH={active_sh} | "
                         f"loss={loss_v:.4f} | psnr={psnr_v:.2f} dB | "
-                        f"resets={resets_now} | "
+                        f"{strat_tag} | "
                         f"elapsed={time.perf_counter() - t0:.1f}s",
                         flush=True,
                     )
@@ -943,6 +1182,8 @@ class TemporalFisheyeGSTrainer:
             model.sync_from_param_dict(params)
             _assert_finite_model(model)
             opacity_resets_fired = int(getattr(strategy, "opacity_resets_fired", 0))
+            mcmc_reloc_total = int(getattr(strategy, "relocated_total", 0))
+            mcmc_added_total = int(getattr(strategy, "added_total", 0))
             exposure_state_out: dict[str, Any] | None = None
             if exp_a_param is not None and exp_b_param is not None:
                 exposure_state_out = {
@@ -952,7 +1193,19 @@ class TemporalFisheyeGSTrainer:
                     "is_single_lens_10": is_single_lens_10,
                     "camera_model": exp_cam_model,
                 }
-            del optimizers, state
+            pose_state_out: dict[str, Any] | None = None
+            if pose_deltas_param is not None and is_single_lens_10 and cfg.persist_pose_refine:
+                pose_state_out = {
+                    "key_to_idx": dict(key_to_i),
+                    "deltas": pose_deltas_param.detach().cpu().clone(),
+                }
+            skybox_state_out = skybox_mod.to_state() if skybox_mod is not None else None
+            bilagrid_state_out = (
+                bilagrid_mod.to_state(key_to_idx=bg_key_idx_map)
+                if bilagrid_mod is not None
+                else None
+            )
+            del optimizers, state, skybox_opt, bg_opt
             release_cuda_cache()
 
         train_time_s = round(time.perf_counter() - t0, 3)
@@ -978,6 +1231,14 @@ class TemporalFisheyeGSTrainer:
             peak_vram_mb=round(float(tracker.peak_allocated_mb), 2),
             visdom_pruned_count=visdom_pruned_total,
             exposure_state=exposure_state_out,
+            pose_state=pose_state_out,
+            skybox_state=skybox_state_out,
+            bilagrid_state=bilagrid_state_out,
+            strategy="mcmc" if use_mcmc else "default",
+            mcmc_relocated_total=mcmc_reloc_total,
+            mcmc_added_total=mcmc_added_total,
+            rate_boost=float(cfg.rate_boost),
+            schedule_scale=float(cfg.schedule_scale),
         )
 
     def polish_model(
@@ -988,6 +1249,9 @@ class TemporalFisheyeGSTrainer:
         iters: int = 1500,
         lambda_aniso: float = 0.003,
         exposure_state: dict[str, Any] | None = None,
+        skybox_state: dict[str, Any] | None = None,
+        bilagrid_state: dict[str, Any] | None = None,
+        importance_sampling: bool = False,
     ) -> TrainResult:
         """Short fixed-count polish pass (no densify/reset) to seal micro-gaps after pruning."""
         cfg = self.config
@@ -1056,12 +1320,37 @@ class TemporalFisheyeGSTrainer:
                         return None
                     return (exp_a_pol[idx], exp_b_pol[idx])
 
+                pol_skybox: DirectionalSkybox | None = None
+                if skybox_state is not None:
+                    pol_skybox = DirectionalSkybox.from_state(skybox_state, device=self.device)
+                    pol_skybox.logits.requires_grad_(False)
+                pol_bilagrid: BilateralGridAppearance | None = None
+                pol_bg_idx: dict[tuple[int, int], int] = {}
+                if bilagrid_state is not None:
+                    pol_bilagrid = BilateralGridAppearance.from_state(bilagrid_state, device=self.device)
+                    pol_bilagrid.grids.requires_grad_(False)
+                    pol_bg_idx = dict(bilagrid_state.get("key_to_idx", {}))
+
+                pol_sampling_cdf: list[float] | None = None
+                if importance_sampling and len(train_views) > 1:
+                    w_probs = compute_view_sampling_weights(
+                        dataset, train_views, sky_weight=cfg.sky_weight
+                    )
+                    pol_sampling_cdf = np.cumsum(w_probs).tolist()
+                    pol_sampling_cdf[-1] = 1.0
+
                 lr_init = 2e-5 * r_scene
                 lr_final = 2e-6 * r_scene
                 for step in range(n_iters):
                     lr_t = lr_init * ((lr_final / lr_init) ** (step / denom))
                     optimizers["means"].param_groups[0]["lr"] = lr_t
-                    v_kf, v_lens = rng.choice(train_views)
+                    if pol_sampling_cdf is not None:
+                        v_idx = bisect.bisect_left(pol_sampling_cdf, rng.random())
+                        if v_idx >= len(train_views):
+                            v_idx = len(train_views) - 1
+                        v_kf, v_lens = train_views[v_idx]
+                    else:
+                        v_kf, v_lens = rng.choice(train_views)
                     sample = (
                         dataset.get_view(v_kf, v_lens, device=self.device, need_depth=False)
                         if is_streaming
@@ -1084,6 +1373,15 @@ class TemporalFisheyeGSTrainer:
                         apply_tier1_reg=(cfg.lambda_aniso > 0.0),
                         exp_params=_pol_exp_pair(v_kf, v_lens),
                         exp_opt=None,
+                        skybox=pol_skybox,
+                        skybox_opt=None,
+                        bilagrid=pol_bilagrid,
+                        bg_key_idx=(
+                            pol_bg_idx.get((int(v_kf), int(v_lens)))
+                            if pol_bilagrid is not None
+                            else None
+                        ),
+                        bg_opt=None,
                         compute_metrics=need_m,
                     )
                     if need_m:

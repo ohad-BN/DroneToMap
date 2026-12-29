@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from d2m.pose.factory_lens import FactoryLens
 from d2m.pose.rig import active_circle_mask
 from d2m.pose.schema import load_pose_manifest
 
@@ -28,6 +29,13 @@ class FisheyeCameraSet:
     K_bot: np.ndarray | None = None          # [3, 3] float32 independent bottom lens
     radial_top: np.ndarray | None = None     # [4] float32 (k1, k2, k3, k4)
     radial_bot: np.ndarray | None = None     # [4] float32 (k1, k2, k3, k4)
+    # Exact raw-pixel models; without them K_* / radial_* describe the raw frames directly.
+    factory_top: FactoryLens | None = None
+    factory_bot: FactoryLens | None = None
+    # Poses are those of the middle row; set when the pose solve corrected for the rolling shutter.
+    rate_top: np.ndarray | None = None       # [N, 3] rad/s in camera axes
+    rate_bot: np.ndarray | None = None       # [N, 3]
+    readout_s: float = 0.0
 
     def __post_init__(self) -> None:
         if self.K_top is None:
@@ -76,6 +84,14 @@ def load_fisheye_cameras(poses_json: Path | str, *, cameras_npz: Path | str | No
     )
     radial_bot = np.array([intr_bot.k1, intr_bot.k2, intr_bot.k3, intr_bot.k4], dtype=np.float32)
 
+    rates: dict[str, np.ndarray | float] = {}
+    if "rate_body" in cam_data:
+        rate = cam_data["rate_body"]
+        rates = {
+            "rate_top": rate @ np.array(pm.top_extrinsic.R_cam_from_body_3x3).T,
+            "rate_bot": rate @ np.array(pm.bottom_extrinsic.R_cam_from_body_3x3).T,
+            "readout_s": float(cam_data["readout_s"]),
+        }
     return FisheyeCameraSet(
         frame_idx=cam_data["frame_idx"].astype(np.int32),
         w2c_top=cam_data["w2c_top"].astype(np.float32),
@@ -90,4 +106,7 @@ def load_fisheye_cameras(poses_json: Path | str, *, cameras_npz: Path | str | No
         K_bot=K_bot,
         radial_top=radial_top,
         radial_bot=radial_bot,
+        factory_top=FactoryLens(intr_top.factory) if intr_top.factory is not None else None,
+        factory_bot=FactoryLens(intr_bot.factory) if intr_bot.factory is not None else None,
+        **rates,  # type: ignore[arg-type]
     )

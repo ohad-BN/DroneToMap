@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 import cv2  # type: ignore
 import numpy as np
 import torch
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
-from d2m.pose.rig import active_circle_mask, unproject_kb
+from d2m.pose.factory_lens import FactoryLens
+from d2m.pose.rig import active_circle_mask, scale_principal_point, unproject_kb
 
 
 @dataclass
@@ -91,34 +96,33 @@ def extract_rootsift(
     return uv, bearings, desc_root
 
 
+def _best_two(desc_i: torch.Tensor, desc_j: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Nearest neighbour and squared distances of the nearest two, from i to j and from j to i."""
+    d2 = (desc_i * desc_i).sum(1)[:, None] + (desc_j * desc_j).sum(1)[None] - 2.0 * (desc_i @ desc_j.T)
+    ij, ji = d2.topk(2, dim=1, largest=False), d2.topk(2, dim=0, largest=False)
+    return ij.indices[:, 0], ij.values, ji.indices[0], ji.values.T
+
+
 def match_features_mutual(
-    desc_i: np.ndarray,
-    desc_j: np.ndarray,
+    desc_i: np.ndarray | torch.Tensor,
+    desc_j: np.ndarray | torch.Tensor,
     *,
     ratio: float = 0.75,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Lowe ratio test + mutual cross-check matching on RootSIFT descriptors."""
+    """Lowe ratio test + mutual cross-check matching on RootSIFT descriptors.
+
+    Tensors are matched on the device they live on.
+    """
     if len(desc_i) < 2 or len(desc_j) < 2:
         return np.zeros((0,), dtype=np.int32), np.zeros((0,), dtype=np.int32)
-
-    matcher = cv2.BFMatcher(cv2.NORM_L2)
-    knn_ij = matcher.knnMatch(desc_i, desc_j, k=2)
-    best_ij: dict[int, int] = {}
-    for pair in knn_ij:
-        if len(pair) == 2 and pair[0].distance < ratio * pair[1].distance:
-            best_ij[pair[0].queryIdx] = pair[0].trainIdx
-
-    knn_ji = matcher.knnMatch(desc_j, desc_i, k=2)
-    idx_i: list[int] = []
-    idx_j: list[int] = []
-    for pair in knn_ji:
-        if len(pair) == 2 and pair[0].distance < ratio * pair[1].distance:
-            q_j, t_i = pair[0].queryIdx, pair[0].trainIdx
-            if best_ij.get(t_i) == q_j:
-                idx_i.append(t_i)
-                idx_j.append(q_j)
-
-    return np.asarray(idx_i, dtype=np.int32), np.asarray(idx_j, dtype=np.int32)
+    ti, tj = torch.as_tensor(desc_i), torch.as_tensor(desc_j)
+    nn_ij, d_ij, nn_ji, d_ji = _best_two(ti, tj)
+    ok_i = d_ij[:, 0] < ratio * ratio * d_ij[:, 1]
+    ok_j = d_ji[:, 0] < ratio * ratio * d_ji[:, 1]
+    j = torch.arange(len(tj), device=tj.device)
+    keep = ok_j & ok_i[nn_ji] & (nn_ij[nn_ji] == j)
+    pairs = torch.stack([nn_ji[keep], j[keep]]).cpu().numpy().astype(np.int32)
+    return pairs[0], pairs[1]
 
 
 def _skew(v: np.ndarray) -> np.ndarray:
@@ -211,67 +215,50 @@ def find_loop_closure_candidates(
     return [(i, j) for _d, i, j in candidates[:max_candidates]]
 
 
-class _UnionFind:
-    def __init__(self) -> None:
-        self.parent: dict[tuple[int, int, int], tuple[int, int, int]] = {}
-
-    def find(self, x: tuple[int, int, int]) -> tuple[int, int, int]:
-        if x not in self.parent:
-            self.parent[x] = x
-            return x
-        while self.parent[x] != x:
-            self.parent[x] = self.parent[self.parent[x]]
-            x = self.parent[x]
-        return x
-
-    def union(self, a: tuple[int, int, int], b: tuple[int, int, int]) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            self.parent[rb] = ra
-
-
 def build_multiview_tracks(
     edges: list[PairwiseEdge],
     *,
     min_track_len: int = 2,
 ) -> list[list[tuple[int, int, float, float]]]:
-    """Merge pairwise inlier matches into multi-view tracks via Union-Find.
+    """Merge pairwise inlier matches into multi-view tracks (connected components of the match graph).
 
     Returns list of tracks, each a list of ``(kf_pos, lens_id, u, v)``.
     Drops tracks containing duplicate observations from the same ``(kf_pos, lens_id)``.
     """
-    uf = _UnionFind()
-    node_uv: dict[tuple[int, int, int], tuple[float, float]] = {}
-
+    edges = [e for e in edges if len(e.inlier_kp_i)]
+    if not edges:
+        return []
+    stride = 1 + max(int(max(e.inlier_kp_i.max(), e.inlier_kp_j.max())) for e in edges)
+    # Interleave both ends of every match so that nodes are numbered by first appearance.
+    keys, uvs = [], []
     for e in edges:
-        for ki, kj, uvi, uvj in zip(e.inlier_kp_i, e.inlier_kp_j, e.uv_i, e.uv_j):
-            na = (int(e.kf_i), int(e.lens_id), int(ki))
-            nb = (int(e.kf_j), int(e.lens_id), int(kj))
-            node_uv[na] = (float(uvi[0]), float(uvi[1]))
-            node_uv[nb] = (float(uvj[0]), float(uvj[1]))
-            uf.union(na, nb)
+        ends = [(2 * kf + e.lens_id) * stride + np.asarray(kp, dtype=np.int64) for kf, kp in ((e.kf_i, e.inlier_kp_i), (e.kf_j, e.inlier_kp_j))]
+        keys.append(np.stack(ends, axis=1).ravel())
+        uvs.append(np.stack([e.uv_i, e.uv_j], axis=1).reshape(-1, 2))
+    key = np.concatenate(keys)
+    node_key, first, inverse = np.unique(key, return_index=True, return_inverse=True)
+    n = len(node_key)
+    graph = coo_matrix((np.ones(len(key) // 2, dtype=np.int8), (inverse[::2], inverse[1::2])), shape=(n, n))
+    n_tracks, label = connected_components(graph, directed=False)
 
-    groups: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
-    for node in node_uv:
-        root = uf.find(node)
-        groups.setdefault(root, []).append(node)
+    cam, uv = node_key // stride, np.concatenate(uvs)[first]
+    track_first = np.full(n_tracks, len(key), dtype=np.int64)
+    np.minimum.at(track_first, label, first)
+    order = np.lexsort((first, track_first[label]))
+    label, cam, uv = label[order], cam[order], uv[order].astype(np.float64)
+    start = np.flatnonzero(np.r_[True, label[1:] != label[:-1]])
+    end = np.r_[start[1:], n]
+    by_cam = np.lexsort((cam, label))
+    same = (label[by_cam][1:] == label[by_cam][:-1]) & (cam[by_cam][1:] == cam[by_cam][:-1])
+    collides = np.zeros(n_tracks, dtype=bool)
+    collides[label[by_cam][1:][same]] = True
 
-    tracks: list[list[tuple[int, int, float, float]]] = []
-    for nodes in groups.values():
-        seen_cam: set[tuple[int, int]] = set()
-        collision = False
-        obs: list[tuple[int, int, float, float]] = []
-        for kf_pos, lens_id, kp_idx in nodes:
-            cam_key = (kf_pos, lens_id)
-            if cam_key in seen_cam:
-                collision = True
-                break
-            seen_cam.add(cam_key)
-            u, v = node_uv[(kf_pos, lens_id, kp_idx)]
-            obs.append((kf_pos, lens_id, u, v))
-        if not collision and len(obs) >= min_track_len:
-            tracks.append(obs)
-    return tracks
+    obs = list(zip((cam // 2).tolist(), (cam % 2).tolist(), uv[:, 0].tolist(), uv[:, 1].tolist()))
+    return [
+        obs[a:b]
+        for a, b, bad in zip(start.tolist(), end.tolist(), collides[label[start]].tolist())
+        if not bad and b - a >= min_track_len
+    ]
 
 
 def select_stratified_tracks(
@@ -309,6 +296,31 @@ def select_stratified_tracks(
             if idx not in chosen_idx:
                 chosen.append(tr)
     return chosen
+
+
+def select_balanced_tracks(
+    all_tracks: list[list[tuple[int, int, float, float]]],
+    max_tracks: int,
+) -> list[list[tuple[int, int, float, float]]]:
+    """Cap *all_tracks* fairly across every ``(first keyframe, lens)`` bucket, longest tracks first.
+
+    Tracks arrive grouped by lens and time, so a plain ``[:max_tracks]`` slice drops the whole
+    top lens and the end of long flights.
+    """
+    if max_tracks <= 0:
+        return []
+    if len(all_tracks) <= max_tracks:
+        return list(all_tracks)
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for idx, tr in enumerate(all_tracks):
+        kf, lens = min((int(o[0]), int(o[1])) for o in tr)
+        buckets.setdefault((kf, lens), []).append(idx)
+    ranked: list[tuple[int, int, int]] = []
+    for idxs in buckets.values():
+        idxs.sort(key=lambda i: (-len(all_tracks[i]), i))
+        ranked.extend((rank, -len(all_tracks[i]), i) for rank, i in enumerate(idxs))
+    ranked.sort()
+    return [all_tracks[i] for _rank, _neg_len, i in ranked[:max_tracks]]
 
 
 def _kb4_project_np_grid(
@@ -430,8 +442,13 @@ def extract_cross_lens_equator_matches(
     mask_top: np.ndarray | None = None,
     mask_bot: np.ndarray | None = None,
     max_per_kf: int = 80,
+    factory_top: FactoryLens | None = None,
+    factory_bot: FactoryLens | None = None,
 ) -> list[tuple[int, float, float, float, float]]:
-    """Extract drone-masked cross-lens tie-points ``(kf_pos, u_t, v_t, u_b, v_b)`` in the equator overlap band."""
+    """Extract drone-masked cross-lens tie-points ``(kf_pos, u_t, v_t, u_b, v_b)`` in the equator overlap band.
+
+    With factory lenses the images are sampled at raw pixels while the returned points are ideal pixels.
+    """
     if not rgb_pairs_with_kf:
         return []
     r_bt = np.asarray(r_bot_from_top, dtype=np.float32)
@@ -461,14 +478,15 @@ def extract_cross_lens_equator_matches(
 
     maps_t: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     maps_b: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    ideal_maps: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     for fid in range(4):
         dt = dirs_face @ _HORIZ_R_TOP[fid]
         db = dt @ r_bt.T
         ut, vt = _kb4_project_np_grid(
             dt,
             float(intr_top["f"]) * sx,
-            float(intr_top["cx"]) * sx,
-            float(intr_top["cy"]) * sy,
+            scale_principal_point(intr_top["cx"], sx),
+            scale_principal_point(intr_top["cy"], sy),
             float(intr_top.get("k1", 0.0)),
             float(intr_top.get("k2", 0.0)),
             float(intr_top.get("k3", 0.0)),
@@ -477,13 +495,18 @@ def extract_cross_lens_equator_matches(
         ub, vb = _kb4_project_np_grid(
             db,
             float(intr_bot["f"]) * sx,
-            float(intr_bot["cx"]) * sx,
-            float(intr_bot["cy"]) * sy,
+            scale_principal_point(intr_bot["cx"], sx),
+            scale_principal_point(intr_bot["cy"], sy),
             float(intr_bot.get("k1", 0.0)),
             float(intr_bot.get("k2", 0.0)),
             float(intr_bot.get("k3", 0.0)),
             float(intr_bot.get("k4", 0.0)),
         )
+        ideal_maps.append((ut, vt, ub, vb))
+        if factory_top is not None:
+            ut, vt = (m.astype(np.float32) for m in factory_top.ideal_to_raw(ut, vt, w0))
+        if factory_bot is not None:
+            ub, vb = (m.astype(np.float32) for m in factory_bot.ideal_to_raw(ub, vb, w0))
         uti = np.clip(np.rint(ut).astype(np.int32), 0, w0 - 1)
         vti = np.clip(np.rint(vt).astype(np.int32), 0, h0 - 1)
         ubi = np.clip(np.rint(ub).astype(np.int32), 0, w0 - 1)
@@ -530,10 +553,11 @@ def extract_cross_lens_equator_matches(
                     xi2, yi2 = int(np.clip(round(x2), 0, strip_w - 1)), int(np.clip(round(y2), 0, strip_h - 1))
                     if not (vmt[yi1, xi1] and vmb[yi2, xi2]):
                         continue
-                    ut_w = float(ut[yi1, xi1]) / sx
-                    vt_w = float(vt[yi1, xi1]) / sy
-                    ub_w = float(ub[yi2, xi2]) / sx
-                    vb_w = float(vb[yi2, xi2]) / sy
+                    uti_f, vti_f, ubi_f, vbi_f = ideal_maps[fid]
+                    ut_w = scale_principal_point(uti_f[yi1, xi1], 1.0 / sx)
+                    vt_w = scale_principal_point(vti_f[yi1, xi1], 1.0 / sy)
+                    ub_w = scale_principal_point(ubi_f[yi2, xi2], 1.0 / sx)
+                    vb_w = scale_principal_point(vbi_f[yi2, xi2], 1.0 / sy)
                     kf_items.append((int(kf_pos), ut_w, vt_w, ub_w, vb_w, x2 - x1, y2 - y1))
         if kf_items:
             raw_matches.extend(kf_items[:max_per_kf])
@@ -560,7 +584,7 @@ def compute_single_lens_sampson_report(
     drone_mask_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Independent SIFT Sampson epipolar check across all 10 unstitched single-lens crops."""
-    from d2m.gs.single_lens_crops import CROP_NAMES, StreamingSingleLensCropDataset
+    from d2m.gs.single_lens_crops import CROP_LENS_IDS, CROP_NAMES, StreamingSingleLensCropDataset
 
     ds = StreamingSingleLensCropDataset(
         manifest_path,
@@ -572,7 +596,6 @@ def compute_single_lens_sampson_report(
         max_cache_items=240,
     )
     n_kfs = len(ds._frame_indices)
-    sift = cv2.SIFT_create(nfeatures=1200)
     bf = cv2.BFMatcher(cv2.NORM_L2)
     K = ds.K.astype(np.float64)
     Kinv = np.linalg.inv(K)
@@ -580,6 +603,25 @@ def compute_single_lens_sampson_report(
     step_kf = 2 if n_kfs >= 6 else 1
     stride = max(1, (n_kfs - step_kf) // max(1, max_pairs_per_crop))
     pair_kfs = list(range(0, max(1, n_kfs - step_kf), stride))[:max_pairs_per_crop]
+    pairs = [(kf, min(kf + step_kf, n_kfs - 1)) for kf in pair_kfs]
+    pairs = [(a, b) for a, b in pairs if b > a]
+
+    def crop_features(kf: int) -> list[tuple[Any, Any]]:
+        sift = cv2.SIFT_create(nfeatures=1200)
+        return [
+            sift.detectAndCompute(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), ds._crop_masks_np[cid].astype(np.uint8) * 255)
+            for cid, rgb in ds._render_keyframe_crops(kf)
+        ]
+
+    def crop_w2c(kf: int, cid: int) -> np.ndarray:
+        lens_w2c = (ds.cameras.w2c_top if CROP_LENS_IDS[cid] == 0 else ds.cameras.w2c_bot)[kf].astype(np.float64)
+        out = np.eye(4)
+        out[:3] = ds._R_crops[cid].astype(np.float64) @ lens_w2c[:3]
+        return out
+
+    used = sorted({kf for pair in pairs for kf in pair})
+    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 4))) as pool:
+        features = dict(zip(used, pool.map(crop_features, used)))
 
     per_crop: dict[str, dict[str, Any]] = {}
     all_pair_meds: list[float] = []
@@ -587,19 +629,11 @@ def compute_single_lens_sampson_report(
 
     for cid in range(10):
         cname = CROP_NAMES[cid]
-        crop_mask_u8 = ds._crop_masks_np[cid].astype(np.uint8) * 255
         meds: list[float] = []
         p90s: list[float] = []
-        for kf in pair_kfs:
-            kf2 = min(kf + step_kf, n_kfs - 1)
-            if kf2 <= kf:
-                continue
-            s1 = ds.get_view(kf, cid, device="cpu")
-            s2 = ds.get_view(kf2, cid, device="cpu")
-            im1 = (s1.rgb.numpy() * 255.0).clip(0, 255).astype(np.uint8)
-            im2 = (s2.rgb.numpy() * 255.0).clip(0, 255).astype(np.uint8)
-            k1, d1 = sift.detectAndCompute(cv2.cvtColor(im1, cv2.COLOR_RGB2GRAY), crop_mask_u8)
-            k2, d2 = sift.detectAndCompute(cv2.cvtColor(im2, cv2.COLOR_RGB2GRAY), crop_mask_u8)
+        for kf, kf2 in pairs:
+            k1, d1 = features[kf][cid]
+            k2, d2 = features[kf2][cid]
             if d1 is None or d2 is None or len(d1) < 20 or len(d2) < 20:
                 continue
             ms = bf.knnMatch(d1, d2, k=2)
@@ -608,8 +642,7 @@ def compute_single_lens_sampson_report(
                 continue
             p1 = np.array([k1[m.queryIdx].pt for m in good], dtype=np.float64)
             p2 = np.array([k2[m.trainIdx].pt for m in good], dtype=np.float64)
-            T1 = s1.viewmat[0].numpy().astype(np.float64)
-            T2 = s2.viewmat[0].numpy().astype(np.float64)
+            T1, T2 = crop_w2c(kf, cid), crop_w2c(kf2, cid)
             T21 = T2 @ np.linalg.inv(T1)
             R, t = T21[:3, :3], T21[:3, 3]
             if np.linalg.norm(t) < 0.05:

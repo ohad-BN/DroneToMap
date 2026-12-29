@@ -1,41 +1,47 @@
-# DroneToMap (`360MoreBetter`)
+# DroneToMap (`360MoreBetter`) — `V2`
 
-Local-first spatial reconstruction turning **raw DJI Avata 360 `.OSV` drone video** directly into an interactive **6DOF 3D Gaussian Splatting** studio — with **zero manual DJI Studio export**, **zero 8-crop pinhole COLMAP**, and **real-time CUDA foveated rendering (`105–423 FPS @ 1080p`)**.
+Local-first spatial reconstruction turning **raw DJI Avata 360 `.OSV` drone video** directly into an interactive **6DOF 3D Gaussian Splatting** studio — with **zero manual DJI Studio export**, **zero COLMAP**, **100% original Python + PyTorch + CUDA C++ (`gsplat 1.5.3` + `d2m_cuda_ops`)**, and **real-time CUDA foveated rendering (`129–423 FPS @ 1080p`)**.
 
-> **Status:** **`M0`–`M11` Complete** (Release Branch: `devohad`)  
-> **Hardware Tested:** `NVIDIA GeForce RTX 4070 Laptop GPU (8,188 MiB, CUDA 12.8)` · Also auto-tunes for `6 GB RTX` laptops (`Quick / 6 GB`, **`1,096.6 MB`** peak VRAM)  
-> **Full Benchmarks & Visual Proofs:** [docs/FINAL_BENCHMARK_REPORT.md](docs/FINAL_BENCHMARK_REPORT.md)
+> **Status:** **`V1` (`M0`–`M11`) & `V2` (`M2.1`–`M2.5`) Complete** (Branch: `devohad`, `203/203` pytest + `3/3` `M2.5` CUDA parity)  
+> **Hardware Tested:** `NVIDIA GeForce RTX 4070 Laptop GPU (8,188 MiB, CUDA 12.8)` · Auto-tunes for `6 GB RTX` laptops (`Quick / 6 GB`, **`1,097–1,500 MB`** VRAM)  
+> **Benchmarks & Clean-Room Attribution:** [docs/V2_BENCHMARK_REPORT.md](docs/V2_BENCHMARK_REPORT.md) · [docs/FINAL_BENCHMARK_REPORT.md](docs/FINAL_BENCHMARK_REPORT.md)
 
 ---
 
-## Architecture
+## `V2` Architecture (`M2.1`–`M2.5`)
 
 ```mermaid
 flowchart LR
-    OSV["Raw DJI .OSV\n(Dual-Fisheye HEVC + ~4 kHz IMU)"] --> M1["osv-extract\nDemux + Gyro Veto\n+ Adaptive Keyframes"]
-    M1 --> M3["d2m-pose (Rig-BA)\nDual-Lens 4-Term Self-Calib\n+ Loop Closure (Zero COLMAP)"]
-    M3 --> M4["d2m-train (gsplat 1.5.3)\n10 Unstitched Single-Lens Crops\n+ Exposure Anchor + Ultra+ Chunks"]
-    M4 --> M5["d2m-blindspots (Optional)\nNon-Degrading v2\nAuto-Revert Guard"]
-    M4 --> M6["d2m-render\nCUDA Foveated Renderer\n(off / balanced / aggressive)"]
-    M6 --> API["d2m-api (FastAPI)\nSingle-GPU Mutex Queue\nREST + WS Telemetry + /docs"]
-    API --> UI["React 18 + Three.js Studio\nLive Monitor + 6DOF Viewer\n+ Follow Camera + e6 Compare"]
+    OSV["Raw DJI .OSV\n(Dual-Fisheye HEVC + ~4 kHz IMU)"] --> M1["osv-extract (nvdec)\n-hwaccel cuda + Gyro Veto\n(2.51x faster: 107.6 s / 120 s)"]
+    M1 --> M3["d2m-pose (Dense Rig-BA)\n79.4k Colored Landmarks\n0.31 px Sampson (Zero COLMAP)"]
+    M3 --> M4["d2m-train (V2 MCMC + CUDA Ops)\nHorizon Skybox + 3D Bilagrid\n+ neighbor_dedup Chunks"]
+    M4 --> CU["d2m_cuda_ops (Clean-Room .cu)\n1. fused_sky_bilagrid\n2. masked_adam_step\n3. fused_ssim (1.65x faster!)"]
+    CU --> M6["d2m-render\nCUDA Foveated Renderer\n+ Live skybox.npz (192 FPS @ 1080p)"]
+    M6 --> API["d2m-api (FastAPI)\nV2/V1 Engine Toggle + /skybox\nSingle-GPU Mutex + /docs"]
+    API --> UI["React 18 + Three.js Studio\nLive Monitor + 6DOF Viewer\n+ Foveation A/B + e6 Compare"]
 ```
+
+### What's New in `V2` (100% Original Code — Zero `GPLv3` Contamination)
+- **`M2.1` — GPU Ingest, Dense Rig-BA & `MCMCStrategy`:** FFmpeg `-hwaccel cuda` (`2.51×` faster extract), decoupled post-BA colored landmark cloud (`25k → 79.4k` pts, `0.3115 px` Sampson), `TrackedMCMCStrategy`, and fast-schedule flags.
+- **`M2.2` — ENU Cubemap Skybox & 3D Bilateral Grid:** Branchless single-`grid_sample` **6-face ENU cubemap skybox** with `horizon_mask=True` (`zenith=0.700`, `nadir=0.000` — zero ground bleed!), identity-initialized per-view **`BilateralGridAppearance`** (`auto` `8×8×6` / `16×16×8`), subsampled identity anchor, and honest held-out eval.
+- **`M2.3` — Loop-Safe Chunked `MCMC`:** **`neighbor_dedup`** merge (exact Voronoi for `|a-b| <= 1`, coarse voxel dedup `0.08 m` for revisited loops `|a-b| >= 2`), global pose-frame lock (`pose_refine_lr=0`), cross-chunk `skybox` & `bilagrid` state merge, `keep2` before polish, adaptive `auto_polish_iters`, `--save-chunks-dir`, and **`d2m-train merge-chunks`** (`< 20 s` offline CPU re-merge).
+- **`M2.4` — Auto-Tiers, Studio UI v2 & Paper Report:** `engine_version: "v2" | "v1"` across API/tiers/worker (`Quick / 6 GB` **`1,500 MB`** VRAM), `GET /api/viewer/{id}/skybox`, live WebSocket `skybox.npz` loading, React `V2 / V1` selector, and [docs/V2_BENCHMARK_REPORT.md](docs/V2_BENCHMARK_REPORT.md).
+- **`M2.5` — Clean-Room CUDA C++ Hot-Path Kernels (`src/d2m/cuda_ops/`):** Lazy JIT-compiled into ASCII `C:\d2m_cache\cuda_ext\d2m_cuda_ops` with automatic PyTorch fallback when MSVC/`nvcc` is absent (`fused_sky_bilagrid`, `masked_adam_step`, `fused_ssim`).
 
 ---
 
-## Headline Verified Results
+## Headline Verified Results (`DJI_20261125163926_0006_D.OSV`, RTX 4070 8 GB)
 
-| Run | Flight / Scope | Mode | Final GS | Pose / Train | Peak VRAM | Quality (Raw / Exp) | `1080p` FPS (`off` / `bal` / `agg`) |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **`m10_5_hero_0006_25s` ★** | `0006` `25 s` *(Class Demo)* | `Ultra+` 2-ch (`1536px`) | `985,626` | `3.6 m` / `27.2 m` | `2,579 MB` | **`23.92 / 26.36 dB`** (`SSIM 0.864`) | **`339 / 351 / 408`** |
-| `m11_p1_0005_25s_ultraplus` | `0005` `25 s` *(Cars/Trees)* | `Ultra+` 3-ch (`1536px`*) | `1,631,673` | `1.1 m` / `81.4 m`* | `3,449 MB` | `20.72 / 22.23 dB` (`peak 29.24 dB`) | **`106 / 168 / 247`** |
-| `m10_p5_ultra_0006_120s` | `0006` `120 s` *(Campus)* | `Ultra` (`1024px`) | `759,107` | `3.6 m` / `28.6 m` | `2,122 MB` | `21.45 / 23.52 dB` (`SSIM 0.723`) | **`209 / 271 / 307`** |
-| `m9_p4_0006_120s` | `0006` `120 s` *(Campus)* | `Standard` (`1024px`) | `458,732` | `3.6 m` / `16.4 m` | `1,280 MB` | `20.52 / 23.35 dB` (`SSIM 0.705`) | **`240 / 341 / 411`** |
-| `m10_p5_quick_0005_30s` | `0005` `30 s` *(6 GB RTX)* | `Quick` (`768px`) | `445,208` | `1.0 m` / `9.7 m` | **`1,097 MB`** | `21.75 / 23.14 dB` (`SSIM 0.682`) | — |
-| `m11_p1_0008_full_standard` | `0008` `405.6 s` *(Indoor Loop)* | `Standard` (`1024px`) | `176,298` | `2.0 m` / `21.7 m` | **`833 MB`** | `19.05 / 20.36 dB` (`0.457 m` close) | **`261 / 349 / 423`** |
-| *Legacy `drone360` `e6`* | *Garage `142 s` (160/360 f)* | *Manual Studio + COLMAP* | — | *`62–66 m` / `5.9 h` SfM* | — | *`27.56 dB / 0.909`* | — |
-
-*\* `m11_p1_0005_25s_ultraplus` ran `15,000` chunk-iters (`2×` default `7,500`) across `3` chunks.*
+| Run | Scope | Engine / Mode | Final GS | Train Time | Peak VRAM | Held-Out PSNR (Raw / Exp) | SSIM | `1080p` FPS (`off/bal/agg`) |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`m2_5_0006_120s`** | `120 s` *(Campus)* | **`V2 M2.5` CUDA (`1024px`)** | **`1,395,317`** | **`22m 30s`** | `4,368 MB` | `22.28 / 23.04 dB` (`max 32.78`) | `0.737` | **`145 / 192 / 226`** *(w/ sky)* |
+| `m2_2_0006_120s` | `120 s` *(Campus)* | `V2 M2.2` Python (`1024px`) | `801,349` | `37m 10s` | `4,357 MB` | **`22.56 / 23.58 dB`** (`max 33.54`) | **`0.746`** | `93 / 166 / 184` *(w/ sky)* |
+| `m2_1_0006_120s` | `120 s` *(Campus)* | `V2 M2.1` MCMC (`1024px`) | `747,249` | **`19m 26s`** | `3,480 MB` | `22.21 / 24.15 dB` | `0.744` | `179 / 247 / 298` *(no sky)* |
+| `v2_hero_0006_20_30` | `10 s` *(Hero)* | `V2` `1536px` (`+Sky+Bila`) | `634,817` | `33m 42s` | **`2,816 MB`** | `21.13 / 23.44 dB` *(tr `25.80`)* | **`0.836`** (`med 0.883`) | `88 / 129 / 133` *(w/ sky)* |
+| **`m10_5_hero_0006_25s` ★** | `25 s` *(Class Demo)* | `V1` `Ultra+` 2-ch (`1536px`) | `985,626` | `27m 12s` | `2,579 MB` | **`23.92 / 26.36 dB`** | **`0.864`** | **`339 / 351 / 408`** |
+| `m10_p5_ultra_0006_120s` | `120 s` *(Campus)* | `V1` `Ultra` (`1024px`) | `759,107` | `28m 34s` | `2,122 MB` | `21.45 / 23.52 dB` | `0.723` | `209 / 271 / 307` |
+| *`Spirula 2026.12.15` (SOTA ref)* | `120 s` *(Campus)* | *C++/Vulkan (`1600px`)* | `2,000,000` | *`11m 57s`* | — | *`23.7–25.2` (train tail)* | *`0.922–0.954`* | *`210 / 257 / 307`* |
+| *Legacy `drone360` `e6`* | *Garage `142 s`* | *Manual Studio + COLMAP* | — | *`62–66 m` SfM* | — | *`27.56 dB` (on-path)* | *`0.909`* | — |
 
 ---
 
@@ -45,129 +51,80 @@ flowchart LR
 - Windows 10/11 with PowerShell 5.1+
 - NVIDIA RTX GPU (`>= 6 GB` VRAM recommended) + CUDA 12.x driver
 - Python `3.10–3.12` (`3.12` recommended for prebuilt `gsplat 1.5.3` wheel)
-- `ffmpeg` / `ffprobe` on `PATH`
+- `ffmpeg` / `ffprobe` on `PATH` (`-hwaccel cuda` used automatically when available)
 - Node.js LTS (`npm`) for the React 3D Studio UI
-- Raw `.OSV` file(s) placed in `..\data\` (sibling to this repo) or via `D2M_DATA_DIR`
+- *(Optional, for `M2.5` CUDA kernels)* CUDA Toolkit `12.8` + MSVC Build Tools (auto-fallback to PyTorch if absent)
+- Raw `.OSV` file(s) in `..\data\` (or `D2M_DATA_DIR`)
 
-### 1. Setup Environment (idempotent, ASCII-safe `C:\d2m_cache\venv`)
+### 1. Setup & Verify
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_env.ps1
-```
-Optional flags: `-WithDepth` (legacy M2 Depth Anything V2 extras), `-SkipFrontend`, `-SkipOpacityPatch`, `-CacheDir C:\d2m_cache`.
-
-### 2. Verify CUDA & `gsplat` Patch
-```powershell
 powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1
 ```
 
-### 3. Launch the Full Studio (1-Click)
-- **Double-click:** `scripts\launch_app.bat`
-- **Or PowerShell:**
-  ```powershell
-  .\scripts\launch_app.ps1
-  ```
-  Useful flags: `-StopExisting` (clears stale listeners on ports `8000`/`5173`), `-NoBrowser`, `-SkipEnvCheck`, `-ApiPort 8000`, `-UiPort 5173`. (`scripts\start_site.ps1` forwards directly to `launch_app.ps1`.)
-
-The launcher starts:
-- **React 6DOF Studio UI:** `http://127.0.0.1:5173`
-- **FastAPI Swagger Docs:** `http://127.0.0.1:8000/docs`
-
-### Class Presentation Demo (`Class Demo ★`)
-On the Home dashboard (`/`), **`m10_5_hero_0006_25s`** (`0006` `25 s` @ `1536px` `Ultra+`, `985,626` GS) is pinned as **`Class Demo ★ · 1536px Ultra+`**. Click **`Fly in 3D`** (or top-nav **`3D Viewer`**) to fly immediately:
-- **WASD / Q / E** + mouse drag: free 6DOF flight (`Shift` sprint, `R` reset)
-- **Playback Dock:** Forward / Reverse / Pause (`Space`), speed (`0.25×`–`4×`), timeline scrubber, `FPV` / `Chase (C)` / `Overview (O)`
-- **`F`:** Live CUDA Foveation toggle (`OFF` / `BAL` / `AGG`) with real-time FPS & VRAM HUD
+### 2. Launch the Studio (1-Click)
+- **Double-click:** `scripts\launch_app.bat` (or `.\scripts\launch_app.ps1`)
+- **UI:** `http://127.0.0.1:5173` · **Swagger API:** `http://127.0.0.1:8000/docs`
+- Pinned demo: **`Class Demo ★` (`m10_5_hero_0006_25s`)** · Also registered: **`run-m2_1_0006_120s`**, **`run-m2_2_0006_120s`**, **`run-m2_5_0006_120s`**, **`run-v2_hero_0006_20_30`**
 
 ---
 
-## Hardware Tiers & `6 GB RTX` (`devenav`) Guide
-
-`GET /api/tiers` automatically recommends a safe preset based on detected VRAM and free system RAM:
-
-| Tier | Target Hardware | Extract / M3 / M4 Res | Mode | Est. Peak VRAM |
-| :--- | :--- | :--- | :--- | ---: |
-| **`quick`** | `6 GB RTX` (`devenav`) / `< 10 GB` free RAM | `2048` / `768` / `768` | Single-pass `600k` GS | `~1.1–1.5 GB` |
-| **`standard`** | `8 GB RTX`, `10–16 GB` free RAM | `2560` / `1024` / `1024` | Single-pass `900k` GS | `~1.3–2.5 GB` |
-| **`ultra`** | `8+ GB RTX` | `3200` / `1024` / `1024` | Single-pass `1.2M` GS | `~2.1–3.0 GB` |
-| **`ultra_plus` ★** *(Default)* | `8+ GB RTX`, `>= 16 GB` free RAM | `3200` / `1024` / `1536` (`<=35 s`) or `1280` (`>35 s`) | Chunked Voronoi + Sky-Downweight | `~2.6–4.5 GB` |
-
-When estimated crop RAM exceeds `25%` of free host RAM, the worker automatically enables an **NVMe ring-buffer crop cache** and cleans it up after training.
-
----
-
-## CLI Reference
+## `V2` CLI Reference
 
 All CLIs live in `C:\d2m_cache\venv\Scripts\`:
 
 ```powershell
-# 1. Inspect or extract raw .OSV dual-fisheye + ~4 kHz IMU + Gyro Veto
-osv-extract inspect "..\data\DJI_20261125163926_0006_D.OSV"
-osv-extract extract "..\data\DJI_20261125163926_0006_D.OSV" --out "C:\d2m_cache\extracted\clip" --start 15 --end 40 --resize 3840 --no-plots
+# 1. Hardware-accelerated extract (nvdec with automatic CPU fallback)
+osv-extract extract "..\data\DJI_20261125163926_0006_D.OSV" `
+  --out "C:\d2m_cache\extracted\clip" --start 0 --end 120 --resize 3840 --hwaccel cuda --no-plots
 
-# 2. Dual-lens 4-term Rig-BA & static drone mask (zero COLMAP)
-d2m-pose solve "C:\d2m_cache\extracted\clip\manifest.json" --out "C:\d2m_cache\poses\clip" --work-res 1024
+# 2. Dense dual-lens Rig-BA (120k colored landmark cap, zero COLMAP)
+d2m-pose solve "C:\d2m_cache\extracted\clip\manifest.json" `
+  --out "C:\d2m_cache\poses\clip" --work-res 1024 --max-features 4000 --dense-landmarks-cap 120000
 
-# 3. Train Ultra+ chunked 3DGS (or omit --chunked for Standard/Quick)
+# 3. Train V2 (MCMC + Horizon Skybox + 3D Bilagrid + M2.5 CUDA kernels)
 d2m-train run "C:\d2m_cache\extracted\clip\manifest.json" `
   --poses "C:\d2m_cache\poses\clip\poses.json" `
-  --out "C:\d2m_cache\runs\clip_ultraplus" `
-  --camera-mode single_lens --work-res 1536 --chunked --importance-sampling --exposure-comp
+  --drone-mask-path "C:\d2m_cache\poses\clip\drone_mask.npz" `
+  --out "C:\d2m_cache\runs\clip_v2" `
+  --camera-mode single_lens --strategy mcmc --work-res 1024 --iters 15000 --max-gaussians 1800000 `
+  --mcmc-noise-lr 50000 --mcmc-opacity-reg 0.002 --mcmc-scale-reg 0.002 `
+  --skybox --skybox-res 64 --appearance-mode bilagrid --bilagrid-shape auto --importance-sampling
 
-# 4. Optional non-degrading blindspot pass (auto-reverts if quality drops)
-d2m-blindspots refine "C:\d2m_cache\extracted\clip\manifest.json" `
-  --poses "C:\d2m_cache\poses\clip\poses.json" --base-run "C:\d2m_cache\runs\clip_ultraplus" `
-  --out "C:\d2m_cache\runs\clip_bs" --camera-mode single_lens --hole-trigger 0.015
+# 4. Chunked loop-safe training + offline CPU re-merge (< 20 s)
+d2m-train run ... --chunked --merge-mode neighbor_dedup --auto-polish-iters --save-chunks-dir "C:\d2m_cache\chunks\clip"
+d2m-train merge-chunks "C:\d2m_cache\chunks\clip" --out "C:\d2m_cache\runs\clip_remerged" --merge-mode neighbor_dedup
 
-# 5. Benchmark foveated CUDA renderer (720p & 1080p)
-d2m-render bench --ply "C:\d2m_cache\runs\clip_ultraplus\splat.ply" --path "C:\d2m_cache\runs\clip_ultraplus\path.json" --out "C:\d2m_cache\runs\clip_bench"
-
-# 6. Compare against legacy drone360 e6 baseline
-C:\d2m_cache\venv\Scripts\python.exe -m d2m.bench.compare "C:\d2m_cache\runs\clip_ultraplus\train_benchmark.json"
-
-# 7. Launch API server standalone (Swagger UI at http://127.0.0.1:8000/docs)
-d2m-api serve --host 127.0.0.1 --port 8000
+# 5. Benchmark foveated CUDA renderer (auto-loads sibling skybox.npz!)
+d2m-render bench --ply "C:\d2m_cache\runs\clip_v2\splat.ply" --path "C:\d2m_cache\runs\clip_v2\path.json" --out "C:\d2m_cache\runs\clip_bench"
 ```
 
 ---
 
-## Disk & Cache Hygiene
+## Hardware Tiers & API Overview
 
-Raw `.OSV` files, extracted frames, depth maps, jobs, and runs are stored outside Git in `C:\d2m_cache`. Run the safe **dry-run-by-default** cleanup tool anytime:
+| Tier | Target Hardware | Extract / M3 / M4 | `V2` Features | Est. VRAM |
+| :--- | :--- | :--- | :--- | ---: |
+| **`quick`** | `6 GB RTX` (`devenav`) | `2048 / 768 / 768` | `nvdec`, `mcmc`, `skybox`, `affine` | `~1.1–1.5 GB` |
+| **`standard`** | `8 GB RTX` | `2560 / 1024 / 1024` | `nvdec`, `mcmc`, `skybox`, `bilagrid` | `~1.3–2.5 GB` |
+| **`ultra`** | `8+ GB RTX` | `3200 / 1024 / 1024` | `nvdec`, `mcmc`, `skybox`, `bilagrid` | `~2.1–3.0 GB` |
+| **`ultra_plus` ★** | `8+ GB RTX` (`>=16 GB` RAM) | `3200 / 1024 / 1536` (`<=35 s`) | `+ neighbor_dedup`, `auto_polish`, `--save-chunks-dir` | `~2.6–4.5 GB` |
 
-```powershell
-# Inventory only (deletes nothing)
-powershell -ExecutionPolicy Bypass -File scripts\clean_cache.ps1
-
-# Preview & delete old extracted/depth/job caches (protects venv & m10_5_hero_0006_25s)
-powershell -ExecutionPolicy Bypass -File scripts\clean_cache.ps1 -CleanExtracted -CleanDepth -Apply
-```
-
-The backend job worker also enforces a pre-job disk-space guard (`D2M_MIN_FREE_DISK_GB=2.0` hard abort, `D2M_WARN_FREE_DISK_GB=15.0` warning).
+- **Key Endpoints (`/docs`):** `GET /api/health`, `GET /api/tiers`, `POST /api/jobs` (`engine_version: "v2" | "v1"`), `GET /api/viewer/{id}/skybox`, `POST/WS /api/viewer/{id}/render` (auto-loads `skybox.npz`), `GET /api/viewer/{id}/bundle`, `/collision/*`, `/hitboxes`, `/course`, `/frames/*`.
 
 ---
 
-## API Overview (`/docs`)
+## `V3` Interactive Flight Simulator (`M3.1`–`M3.6`)
 
-- **System:** `GET /api/health` (GPU, VRAM, RAM, disk, recommended tier), `GET /api/tiers`
-- **Datasets:** `GET /api/datasets`, `POST /api/datasets/upload` (streamed), `POST /api/osv/inspect`
-- **Jobs:** `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/resume`, `POST /api/jobs/{id}/cancel`, `GET /api/jobs/{id}/artifacts/{name}` (HTTP `206` Range), `GET /api/jobs/{id}/compare/e6`, `WS /api/jobs/{id}/stream`
-- **Live CUDA Viewer:** `POST/WS /api/viewer/{id}/render`, `POST /api/viewer/{id}/release`
-
----
-
-## Known Limitations
-
-- **Long indoor single-pass flights** (e.g., `0008` `405.6 s` / `243 m` `Standard`) can under-grow Gaussians (`726 GS/m`) on low-contrast white walls; use chunked `Ultra+` for crisp indoor multi-room detail.
-- **Dynamic objects & swaying foliage** (pedestrians, wind-blown pine needles, clouds) remain challenging for static 3DGS.
-- **Long flights > 204 keyframes (`2,048` train views)** benefit from passing `--cache-items <N>` when free RAM permits (`<= 25%` budget).
-- See full honest analysis in [docs/FINAL_BENCHMARK_REPORT.md](docs/FINAL_BENCHMARK_REPORT.md#8-honest-limitations--failure-cases).
+Built on top of `DroneToMap V2` (`d2m_v2`) via the engine-agnostic `scene_bundle.json` contract — see [V3_ROADMAP.md](docs/milestones/V3_ROADMAP.md) and [V3_DEMO_PLAYBOOK.md](docs/milestones/V3_DEMO_PLAYBOOK.md):
+- **6DOF Flight Physics & Xbox Controller:** `N` (Normal), `S` (Sport), and `M` (Manual/Acro) modes, continuous `yaw`/`pitch`/`roll`, `FPV`/`Chase`/`LOS` views, `Hover Brake`, `RTH`, and Xbox Gamepad API (`Mode 1/2/3`, deadzone, EXP curves, haptics).
+- **Real Voxel & Hitbox Collisions (`d2m-collision`):** Automatic 3D voxel occupancy grid (`collision_grid.bin`) + explicit `hitboxes.json` (`aabb`/`obb`), wall-sliding physics, 6-direction proximity raycasts, and debug wireframe overlay.
+- **Virtual Courses & DJI-Style Flight HUD:** `path_gates`, `hover_box`, and `slalom` drills with 3D rings, heading compass tape, SVG artificial horizon, `H`/`H.S`/`V.S`/`D`, and 360° obstacle radar.
+- **Pause & Real 360° Footage Inspector ("Street View"):** Press `V` / Xbox `A` anywhere to inspect the nearest real captured dual-fisheye `.OSV` photo in Three.js (`pano360.ts`), pan/tilt/zoom, step `Prev/Next`, and A/B compare vs. 3DGS.
 
 ---
 
-## Release & Branch Merge Checklist (`devohad → main`)
+## Clean-Room Attribution & Known Limitations
 
-- [x] `M0`–`M11` reports completed in `docs/milestones/`
-- [x] `scripts\check_env.ps1` reports `OVERALL: PASS`
-- [x] Full `pytest`, `tsc --noEmit`, `vitest run`, `vite build`, and live cold-start Browser E2E pass
-- [x] Zero binary artifacts (`.ply`, `.splat`, `.osv`, `.npz`, `node_modules`, `dist`, caches) tracked in Git
-- [ ] Run final PR / merge review before merging `devohad` into `main`
+- **Zero `GPLv3` code copied** from `spirula-studio`. All `V2` Python and CUDA C++ modules are original implementations citing public literature (`3DGS-MCMC`, Bilateral Guided Upsampling, ENU cubemap skybox, `VRSplat`/`VR-HTGS`, and Rig-BA). `spirula-studio` `2026.12.15` is cited strictly as an independent **SOTA benchmark reference**.
+- **Honest ceilings:** Native C++/Vulkan remains faster on `1600px` full-frame pipelines and higher on fine-foliage SSIM (`0.922–0.954` vs `0.737–0.836` held-out). Specular dark glass (solar panels) and swaying pine needles remain challenging for static 3DGS.

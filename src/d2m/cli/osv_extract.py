@@ -10,6 +10,7 @@ from typing import Any
 from d2m.bench.probe_osv import probe_osv_file
 from d2m.config import D2MConfig
 from d2m.osv.demux import extract_dual_fisheye_keyframes, filter_osv_inputs
+from d2m.osv.factory_calib import read_factory_calibration
 from d2m.osv.keyframing import score_gyro_veto, select_keyframes
 from d2m.osv.report import generate_diagnostic_plots, write_inspection_report
 from d2m.osv.schema import (
@@ -152,6 +153,8 @@ def cmd_extract(args: argparse.Namespace) -> int:
             rear_stream_idx=rear_idx,
             image_format=args.format,
             resize=args.resize,
+            hwaccel=args.hwaccel,
+            parallel_streams=args.parallel_streams,
         )
         front_map = demux["front_paths"]
         rear_map = demux["rear_paths"]
@@ -166,6 +169,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
                     p, local_sel, out_dir, work_dir,
                     front_stream_idx=front_idx, rear_stream_idx=rear_idx,
                     image_format=args.format, resize=args.resize,
+                    hwaccel=args.hwaccel, parallel_streams=args.parallel_streams,
                 )
                 for loc, fpath in part["front_paths"].items():
                     front_map[loc + offset] = fpath
@@ -213,6 +217,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
                 camd_pkt_count = int(s.get("nb_frames") or 0)
                 break
 
+    factory = read_factory_calibration(osv_paths[0], meta_indices[0])
     manifest = OSVManifest(
         source_files=source_infos,
         streams=StreamMap(
@@ -224,10 +229,12 @@ def cmd_extract(args: argparse.Namespace) -> int:
         ),
         height_drift=HeightDriftNotice.model_validate(tel["height_drift"]),
         calibration=CameraCalibrationInfo(
-            source="camd_present_unparsed" if camd_pkt_count > 0 else "uncalibrated",
-            has_factory_calibration=False,
+            source="dji_pano_dewarp" if factory else ("camd_present_unparsed" if camd_pkt_count > 0 else "uncalibrated"),
+            has_factory_calibration=factory is not None,
             camd_packet_count=camd_pkt_count,
             notes="camd stream holds embedded MP4/dvtm_AVATA360.proto chunks (inspected in M1.P1; parsing deferred to M3).",
+            top=factory[0] if factory else None,
+            bottom=factory[1] if factory else None,
         ),
         imu_est_rate_hz=float(tel["imu_est_rate_hz"]),
         gps_present=False,
@@ -278,6 +285,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--max-gap", type=float, default=2.0, help="Max time gap between keyframes [s].")
     p_ext.add_argument("--format", choices=["jpg", "png"], default="jpg", help="Output image format.")
     p_ext.add_argument("--resize", type=int, default=None, help="Optional square resize (e.g. 1920).")
+    p_ext.add_argument(
+        "--hwaccel",
+        choices=["auto", "cuda", "none"],
+        default="auto",
+        help="FFmpeg decode acceleration ('auto' uses CUDA nvdec when available with CPU fallback).",
+    )
+    p_ext.add_argument(
+        "--parallel-streams",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Extract front and rear fisheye streams in parallel (default: True).",
+    )
     p_ext.add_argument("--no-plots", action="store_true", help="Skip diagnostic PNG plots.")
     p_ext.set_defaults(func=cmd_extract)
     return parser

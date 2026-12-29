@@ -13,7 +13,12 @@ FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
 TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
+EngineVersion = Literal["v1", "v2"]
+AppearanceMode = Literal["none", "affine", "bilagrid"]
+MergeMode = Literal["neighbor_dedup", "voronoi_global"]
 ImageFormat = Literal["jpeg", "webp"]
+BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav"]
+FrameFormat = Literal["dual_fisheye", "equirect"]
 
 
 class StageCheckpoint(BaseModel):
@@ -52,6 +57,10 @@ class JobCreateRequest(BaseModel):
     chunk_length_m: float | None = Field(default=None, gt=2.0, le=200.0)
     chunk_overlap_kfs: int | None = Field(default=None, ge=0, le=30)
     importance_sampling: bool | None = None
+    engine_version: EngineVersion = "v2"
+    skybox: bool | None = None
+    appearance_mode: AppearanceMode | None = None
+    merge_mode: MergeMode | None = None
 
     @model_validator(mode="after")
     def _validate_slice_window(self) -> "JobCreateRequest":
@@ -204,3 +213,98 @@ class JobLogsResponse(BaseModel):
 
     job_id: str
     lines: list[str]
+
+
+class ViewerBundleResponse(BaseModel):
+    """Engine-agnostic Scene Bundle metadata returned by ``GET /api/viewer/{id}/bundle`` (M3.1)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    bundle_version: str = "1.0"
+    scene_id: str
+    engine: BundleEngine = "d2m_v2"
+    coordinate_frame: str = "ENU_right_handed_meters"
+    has_splat: bool
+    has_skybox: bool
+    has_path: bool
+    has_frames: bool
+    frame_count: int = Field(default=0, ge=0)
+    frame_format: FrameFormat | None = None
+    has_rig_extrinsics: bool = False
+    has_collision: bool = False
+    has_hitboxes: bool = False
+    has_course: bool = False
+    synthesized_fallback: bool = False
+
+
+class CollisionMetaResponse(BaseModel):
+    """Metadata for ``collision_grid.bin`` returned by ``GET /api/viewer/{id}/collision/meta``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = "1.0"
+    encoding: str = "zlib_packbits_xmajor_msb"
+    origin: list[float]
+    voxel_m: float
+    dims: list[int]
+    stats: dict[str, Any] = Field(default_factory=dict)
+
+
+class HitboxesPayload(BaseModel):
+    """Payload for ``GET/PUT /api/viewer/{id}/hitboxes``."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    coordinate_frame: Literal["ENU_right_handed_meters"] = "ENU_right_handed_meters"
+    boxes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+CoursePreset = Literal["path_gates", "hover_box", "slalom", "custom"]
+
+
+class CoursePayload(BaseModel):
+    """Payload for ``GET/PUT /api/viewer/{id}/course`` (M3.4)."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    coordinate_frame: Literal["ENU_right_handed_meters"] = "ENU_right_handed_meters"
+    id: str
+    title: str
+    preset: CoursePreset = "path_gates"
+    hover_dwell_s: float = 3.0
+    best_time_s: float | None = None
+    gates: list[dict[str, Any]] = Field(default_factory=list)
+    ghost_samples: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ViewerFrameItem(BaseModel):
+    """Sanitized keyframe entry exposed by ``GET /api/viewer/{id}/frames`` (M3.5)."""
+
+    frame_id: str
+    frame_idx: int
+    t_s: float
+    pos: list[float]
+    quat_wxyz: list[float]
+    format: FrameFormat = "dual_fisheye"
+    has_front: bool = False
+    has_rear: bool = False
+    has_equirect: bool = False
+
+
+class ViewerFramesResponse(BaseModel):
+    """Sanitized ``frames_index.json`` response without host filesystem paths (M3.5)."""
+
+    job_id: str
+    coordinate_frame: str = "ENU_right_handed_meters"
+    frame_count: int
+    rig_extrinsics: dict[str, Any] | None = None
+    frames: list[ViewerFrameItem] = Field(default_factory=list)
+
+
+class NearestFrameResponse(BaseModel):
+    """Nearest captured 360° keyframe lookup response (M3.5)."""
+
+    job_id: str
+    frame: ViewerFrameItem
+    distance_m: float
+    prev_frame_id: str | None = None
+    next_frame_id: str | None = None

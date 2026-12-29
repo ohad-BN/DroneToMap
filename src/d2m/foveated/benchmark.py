@@ -109,7 +109,13 @@ def run_flythrough_benchmark(
             if s_path.suffix.lower() == ".splat"
             else GPUSceneBuffer.from_ply(s_path, device=dev)
         )
-        renderer = FoveatedRenderer(scene, mode="off")
+        skybox_obj = None
+        sb_cand = s_path.parent / "skybox.npz"
+        if sb_cand.is_file():
+            from d2m.gs.skybox import DirectionalSkybox
+
+            skybox_obj = DirectionalSkybox.from_npz(sb_cand, device=dev)
+        renderer = FoveatedRenderer(scene, mode="off", skybox=skybox_obj)
         n_gs = scene.num_gaussians
 
         try:

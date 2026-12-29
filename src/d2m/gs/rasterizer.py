@@ -9,6 +9,14 @@ import torch.nn.functional as F
 SH_C0 = 0.28209479177387814
 
 
+def to_gsplat_K(K: torch.Tensor) -> torch.Tensor:
+    """Convert repo intrinsics (pixel ``i`` centred at ``i``) to gsplat's (centred at ``i + 0.5``)."""
+    out = K.clone()
+    out[..., 0, 2] += 0.5
+    out[..., 1, 2] += 0.5
+    return out
+
+
 def render_fisheye(
     means: torch.Tensor,          # [N, 3]
     quats: torch.Tensor,          # [N, 4] (w, x, y, z)
@@ -34,6 +42,7 @@ def render_fisheye(
     """Render one raw fisheye view using native ``gsplat.rasterization(camera_model='fisheye')``.
 
     Returns ``(rgb [H,W,3], alpha [H,W], expected_depth [H,W] | None, meta)``.
+    *K* uses the repo convention (pixel ``i`` centred at ``i``), matching OpenCV remap grids.
     Note: ``packed=True`` is used with ``with_ut=False`` (verified fast path on gsplat 1.5.3
     supporting full gradients including ``viewmat`` for live SE(3) pose refinement). When
     ``with_ut=True`` (3DGUT), ``packed=False`` and ``with_eval3d=True`` are automatically
@@ -58,7 +67,7 @@ def render_fisheye(
         opacities=opacities,
         colors=colors,
         viewmats=viewmat,
-        Ks=K,
+        Ks=to_gsplat_K(K),
         width=width,
         height=height,
         near_plane=near_plane,
@@ -118,7 +127,23 @@ def ssim_score(
     mask: torch.Tensor | None = None,
     window_size: int = 11,
 ) -> torch.Tensor:
-    """Differentiable SSIM using cached separable 1D Gaussian filters (~4-5x faster than 2D conv)."""
+    """Differentiable SSIM (uses clean-room CUDA ``fused_ssim`` when available, else separable 1D conv)."""
+    if (
+        img1.is_cuda
+        and img2.is_cuda
+        and img1.dtype == torch.float32
+        and img2.dtype == torch.float32
+        and int(window_size) == 11
+    ):
+        from d2m.cuda_ops import fused_ssim_map, load_cuda_ops
+
+        if load_cuda_ops() is not None:
+            s_map = fused_ssim_map(img1, img2)
+            if mask is not None:
+                m = mask.to(dtype=s_map.dtype).unsqueeze(-1)
+                return (s_map * m).sum() / torch.clamp(m.sum() * 3.0, min=1.0)
+            return s_map.mean()
+
     x = img1.permute(2, 0, 1).unsqueeze(0)  # [1, 3, H, W]
     y = img2.permute(2, 0, 1).unsqueeze(0)
     c = x.shape[1]
