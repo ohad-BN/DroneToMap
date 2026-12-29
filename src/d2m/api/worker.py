@@ -585,6 +585,8 @@ class JobOrchestrator:
             ]
             if native or str(getattr(req, "engine_version", "v2")).lower() == "v2":
                 cmd += ["--hwaccel", "auto"]
+            if native and req.indoor:
+                cmd += ["--min-baseline", "0.25", "--min-angle", "8", "--max-gap", "0.5"]
             return cmd
         if stage_name == "depth":
             tier = resolve_job_tier(req)

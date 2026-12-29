@@ -177,6 +177,7 @@ export interface JobCreateRequest {
   mock_mode?: boolean;
   tier?: TierId;
   camera_mode?: TrainCameraMode;
+  indoor?: boolean;
   iters?: number;
   grow_grad2d?: number;
   refine_every?: number;

@@ -139,6 +139,16 @@ d2m-render bench --ply "C:\d2m_cache\runs\clip\splat.ply" --path "C:\d2m_cache\r
 Foveated rendering draws the centre of the view at full detail and the edges at lower detail. The benchmark compares it
 with full rendering (`off`, `balanced`, `aggressive`).
 
+## Indoor and high-detail jobs
+
+Two boxes in the website's job form change the C++ engine's recipe:
+
+- **Filmed indoors** takes about twice as many photos from the recording (`osv-extract extract --min-baseline 0.25
+  --min-angle 8 --max-gap 0.5`). Indoors this gained 0.7 dB on hidden photos, also after matching brightness. Outdoors only
+  the brightness improved, so it is off by default.
+- **High detail** allows 3 million splats. Outdoors it gained 0.24 dB (0.15 after matching brightness) and more detail in
+  leaves, for about twice the training time and 5 GB of GPU memory instead of 2.
+
 ## Quality tiers
 
 The website trains with the C++ engine's `standard` recipe and has no tiers to choose from; steps and splat limit can be

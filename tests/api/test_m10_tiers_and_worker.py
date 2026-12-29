@@ -268,3 +268,17 @@ def test_legacy_job_request_and_finalize_metrics(tmp_path: Path) -> None:
         assert done.metrics["tier"] == "quick"
     finally:
         orch.stop()
+
+
+def test_indoor_jobs_of_the_native_engine_take_more_photos(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    assert cfg.jobs_dir is not None
+    store = JobStore(cfg.jobs_dir)
+    orch = JobOrchestrator(store, cfg)
+    clip = tmp_path / "data" / "DJI_0006_D.OSV"
+    commands = {}
+    for indoor in (False, True):
+        job = orch.enqueue(JobCreateRequest(dataset_name=clip.name, slice_start_s=0.0, slice_end_s=60.0, indoor=indoor), dataset_path=clip)
+        commands[indoor] = orch._build_stage_command(job, "extract", store.stage_dir(job.job_id, "extract"), clip)
+    assert "--min-baseline" not in commands[False]
+    assert commands[True][-6:] == ["--min-baseline", "0.25", "--min-angle", "8", "--max-gap", "0.5"]

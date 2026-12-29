@@ -48,6 +48,7 @@ class JobCreateRequest(BaseModel):
     mock_mode: bool = False
     tier: TierId | None = None
     camera_mode: TrainCameraMode = "single_lens"
+    indoor: bool = False  # native engine: twice as many photos, which helped indoors but not outdoors
     iters: int | None = Field(default=None, ge=100, le=200_000)
     grow_grad2d: float | None = Field(default=None, gt=0.0, le=0.1)
     refine_every: int | None = Field(default=None, ge=10, le=5_000)

@@ -115,6 +115,8 @@ function ultraPlusAdaptive(durS: number) {
   };
 }
 
+const HIGH_DETAIL_GS = 3_000_000;
+
 /** Steps and splat limit of the C++ engine; the server applies the same rule (resolve_native_params in tiers.py). */
 function nativePlan(tier: TierSpec | undefined, durS: number) {
   const longer = Math.min(3, Math.max(1, durS / 120));
@@ -214,6 +216,8 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [nativeRes, setNativeRes] = useState(1024);
   const [nativeIters, setNativeIters] = useState<number | null>(null); // null: the recipe for this flight length
   const [nativeMaxGs, setNativeMaxGs] = useState<number | null>(null);
+  const [indoor, setIndoor] = useState(false);
+  const [highDetail, setHighDetail] = useState(false);
   const isNative = engineVersion === "native";
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -290,7 +294,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     [sliceDurationS]
   );
   const recipe = nativePlan(tiers.find((t) => t.id === "standard"), Math.max(1, sliceDurationS));
-  const native = { iters: nativeIters ?? recipe.iters, maxGs: nativeMaxGs ?? recipe.maxGs };
+  const native = { iters: nativeIters ?? recipe.iters, maxGs: nativeMaxGs ?? (highDetail ? Math.max(HIGH_DETAIL_GS, recipe.maxGs) : recipe.maxGs) };
   const effectiveRes = isNative ? nativeRes : activeTier.id === "ultra_plus" ? upAdaptive.workRes : workRes;
   const effectiveMaxGs = isNative ? native.maxGs : activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
 
@@ -334,7 +338,8 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
           camera_mode: "single_lens",
           work_res: nativeRes,
           ...(nativeIters ? { iters: nativeIters } : {}),
-          ...(nativeMaxGs ? { max_gaussians: nativeMaxGs } : {}),
+          ...(nativeMaxGs || highDetail ? { max_gaussians: native.maxGs } : {}),
+          indoor,
           engine_version: "native",
           repair_blindspots: false,
           repair_backend: "none",
@@ -453,6 +458,16 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                       ? "ETA: ~1 s (mock)"
                       : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
                   </span>
+                  <div className="flex w-full flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3 text-xs text-[#e2e8f0]">
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={indoor} onChange={(e) => setIndoor(e.target.checked)} className="accent-[#f2c230]" />
+                      Filmed indoors (uses twice as many photos)
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={highDetail} onChange={(e) => setHighDetail(e.target.checked)} className="accent-[#f2c230]" />
+                      High detail (3 million splats, about twice the training time)
+                    </label>
+                  </div>
                 </div>
               )}
 

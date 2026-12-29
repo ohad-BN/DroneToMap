@@ -2007,6 +2007,11 @@
             "title": "Camera Mode",
             "default": "single_lens"
           },
+          "indoor": {
+            "type": "boolean",
+            "title": "Indoor",
+            "default": false
+          },
           "iters": {
             "anyOf": [
               {

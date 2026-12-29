@@ -179,6 +179,14 @@ describe("LaunchJobModal (M10.5)", () => {
     expect(sent).toMatchObject({ engine_version: "native", tier: "standard", work_res: 1024, slice_end_s: 240 });
     expect(sent).not.toHaveProperty("iters");
     expect(sent).not.toHaveProperty("max_gaussians");
+    expect(sent.indoor).toBe(false);
+
+    fireEvent.click(screen.getByLabelText(/Filmed indoors/i));
+    fireEvent.click(screen.getByLabelText(/High detail/i));
+    fireEvent.change(screen.getByLabelText(/Slice End/i), { target: { value: "60" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Launch Pipeline/i }));
+    await waitFor(() => expect(mockCreateJob).toHaveBeenCalledTimes(2));
+    expect(mockCreateJob.mock.calls[1][0]).toMatchObject({ indoor: true, max_gaussians: 3000000 });
   });
 
   it("sends steps and splat limit typed by hand", async () => {
