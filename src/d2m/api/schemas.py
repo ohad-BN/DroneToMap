@@ -57,7 +57,7 @@ class JobCreateRequest(BaseModel):
     chunk_length_m: float | None = Field(default=None, gt=2.0, le=200.0)
     chunk_overlap_kfs: int | None = Field(default=None, ge=0, le=30)
     importance_sampling: bool | None = None
-    engine_version: EngineVersion = "v2"
+    engine_version: EngineVersion = "native"
     skybox: bool | None = None
     appearance_mode: AppearanceMode | None = None
     merge_mode: MergeMode | None = None
@@ -66,7 +66,10 @@ class JobCreateRequest(BaseModel):
     def _validate_slice_window(self) -> "JobCreateRequest":
         if self.slice_end_s <= self.slice_start_s:
             raise ValueError("slice_end_s must be strictly greater than slice_start_s.")
-        if self.engine_version == "native" and (self.camera_mode != "single_lens" or self.chunked or self.repair_blindspots):
+        python_only = self.camera_mode != "single_lens" or self.chunked or self.repair_blindspots
+        if python_only and "engine_version" not in self.model_fields_set:
+            self.engine_version = "v2"
+        if self.engine_version == "native" and python_only:
             raise ValueError("The native engine needs camera_mode single_lens, without chunked or repair_blindspots.")
         if self.engine_version == "native":
             # Fill in the recipe now: once stored, a default looks the same as a choice.

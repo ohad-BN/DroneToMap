@@ -48,6 +48,16 @@ def test_compare_flags_e10_e14_style_regressions_and_vram() -> None:
 
 
 @pytest.mark.unit
+def test_compare_does_not_expect_a_clip_cut_from_mid_flight_to_close_a_loop() -> None:
+    clip = BenchmarkRecord(
+        run_id="mid-flight", dataset="indoor", frame_count=100, slice_start_s=120.0, slice_end_s=240.0,
+        stage_times=StageTimes(pose_s=30.0, total_s=30.0), quality=QualityMetrics(psnr_onpath_db=23.0),
+        trajectory=TrajectoryMetrics(path_closure_horiz_m=25.0), peak_vram_mb=1500.0,
+    )
+    assert compare_records(clip, load_benchmark(E6_FIXTURE))["warnings"] == []
+
+
+@pytest.mark.unit
 def test_render_markdown_contains_expected_headers() -> None:
     e6 = load_benchmark(E6_FIXTURE)
     md = render_markdown(compare_records(e6, e6))

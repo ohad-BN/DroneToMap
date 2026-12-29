@@ -64,7 +64,7 @@ scripts\launch_app.bat                                            # website and 
 ```
 
 The website opens at http://127.0.0.1:5173 and the API documentation at http://127.0.0.1:8000/docs. Upload a
-recording, choose a time range and a quality tier, and follow the job until its scene can be opened. The website
+recording, choose a time range, and follow the job until its scene can be opened. The website
 trains with the C++ engine when it is built, and otherwise says so and uses the slower Python one.
 
 ### From the command line

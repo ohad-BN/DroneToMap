@@ -58,8 +58,9 @@ with full rendering (`off`, `balanced`, `aggressive`).
 
 ## Quality tiers
 
-With the C++ engine, a website preset sets the training steps and the splat limit. Both grow with flights longer than
-120 seconds, up to three times the steps and 4 million splats. Only `standard` has been measured.
+The website trains with the C++ engine's `standard` recipe and has no tiers to choose from; steps and splat limit can be
+typed under Advanced. Through the API a tier sets both. They grow with flights longer than 120 seconds, up to three times
+the steps and 4 million splats. Only `standard` has been measured.
 
 | Tier | Steps | Splat limit |
 |---|---:|---:|
@@ -68,7 +69,7 @@ With the C++ engine, a website preset sets the training steps and the splat limi
 | `ultra` | 23,500 | 2.25 million |
 | `ultra_plus` | 23,500 | 3.0 million |
 
-With the Python engine:
+With the Python engine, on the website (Advanced > engine) and in the API:
 
 | Tier | GPU | Extract / poses / training size | Features | Estimated GPU memory |
 |---|---|---|---|---:|

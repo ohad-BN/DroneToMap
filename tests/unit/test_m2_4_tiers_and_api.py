@@ -201,3 +201,9 @@ def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:
 
         r_404 = client.get("/api/viewer/run-v1_demo/skybox")
         assert r_404.status_code == 404
+
+
+def test_the_cpp_engine_is_the_default_where_it_can_do_the_job() -> None:
+    assert JobCreateRequest(dataset_name="clip.OSV").engine_version == "native"
+    assert JobCreateRequest(dataset_name="clip.OSV", chunked=True).engine_version == "v2"
+    assert JobCreateRequest(dataset_name="clip.OSV", camera_mode="cubemap").engine_version == "v2"

@@ -1,6 +1,7 @@
 """Unit tests for d2m.pose.features (Layer 1, M3.P2)."""
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import pytest
 
@@ -53,7 +54,13 @@ def test_build_multiview_tracks_merges_and_drops_collisions() -> None:
 
 
 @pytest.mark.unit
-def test_estimate_relative_pose_bearing_recovers_rotation() -> None:
+@pytest.mark.parametrize("opencv_fails", [False, True])
+def test_estimate_relative_pose_bearing_recovers_rotation(opencv_fails: bool, monkeypatch) -> None:
+    if opencv_fails:  # OpenCV 5 can stop inside the five-point solver; the eight-point one takes over
+        def broken(*_args, **_kwargs):
+            raise cv2.error("solvePoly")
+
+        monkeypatch.setattr(cv2, "findEssentialMat", broken)
     rng = np.random.default_rng(42)
     pts = np.column_stack([
         rng.uniform(-3.0, 3.0, 80),

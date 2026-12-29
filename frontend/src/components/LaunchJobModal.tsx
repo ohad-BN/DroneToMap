@@ -116,11 +116,11 @@ function ultraPlusAdaptive(durS: number) {
 }
 
 /** Steps and splat limit of the C++ engine; the server applies the same rule (resolve_native_params in tiers.py). */
-function nativePlan(tier: TierSpec, durS: number) {
+function nativePlan(tier: TierSpec | undefined, durS: number) {
   const longer = Math.min(3, Math.max(1, durS / 120));
   return {
-    iters: Math.round(((tier.native_iters ?? 23_500) * longer) / 100) * 100,
-    maxGs: Math.min(4_000_000, Math.round(((tier.native_max_gaussians ?? 1_500_000) * longer) / 10_000) * 10_000),
+    iters: Math.round(((tier?.native_iters ?? 23_500) * longer) / 100) * 100,
+    maxGs: Math.min(4_000_000, Math.round(((tier?.native_max_gaussians ?? 1_500_000) * longer) / 10_000) * 10_000),
   };
 }
 
@@ -130,8 +130,8 @@ function nativeDiskGb(durS: number, workRes: number): number {
 }
 
 /** From a 120 s flight on an RTX 4070 Laptop: 4.3 min of training for 23,500 steps at 1024 px. */
-function nativeEtaS(tier: TierSpec, durS: number, workRes: number): number {
-  const trainS = 260 * (nativePlan(tier, durS).iters / 23_500) * Math.pow(workRes / 1024, 1.35);
+function nativeEtaS(iters: number, durS: number, workRes: number): number {
+  const trainS = 260 * (iters / 23_500) * Math.pow(workRes / 1024, 1.35);
   return Math.round((345 * durS) / 120 + (75 * durS) / 120 + trainS + 60);
 }
 
@@ -212,6 +212,8 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [engineVersion, setEngineVersion] = useState<EngineVersion>("v2");
   const [nativeReady, setNativeReady] = useState<boolean | null>(null);
   const [nativeRes, setNativeRes] = useState(1024);
+  const [nativeIters, setNativeIters] = useState<number | null>(null); // null: the recipe for this flight length
+  const [nativeMaxGs, setNativeMaxGs] = useState<number | null>(null);
   const isNative = engineVersion === "native";
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -287,8 +289,10 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     () => ultraPlusAdaptive(Math.max(1, sliceDurationS || 25)),
     [sliceDurationS]
   );
+  const recipe = nativePlan(tiers.find((t) => t.id === "standard"), Math.max(1, sliceDurationS));
+  const native = { iters: nativeIters ?? recipe.iters, maxGs: nativeMaxGs ?? recipe.maxGs };
   const effectiveRes = isNative ? nativeRes : activeTier.id === "ultra_plus" ? upAdaptive.workRes : workRes;
-  const effectiveMaxGs = activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
+  const effectiveMaxGs = isNative ? native.maxGs : activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
 
   const estRamMb = useMemo(
     () => estimateRamMb(activeTier, Math.max(1, sliceDurationS), effectiveRes),
@@ -300,9 +304,9 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
       mockMode
         ? 1
         : isNative
-          ? nativeEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes)
+          ? nativeEtaS(native.iters, Math.max(1, sliceDurationS), effectiveRes)
           : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative]
+    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, native.iters]
   );
 
   const applyClassHeroWindow = () => {
@@ -321,20 +325,22 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     const isUp = activeTier.id === "ultra_plus";
     try {
       if (isNative) {
-        // Steps and splat limit are left to the server's recipe.
+        // Steps and splat limit are left to the server's recipe unless someone typed their own.
         const job = await createJob({
           dataset_name: datasetName,
           slice_start_s: sliceStart,
           slice_end_s: sliceEnd,
-          tier: activeTier.id,
+          tier: "standard",
           camera_mode: "single_lens",
           work_res: nativeRes,
+          ...(nativeIters ? { iters: nativeIters } : {}),
+          ...(nativeMaxGs ? { max_gaussians: nativeMaxGs } : {}),
           engine_version: "native",
           repair_blindspots: false,
           repair_backend: "none",
           mock_mode: mockMode,
         });
-        toast.push("success", "Job queued", `${job.job_id} (${activeTier.label}) for ${datasetName}`);
+        toast.push("success", "Job queued", `${job.job_id} (Native C++/CUDA) for ${datasetName}`);
         onCreated(job);
         return;
       }
@@ -418,7 +424,40 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             </div>
 
             <div className="mt-5 space-y-5">
-              {/* Hardware-Aware Tier Presets */}
+              {/* The C++ engine has one recipe, so there is nothing to choose between */}
+              {isNative && (
+                <div
+                  data-testid="native-engine-card"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f2c230]/40 bg-[#f2c230]/10 px-4 py-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#f2c230]/20 text-[#f2c230]">
+                      <Cpu className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-[#f1efe9]">Native C++/CUDA Engine</span>
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-2 py-0.5 text-[10px] font-semibold text-[#f2c230]">
+                          <Star className="h-2.5 w-2.5 fill-current" />
+                          Default
+                        </span>
+                      </div>
+                      <p className="mono-num mt-0.5 text-[11px] text-[#cbd5e1]">
+                        {nativeRes}px · {formatGsCap(native.maxGs)} · {(native.iters / 1000).toFixed(1)}k iters · Rolling Shutter ·
+                        ~{((650 + (native.maxGs / 1_000_000) * 800) / 1024).toFixed(1)} GB VRAM
+                      </p>
+                    </div>
+                  </div>
+                  <span className="mono-num text-xs font-semibold text-[#f2c230]">
+                    {mockMode
+                      ? "ETA: ~1 s (mock)"
+                      : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
+                  </span>
+                </div>
+              )}
+
+              {/* Hardware-Aware Tier Presets (Python engines) */}
+              {!isNative && (
               <div>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#9aa0a8]">Hardware-Aware Preset</p>
@@ -432,18 +471,11 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   {tiers.map((t) => {
                     const active = selectedTierId === t.id;
                     const isRec = t.id === recommendedTier;
-                    const isUp = t.id === "ultra_plus" && !isNative;
-                    const plan = nativePlan(t, Math.max(1, sliceDurationS || 25));
-                    const cardRes = isNative ? nativeRes : isUp ? upAdaptive.workRes : t.m4_work_res;
-                    const cardGs = isNative ? plan.maxGs : isUp ? upAdaptive.maxTotalGs : t.max_gaussians;
-                    const cardVramMb = isNative
-                      ? 650 + (plan.maxGs / 1_000_000) * 800
-                      : isUp
-                        ? upAdaptive.peakVramMb
-                        : t.peak_vram_mb_est;
-                    const etaS = isNative
-                      ? nativeEtaS(t, Math.max(1, sliceDurationS || 25), nativeRes)
-                      : estimateTotalEtaS(
+                    const isUp = t.id === "ultra_plus";
+                    const cardRes = isUp ? upAdaptive.workRes : t.m4_work_res;
+                    const cardGs = isUp ? upAdaptive.maxTotalGs : t.max_gaussians;
+                    const cardVramMb = isUp ? upAdaptive.peakVramMb : t.peak_vram_mb_est;
+                    const etaS = estimateTotalEtaS(
                       t,
                       Math.max(1, sliceDurationS || 25),
                       cardRes,
@@ -484,7 +516,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                           </div>
                         ) : (
                           <div className="mono-num mt-1 text-[9px] text-[#9aa0a8]">
-                            {Math.round((isNative ? plan.iters : t.iters) / 1000)}k it · single-pass
+                            {Math.round(t.iters / 1000)}k it · single-pass
                           </div>
                         )}
                         <div className="mono-num mt-1.5 flex items-center justify-between text-[10px] text-[#9aa0a8]">
@@ -496,6 +528,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   })}
                 </div>
               </div>
+              )}
 
               {nativeReady === false && (
                 <p role="alert" className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
@@ -654,7 +687,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             className="accent-ring mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           >
                             <option value="native" disabled={!nativeReady}>
-                              C++/CUDA (recommended)
+                              Native C++/CUDA (Default)
                             </option>
                             <option value="v2">V2 (MCMC + Skybox + Bilagrid)</option>
                             <option value="v1">V1 (Legacy Default)</option>
@@ -673,18 +706,19 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             <option value={1536}>1536 (Ultra+ Hero)</option>
                           </select>
                         </label>
-                        {!isNative && (<>
                         <label className="block">
                           <span className="text-xs text-[#9aa0a8]">
-                            {activeTier.id === "ultra_plus" ? "Iters / Chunk" : "Iterations"}
+                            {!isNative && activeTier.id === "ultra_plus" ? "Iters / Chunk" : "Iterations"}
                           </span>
                           <input
                             type="number"
                             min={1000}
                             max={100000}
-                            step={500}
-                            value={iters}
-                            onChange={(e) => setIters(Number(e.target.value))}
+                            step={100}
+                            value={isNative ? native.iters : iters}
+                            onChange={(e) =>
+                              isNative ? setNativeIters(Number(e.target.value) || null) : setIters(Number(e.target.value))
+                            }
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           />
                         </label>
@@ -694,12 +728,15 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             type="number"
                             min={10000}
                             max={5000000}
-                            step={50000}
+                            step={10000}
                             value={effectiveMaxGs}
-                            onChange={(e) => setMaxGaussians(Number(e.target.value))}
+                            onChange={(e) =>
+                              isNative ? setNativeMaxGs(Number(e.target.value) || null) : setMaxGaussians(Number(e.target.value))
+                            }
                             className="accent-ring mono-num mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           />
                         </label>
+                        {!isNative && (<>
                         <div className="flex items-center justify-between sm:col-span-3">
                           <span className="inline-flex items-center gap-2 text-xs text-[#cbd5e1]">
                             <Sparkles className="h-3.5 w-3.5 text-[#f2c230]" />
@@ -734,7 +771,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                           <Cpu className="h-3.5 w-3.5" />
                           <span>
                             {isNative
-                              ? "Steps and splat limit follow the preset and the flight's length."
+                              ? "Steps and splat limit follow the flight's length until you type your own; clear a field to go back."
                               : "Depth stage skipped automatically for single_lens; reset_every=3000 + keep2 active."}
                           </span>
                         </div>
