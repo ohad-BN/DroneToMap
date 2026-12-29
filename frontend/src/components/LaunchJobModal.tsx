@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Cpu,
   HardDrive,
-  Layers,
   MemoryStick,
   Rocket,
   SlidersHorizontal,
@@ -176,20 +175,19 @@ export interface LaunchJobModalProps {
 export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobModalProps) {
   const toast = useToast();
   const [tiers, setTiers] = useState<TierSpec[]>(DEFAULT_TIERS);
-  const [recommendedTier, setRecommendedTier] = useState<TierId>("ultra_plus");
   const [availRamMb, setAvailRamMb] = useState<number>(0);
   const [totalRamMb, setTotalRamMb] = useState<number>(0);
   const [nvmeFreeGb, setNvmeFreeGb] = useState<number>(0);
 
-  const [selectedTierId, setSelectedTierId] = useState<TierId>("ultra_plus");
+  const [selectedTierId, setSelectedTierId] = useState<TierId>("standard");
   const [sliceStart, setSliceStart] = useState(15);
   const [sliceEnd, setSliceEnd] = useState(40);
-  const [workRes, setWorkRes] = useState(1536);
-  const [iters, setIters] = useState(7_500);
-  const [maxGaussians, setMaxGaussians] = useState(2_200_000);
+  const [workRes, setWorkRes] = useState(1024);
+  const [iters, setIters] = useState(23_500);
+  const [maxGaussians, setMaxGaussians] = useState(1_500_000);
   const [repairBlindspots, setRepairBlindspots] = useState(false);
   const [repairBackend, setRepairBackend] = useState<RepairBackend>("telea_depth");
-  const [engineVersion, setEngineVersion] = useState<EngineVersion>("v2");
+  const [engineVersion, setEngineVersion] = useState<EngineVersion>("native");
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -220,12 +218,11 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         if (!active) return;
         const nextTiers = Array.isArray(res.tiers) && res.tiers.length > 0 ? res.tiers : DEFAULT_TIERS;
         setTiers(nextTiers);
-        setRecommendedTier(res.recommended_tier);
         setAvailRamMb(res.avail_ram_mb ?? 0);
         setTotalRamMb(res.ram_total_mb ?? 0);
         setNvmeFreeGb(res.nvme_cache_free_gb ?? 0);
         const recSpec = nextTiers.find((t) => t.id === res.recommended_tier) ?? nextTiers[0];
-        if (recSpec) applyTier(recSpec, 25);
+        if (recSpec) setSelectedTierId(recSpec.id);
       })
       .catch(() => {
         // Keep built-in defaults if /api/tiers is temporarily unavailable
@@ -260,28 +257,31 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     () => ultraPlusAdaptive(Math.max(1, sliceDurationS || 25)),
     [sliceDurationS]
   );
-  const effectiveRes = activeTier.id === "ultra_plus" ? upAdaptive.workRes : workRes;
-  const effectiveMaxGs = activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
+  const effectiveRes = engineVersion === "native" ? workRes : activeTier.id === "ultra_plus" ? upAdaptive.workRes : workRes;
+  const effectiveMaxGs = engineVersion === "native" ? maxGaussians : activeTier.id === "ultra_plus" ? upAdaptive.maxTotalGs : maxGaussians;
 
   const estRamMb = useMemo(
     () => estimateRamMb(activeTier, Math.max(1, sliceDurationS), effectiveRes),
     [activeTier, sliceDurationS, effectiveRes]
   );
   const nvmeFallback = availRamMb > 0 && estRamMb > 0.25 * availRamMb;
-  const activeEtaS = useMemo(
-    () =>
-      mockMode
-        ? 1
-        : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode]
-  );
+  const activeEtaS = useMemo(() => {
+    if (mockMode) return 1;
+    if (engineVersion === "native") {
+      const dur = Math.max(1, sliceDurationS);
+      return Math.round(70 * (dur / 120) + 260 * (dur / 120) * (iters / 23_500) + (repairBlindspots ? 45 : 0) + 15);
+    }
+    return estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots);
+  }, [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, engineVersion]);
 
   const applyClassHeroWindow = () => {
     const is0006 = Boolean(datasetName?.includes("0006"));
     setSliceStart(is0006 ? 15 : 10);
     setSliceEnd(is0006 ? 40 : 35);
-    const upSpec = tiers.find((t) => t.id === "ultra_plus");
-    if (upSpec) applyTier(upSpec, 25);
+    if (engineVersion !== "native") {
+      const upSpec = tiers.find((t) => t.id === "ultra_plus");
+      if (upSpec) applyTier(upSpec, 25);
+    }
   };
 
   const handleSubmit = async (ev: React.FormEvent) => {
@@ -289,31 +289,36 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     if (!datasetName || sliceError) return;
     setSubmitting(true);
     setSubmitError(null);
-    const isUp = activeTier.id === "ultra_plus";
+    const isNative = engineVersion === "native";
+    const isUp = !isNative && activeTier.id === "ultra_plus";
     try {
       const job = await createJob({
         dataset_name: datasetName,
         slice_start_s: sliceStart,
         slice_end_s: sliceEnd,
-        tier: activeTier.id,
+        tier: isNative ? "standard" : activeTier.id,
         camera_mode: "single_lens",
         work_res: effectiveRes,
         iters,
         max_gaussians: effectiveMaxGs,
-        grow_grad2d: activeTier.grow_grad2d,
-        refine_every: activeTier.refine_every,
-        reset_every: activeTier.reset_every,
+        grow_grad2d: isNative ? 0.00075 : activeTier.grow_grad2d,
+        refine_every: isNative ? 150 : activeTier.refine_every,
+        reset_every: isNative ? 3000 : activeTier.reset_every,
         nvme_fallback: availRamMb > 0 ? nvmeFallback : undefined,
-        chunked: isUp ? true : undefined,
+        chunked: isNative ? false : isUp ? true : undefined,
         chunk_length_m: isUp ? upAdaptive.chunkLengthM : undefined,
         chunk_overlap_kfs: isUp ? upAdaptive.overlapKfs : undefined,
-        importance_sampling: isUp ? true : undefined,
+        importance_sampling: isNative || isUp ? true : undefined,
         engine_version: engineVersion,
         repair_blindspots: repairBlindspots,
         repair_backend: repairBlindspots ? repairBackend : "none",
         mock_mode: mockMode,
       });
-      toast.push("success", "Job queued", `${job.job_id} (${activeTier.label}) for ${datasetName}`);
+      toast.push(
+        "success",
+        "Job queued",
+        `${job.job_id} (${isNative ? "Native C++/CUDA" : activeTier.label}) for ${datasetName}`
+      );
       onCreated(job);
     } catch (err) {
       const msg =
@@ -354,7 +359,13 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Unstitched Single-Lens Pipeline ({engineVersion === "v2" ? "V2 MCMC+Skybox+Bilagrid" : "V1 Legacy"})
+                  Launch Unstitched Single-Lens Pipeline (
+                  {engineVersion === "native"
+                    ? "Native C++/CUDA + Rolling Shutter"
+                    : engineVersion === "v2"
+                      ? "V2 MCMC+Skybox+Bilagrid"
+                      : "V1 Legacy"}
+                  )
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -371,76 +382,36 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             </div>
 
             <div className="mt-5 space-y-5">
-              {/* Hardware-Aware Tier Presets */}
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#9aa0a8]">Hardware-Aware Preset</p>
-                  <span className="mono-num text-[11px] text-[#f2c230]">
-                    {mockMode
-                      ? "ETA: ~1 s (mock)"
-                      : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
-                  </span>
+              {/* Native Engine Summary Card (no tiers) */}
+              <div
+                data-testid="native-engine-card"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f2c230]/40 bg-[#f2c230]/10 px-4 py-3"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#f2c230]/20 text-[#f2c230]">
+                    <Cpu className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-[#f1efe9]">
+                        {engineVersion === "native" ? "Native C++/CUDA Engine" : activeTier.label}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-2 py-0.5 text-[10px] font-semibold text-[#f2c230]">
+                        <Star className="h-2.5 w-2.5 fill-current" />
+                        Default
+                      </span>
+                    </div>
+                    <p className="mono-num mt-0.5 text-[11px] text-[#cbd5e1]">
+                      {effectiveRes}px · {formatGsCap(effectiveMaxGs)} · {(iters / 1000).toFixed(1)}k iters ·{" "}
+                      {engineVersion === "native" ? "Rolling Shutter · ~1.5 GB VRAM" : "Python Fallback"}
+                    </p>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {tiers.map((t) => {
-                    const active = selectedTierId === t.id;
-                    const isRec = t.id === recommendedTier;
-                    const isUp = t.id === "ultra_plus";
-                    const cardRes = isUp ? upAdaptive.workRes : t.m4_work_res;
-                    const cardGs = isUp ? upAdaptive.maxTotalGs : t.max_gaussians;
-                    const cardVramMb = isUp ? upAdaptive.peakVramMb : t.peak_vram_mb_est;
-                    const etaS = estimateTotalEtaS(
-                      t,
-                      Math.max(1, sliceDurationS || 25),
-                      cardRes,
-                      t.iters,
-                      repairBlindspots
-                    );
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => applyTier(t)}
-                        data-testid={`tier-card-${t.id}`}
-                        className={`relative rounded-xl border px-3 py-3 text-left transition ${
-                          active
-                            ? "border-[#f2c230] bg-[#f2c230]/12 text-[#f1efe9] shadow-[0_0_20px_rgba(242,194,48,0.12)]"
-                            : "border-white/[0.08] bg-white/[0.03] text-[#9aa0a8] hover:border-white/20 hover:text-white"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-semibold text-[#f1efe9]">{t.label}</span>
-                          {isRec && (
-                            <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[#f2c230]">
-                              <Star className="h-2.5 w-2.5 fill-current" />
-                              Auto
-                            </span>
-                          )}
-                        </div>
-                        <div className="mono-num mt-1.5 text-[10px] text-[#cbd5e1]">
-                          {isUp
-                            ? `${cardRes}px ${upAdaptive.hero ? "Hero" : "Chunked"}`
-                            : `${cardRes}px`}{" "}
-                          · {formatGsCap(cardGs)}
-                        </div>
-                        {isUp ? (
-                          <div className="mt-1 flex items-center gap-1 text-[9px] text-sky-300">
-                            <Layers className="h-2.5 w-2.5" />
-                            <span>~{upAdaptive.estChunks} chunks · Sky-Downweight</span>
-                          </div>
-                        ) : (
-                          <div className="mono-num mt-1 text-[9px] text-[#9aa0a8]">
-                            {Math.round(t.iters / 1000)}k it · single-pass
-                          </div>
-                        )}
-                        <div className="mono-num mt-1.5 flex items-center justify-between text-[10px] text-[#9aa0a8]">
-                          <span>&lt; {(cardVramMb / 1024).toFixed(1)} GB</span>
-                          <span className={active ? "text-[#f2c230]" : ""}>{formatEta(etaS)}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                <span className="mono-num text-xs font-semibold text-[#f2c230]">
+                  {mockMode
+                    ? "ETA: ~1 s (mock)"
+                    : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
+                </span>
               </div>
 
               {/* RAM / NVMe Preflight Bar */}
@@ -579,6 +550,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             onChange={(e) => setEngineVersion(e.target.value as EngineVersion)}
                             className="accent-ring mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           >
+                            <option value="native">Native C++/CUDA (Default)</option>
                             <option value="v2">V2 (MCMC + Skybox + Bilagrid)</option>
                             <option value="v1">V1 (Legacy Default)</option>
                           </select>

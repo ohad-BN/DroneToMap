@@ -122,16 +122,10 @@ describe("LaunchJobModal (M10.5)", () => {
       </ToastProvider>
     );
 
-    expect(await screen.findByTestId("tier-card-quick")).toBeInTheDocument();
-    expect(screen.getByTestId("tier-card-standard")).toBeInTheDocument();
-    expect(screen.getByTestId("tier-card-ultra")).toBeInTheDocument();
-    expect(screen.getByTestId("tier-card-ultra_plus")).toBeInTheDocument();
+    expect(await screen.findByTestId("native-engine-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("tier-card-quick")).not.toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByTestId("tier-card-quick")).toHaveTextContent(/Auto/i);
-    });
-
-    // At 120s quick tier exceeds 25% of 6 GB free -> NVMe fallback banner
+    // At 120s exceeds 25% of 6 GB free -> NVMe fallback banner
     fireEvent.change(screen.getByLabelText(/Slice Start/i), { target: { value: "0" } });
     fireEvent.change(screen.getByLabelText(/Slice End/i), { target: { value: "120" } });
     expect(screen.getByTestId("preflight-bar")).toHaveTextContent(/NVMe ring fallback enabled/i);
@@ -141,7 +135,7 @@ describe("LaunchJobModal (M10.5)", () => {
       expect(mockCreateJob).toHaveBeenCalledWith(
         expect.objectContaining({
           dataset_name: "DJI_0005_D.OSV",
-          tier: "quick",
+          engine_version: "native",
           camera_mode: "single_lens",
           repair_blindspots: false,
           nvme_fallback: true,
@@ -151,7 +145,7 @@ describe("LaunchJobModal (M10.5)", () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-selects ultra_plus on 8 GB / 40 GB RAM, adapts 1536<->1280, and sets Class Hero window", async () => {
+  it("uses Native C++/CUDA defaults (1024px, 23.5k iters, 1.5M GS) and sets Class Hero window", async () => {
     mockGetTiers.mockResolvedValue({
       recommended_tier: "ultra_plus",
       vram_total_mb: 8188,
@@ -170,34 +164,27 @@ describe("LaunchJobModal (M10.5)", () => {
       </ToastProvider>
     );
 
-    const upCard = await screen.findByTestId("tier-card-ultra_plus");
-    await waitFor(() => {
-      expect(upCard).toHaveTextContent(/Auto/i);
-    });
-    // Default 25s slice -> 1536px Hero
-    expect(upCard).toHaveTextContent(/1536px Hero/i);
+    const card = await screen.findByTestId("native-engine-card");
+    expect(card).toHaveTextContent(/Native C\+\+\/CUDA Engine/i);
+    expect(card).toHaveTextContent(/1024px/i);
 
-    // Extending slice to 60s switches card to 1280px Chunked
+    // Extending slice to 60s keeps native single-pass, Class Hero restores [15, 40]
     fireEvent.change(screen.getByLabelText(/Slice Start/i), { target: { value: "0" } });
     fireEvent.change(screen.getByLabelText(/Slice End/i), { target: { value: "60" } });
-    expect(upCard).toHaveTextContent(/1280px Chunked/i);
-
-    // Clicking Class Hero button restores [15, 40] -> 1536px Hero
     fireEvent.click(screen.getByRole("button", { name: /Class Hero/i }));
     expect(screen.getByLabelText(/Slice Start/i)).toHaveValue(15);
     expect(screen.getByLabelText(/Slice End/i)).toHaveValue(40);
-    expect(upCard).toHaveTextContent(/1536px Hero/i);
 
     fireEvent.click(screen.getByRole("button", { name: /Launch Pipeline/i }));
     await waitFor(() => {
       expect(mockCreateJob).toHaveBeenCalledWith(
         expect.objectContaining({
-          tier: "ultra_plus",
-          work_res: 1536,
-          chunked: true,
+          engine_version: "native",
+          work_res: 1024,
+          iters: 23500,
+          max_gaussians: 1500000,
+          chunked: false,
           importance_sampling: true,
-          chunk_length_m: 22,
-          chunk_overlap_kfs: 4,
           slice_start_s: 15,
           slice_end_s: 40,
         })

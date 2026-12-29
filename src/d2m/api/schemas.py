@@ -13,7 +13,7 @@ FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
 TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
-EngineVersion = Literal["v1", "v2"]
+EngineVersion = Literal["native", "v2", "v1"]
 AppearanceMode = Literal["none", "affine", "bilagrid"]
 MergeMode = Literal["neighbor_dedup", "voronoi_global"]
 ImageFormat = Literal["jpeg", "webp"]
@@ -57,7 +57,7 @@ class JobCreateRequest(BaseModel):
     chunk_length_m: float | None = Field(default=None, gt=2.0, le=200.0)
     chunk_overlap_kfs: int | None = Field(default=None, ge=0, le=30)
     importance_sampling: bool | None = None
-    engine_version: EngineVersion = "v2"
+    engine_version: EngineVersion = "native"
     skybox: bool | None = None
     appearance_mode: AppearanceMode | None = None
     merge_mode: MergeMode | None = None

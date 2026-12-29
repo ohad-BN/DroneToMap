@@ -616,30 +616,42 @@ class JobOrchestrator:
             depth_manifest = depth_dir / "depth_manifest.json"
             dur_s = max(1.0, float(req.slice_end_s - req.slice_start_s))
             cam_mode = req.camera_mode
-            is_up = tier.id == "ultra_plus"
+            eng_ver = str(getattr(req, "engine_version", "native")).lower()
+            is_native = eng_ver == "native"
+            is_up = tier.id == "ultra_plus" and not is_native
             up = resolve_ultra_plus_params(dur_s) if is_up else None
             use_chunked = (
-                bool(req.chunked) if req.chunked is not None else is_up
-            ) and cam_mode == "single_lens"
+                False
+                if is_native
+                else ((bool(req.chunked) if req.chunked is not None else is_up) and cam_mode == "single_lens")
+            )
             use_imp = (
-                bool(req.importance_sampling) if req.importance_sampling is not None else is_up
+                bool(req.importance_sampling) if req.importance_sampling is not None else (is_up or is_native)
             )
 
             eff_work_res = (
                 int(up["work_res"])
                 if (is_up and up is not None)
-                else (tier.m4_work_res if req.tier is not None else int(req.work_res))
+                else (int(req.work_res) if is_native else (tier.m4_work_res if req.tier is not None else int(req.work_res)))
             )
             eff_max_gs = (
                 int(up["max_total_gaussians"])
                 if (is_up and up is not None)
-                else (tier.max_gaussians if req.tier is not None else int(req.max_gaussians))
+                else (
+                    (int(req.max_gaussians) if req.max_gaussians != 850_000 else 1_500_000)
+                    if is_native
+                    else (tier.max_gaussians if req.tier is not None else int(req.max_gaussians))
+                )
             )
-            eff_iters = int(req.iters) if req.iters is not None else tier.iters
+            eff_iters = int(req.iters) if req.iters is not None else (23500 if is_native else tier.iters)
             eff_grow = float(req.grow_grad2d) if req.grow_grad2d is not None else tier.grow_grad2d
             eff_refine_every = int(req.refine_every) if req.refine_every is not None else tier.refine_every
             eff_reset_every = int(req.reset_every) if req.reset_every is not None else tier.reset_every
-            eff_kfs = estimate_max_train_kfs(tier, dur_s)
+            eff_kfs = (
+                max(35, min(900, int(round(dur_s / 0.45))))
+                if is_native
+                else estimate_max_train_kfs(tier, dur_s)
+            )
             if cam_mode == "single_lens":
                 cache_items = max(1024, eff_kfs * 10 + 64)
             elif cam_mode == "cubemap":
@@ -708,16 +720,28 @@ class JobOrchestrator:
                     cmd += ["--save-chunks-dir", str(train_dir / "chunks")]
             if use_imp:
                 cmd += ["--importance-sampling"]
-            from d2m.api.tiers import resolve_v2_cli_flags
+            if is_native:
+                cmd += [
+                    "--engine",
+                    "native",
+                    "--init-mode",
+                    "landmarks",
+                    "--no-chunked",
+                    "--no-skybox",
+                    "--appearance-mode",
+                    "none",
+                ]
+            else:
+                from d2m.api.tiers import resolve_v2_cli_flags
 
-            cmd += resolve_v2_cli_flags(
-                tier.id,
-                engine_version=str(getattr(req, "engine_version", "v2")),
-                skybox=getattr(req, "skybox", None),
-                appearance_mode=getattr(req, "appearance_mode", None),
-                merge_mode=getattr(req, "merge_mode", None),
-                use_chunked=use_chunked,
-            )
+                cmd += resolve_v2_cli_flags(
+                    tier.id,
+                    engine_version=eng_ver,
+                    skybox=getattr(req, "skybox", None),
+                    appearance_mode=getattr(req, "appearance_mode", None),
+                    merge_mode=getattr(req, "merge_mode", None),
+                    use_chunked=use_chunked,
+                )
             drone_mask_path = pose_dir / "drone_mask.npz"
             if cam_mode == "single_lens" and drone_mask_path.is_file():
                 cmd += ["--drone-mask-path", str(drone_mask_path)]
@@ -1091,6 +1115,37 @@ class JobOrchestrator:
         done_job = self.store.get(job_id)
         if done_job is None:
             return
+        if not done_job.mock_mode:
+            train_dir = self.store.stage_dir(job_id, "train")
+            extract_manifest = self.store.stage_dir(job_id, "extract") / "manifest.json"
+            if (train_dir / "splat.ply").is_file() and not (train_dir / "collision_grid.bin").is_file():
+                try:
+                    col_cmd = resolve_cli_command("d2m-collision", "d2m.collision.cli") + [
+                        "build",
+                        str(train_dir),
+                    ]
+                    self.store.append_log(job_id, f"[post] Building collision grid: {col_cmd}")
+                    self._run_subprocess(job_id, col_cmd)
+                except Exception as exc:
+                    self.store.append_log(job_id, f"[post] Warning: collision build failed: {exc}")
+            if (train_dir / "splat.ply").is_file() and not (train_dir / "scene_bundle.json").is_file():
+                try:
+                    from d2m.bundle import build_and_write_bundle
+
+                    eng_ver = (
+                        str(done_job.request.engine_version).lower()
+                        if done_job.request is not None
+                        else "native"
+                    )
+                    b_eng = "d2m_v1" if eng_ver == "v1" else ("devenav" if eng_ver == "native" else "d2m_v2")
+                    build_and_write_bundle(
+                        train_dir,
+                        engine=b_eng,
+                        manifest_path=extract_manifest if extract_manifest.is_file() else None,
+                        scene_id=job_id,
+                    )
+                except Exception as exc:
+                    self.store.append_log(job_id, f"[post] Warning: scene_bundle build failed: {exc}")
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
