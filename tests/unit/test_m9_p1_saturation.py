@@ -257,6 +257,7 @@ def test_worker_commands_and_non_degrading_m5_guard(tmp_path: Path) -> None:
     assert orch._active_scene_dir(job) == bs_dir
 
 
+@pytest.mark.cuda  # checks the gsplat that setup_env.ps1 installs and patches, on machines that train
 def test_gsplat_opacity_reset_patch_present() -> None:
     from gsplat.strategy.default import DefaultStrategy
 
