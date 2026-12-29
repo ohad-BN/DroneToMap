@@ -24,8 +24,8 @@ jobs:
       D2M_CACHE_DIR: ${{ github.workspace }}\cache
       D2M_DISABLE_CUDA_OPS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -35,7 +35,7 @@ jobs:
       - name: Install the project
         run: |
           pip install -e ".[dev,api,pose]"
-          pip install gsplat==1.5.3 matplotlib
+          pip install gsplat==1.5.3 matplotlib pytest-github-actions-annotate-failures
       - name: Test
         run: python -m pytest -q --cov=d2m --cov-report=term
 
@@ -47,8 +47,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
