@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Home,
   Ruler,
+  StickyNote,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -19,6 +20,14 @@ const FOVEA_MODES: Array<{ key: FoveatedMode; label: string }> = [
   { key: "aggressive", label: "AGG" },
 ];
 
+/** What a click in the scene does. */
+export type ViewerTool = "measure" | "notes";
+
+const TOOLS = [
+  { key: "measure", Icon: Ruler, label: "Measure a distance", shortcut: "X" },
+  { key: "notes", Icon: StickyNote, label: "Notes", shortcut: "N" },
+] as const;
+
 export interface FoveatedHudProps {
   jobId: string;
   datasetName?: string;
@@ -30,7 +39,7 @@ export interface FoveatedHudProps {
   debugRing: boolean;
   gazeFollow: boolean;
   reliability: boolean;
-  measuring: boolean;
+  tool: ViewerTool | null;
   hasReliability: boolean;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
@@ -38,7 +47,7 @@ export interface FoveatedHudProps {
   onToggleDebugRing: () => void;
   onToggleGazeFollow: () => void;
   onToggleReliability: () => void;
-  onToggleMeasuring: () => void;
+  onToggleTool: (tool: ViewerTool) => void;
   onToggleResPreset: () => void;
   onSnapshot: () => void;
   onToggleHelp: () => void;
@@ -59,6 +68,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["C / O / R", "Chase / Overview / Reset to flight path"],
   ["L / M", "Toggle 3D route line / Three.js 3D Map"],
   ["F / G", "Cycle Foveation mode / toggle debug ring"],
+  ["N", "Show the notes and add one by a click"],
   ["X", "Measure the distance between two clicks"],
   ["T", "Show how far each part can be trusted"],
   ["Esc / ?", "Close modal / toggle this help"],
@@ -75,7 +85,7 @@ export function FoveatedHud({
   debugRing,
   gazeFollow,
   reliability,
-  measuring,
+  tool,
   hasReliability,
   resPreset,
   showHelp,
@@ -83,7 +93,7 @@ export function FoveatedHud({
   onToggleDebugRing,
   onToggleGazeFollow,
   onToggleReliability,
-  onToggleMeasuring,
+  onToggleTool,
   onToggleResPreset,
   onSnapshot,
   onToggleHelp,
@@ -194,20 +204,23 @@ export function FoveatedHud({
             <Crosshair className="h-3.5 w-3.5" />
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleMeasuring}
-            aria-pressed={measuring}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
-              measuring
-                ? "border-[#f2c230]/60 bg-[#f2c230]/20 text-[#f2c230]"
-                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
-            }`}
-            title="Measure a distance (X)"
-            aria-label="Measure a distance"
-          >
-            <Ruler className="h-3.5 w-3.5" />
-          </button>
+          {TOOLS.map(({ key, Icon, label, shortcut }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onToggleTool(key)}
+              aria-pressed={tool === key}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                tool === key
+                  ? "border-[#f2c230]/60 bg-[#f2c230]/20 text-[#f2c230]"
+                  : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+              }`}
+              title={`${label} (${shortcut})`}
+              aria-label={label}
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          ))}
 
           <button
             type="button"

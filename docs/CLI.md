@@ -68,6 +68,11 @@ picked from two places on one indoor flight differed by about 1 cm (median of 23
 drone's telemetry. Two doors in that flight measured 1.99-2.03 m high, against a usual 2.0-2.1 m, so it is right to within
 about 5%; no tape measure has been used.
 
+## Notes
+
+Press N in the viewer, click a point and write. Notes are saved in `notes.json` next to the model, so everyone who opens
+that scene on the same server sees them. In the simulator X and N fly the drone; use the buttons at the top right there.
+
 ## Rendering speed
 
 ```powershell

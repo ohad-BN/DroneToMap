@@ -5,7 +5,9 @@ import {
   getJob,
   getNearestViewerFrame,
   getViewerBundle,
+  getViewerNotes,
   pickViewerPoint,
+  putViewerNotes,
   getViewerCollisionGrid,
   getViewerCollisionMeta,
   getViewerCourse,
@@ -23,6 +25,7 @@ import type {
   FlightMode,
   FoveatedMode,
   JobRecord,
+  SceneNote,
   SimCameraView,
   ViewerFrameItem,
   ViewerFrameMeta,
@@ -32,7 +35,8 @@ import type {
 import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
-import { FoveatedHud } from "../components/FoveatedHud";
+import { NotesPanel } from "../components/NotesPanel";
+import { FoveatedHud, type ViewerTool } from "../components/FoveatedHud";
 import { MeasureOverlay, type MeasurePoint } from "../components/MeasureOverlay";
 import { PlaybackDock } from "../components/PlaybackDock";
 import { RouteOverlayCanvas } from "../components/RouteOverlayCanvas";
@@ -50,6 +54,7 @@ import {
   viewmatFromPose,
   type FreeCameraState,
   type Mat4,
+  type Vec3,
 } from "../viewer/cameraMath";
 import { CollisionWorld, type DebugWireBox, type SixDirProbes } from "../viewer/collisionWorld";
 import {
@@ -125,7 +130,9 @@ export function ViewerPage() {
   const [reliability, setReliability] = useState(false);
   const [hasReliability, setHasReliability] = useState(false);
   const reliabilityRef = useRef(false);
-  const [measuring, setMeasuring] = useState(false);
+  const [tool, setTool] = useState<ViewerTool | null>(null);
+  const [notes, setNotes] = useState<SceneNote[]>([]);
+  const [noteDraft, setNoteDraft] = useState<Vec3 | null>(null);
   const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
   const pressRef = useRef({ x: 0, y: 0 });
   const [gazeFollow, setGazeFollow] = useState(false);
@@ -369,6 +376,12 @@ export function ViewerPage() {
     };
   }, [computeSimViewmat]);
 
+  const toggleTool = useCallback((next: ViewerTool) => {
+    setTool((current) => (current === next ? null : next));
+    setMeasurePoints([]);
+    setNoteDraft(null);
+  }, []);
+
   const pushCurrentFrame = useCallback(() => {
     const req = buildRequest();
     if (!req) return;
@@ -419,6 +432,14 @@ export function ViewerPage() {
         setHasReliability(false);
       });
 
+    getViewerNotes(jobId)
+      .then((found) => {
+        if (active) setNotes(found);
+      })
+      .catch((err) => {
+        if (active) toast.push("error", "Notes could not be loaded", err instanceof Error ? err.message : String(err));
+      });
+
     setCollisionStatus("Loading...");
     Promise.all([
       getViewerCollisionMeta(jobId).catch(() => null),
@@ -450,7 +471,7 @@ export function ViewerPage() {
     return () => {
       active = false;
     };
-  }, [jobId]);
+  }, [jobId, toast]);
 
   // M3.8 / M3.9: Recompute Forza spline & CourseEngine whenever courseData changes
   useEffect(() => {
@@ -891,9 +912,6 @@ export function ViewerPage() {
           setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
         } else if (ev.code === "KeyT") {
           setReliability((v) => !v);
-        } else if (ev.code === "KeyX") {
-          setMeasuring((v) => !v);
-          setMeasurePoints([]);
         } else if (ev.code === "KeyG") {
           setDebugRing((v) => !v);
         } else if (ev.code === "KeyL") {
@@ -918,8 +936,9 @@ export function ViewerPage() {
       } else if (ev.code === "KeyT") {
           setReliability((v) => !v);
         } else if (ev.code === "KeyX") {
-          setMeasuring((v) => !v);
-          setMeasurePoints([]);
+          toggleTool("measure");
+        } else if (ev.code === "KeyN") {
+          toggleTool("notes");
         } else if (ev.code === "KeyG") {
         setDebugRing((v) => !v);
       } else if (ev.code === "KeyC") {
@@ -1001,14 +1020,19 @@ export function ViewerPage() {
     dragRef.current.active = false;
   };
 
-  const toggleMeasuring = () => {
-    setMeasuring((v) => !v);
-    setMeasurePoints([]);
+  const saveNotes = async (next: SceneNote[]) => {
+    if (!jobId) return;
+    try {
+      setNotes(await putViewerNotes(jobId, next));
+      setNoteDraft(null);
+    } catch (err) {
+      toast.push("error", "Notes were not saved", err instanceof Error ? err.message : String(err));
+    }
   };
 
-  // A click that did not turn the camera marks a point; the third one starts a new line.
-  const handleMeasureClick = async (ev: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!measuring || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
+  // A click that did not turn the camera marks a point. When measuring, the third one starts a new line.
+  const handleToolClick = async (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!tool || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
     const { width, height } = alignedRenderSize(resRef.current);
     const viewmat =
       viewerModeRef.current === "simulator"
@@ -1021,10 +1045,14 @@ export function ViewerPage() {
         toast.push("info", "Nothing there", "The click went through empty space.");
         return;
       }
+      if (tool === "notes") {
+        setNoteDraft(hit.point);
+        return;
+      }
       const point: MeasurePoint = { pos: hit.point, spreadM: hit.spread_m ?? 0 };
       setMeasurePoints((prev) => (prev.length >= 2 ? [point] : [...prev, point]));
     } catch (err) {
-      toast.push("error", "Could not measure", err instanceof Error ? err.message : String(err));
+      toast.push("error", "Could not find that point", err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -1097,9 +1125,9 @@ export function ViewerPage() {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onClick={(ev) => void handleMeasureClick(ev)}
+        onClick={(ev) => void handleToolClick(ev)}
         onWheel={handleWheel}
-        className={`fixed inset-0 z-0 h-full w-full object-fill ${measuring ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"} ${
+        className={`fixed inset-0 z-0 h-full w-full object-fill ${tool ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"} ${
           showMap3D ? "invisible" : "visible"
         }`}
       />
@@ -1143,7 +1171,19 @@ export function ViewerPage() {
         />
       )}
 
-      {measuring && !showMap3D && (
+      {tool === "notes" && !showMap3D && (
+        <NotesPanel
+          notes={notes}
+          draft={noteDraft}
+          viewmat={activeViewmat}
+          {...alignedRenderSize(resPreset)}
+          fovDeg={FOV_DEG}
+          onSave={(text) => noteDraft && void saveNotes([...notes, { id: crypto.randomUUID(), pos: noteDraft, text }])}
+          onCancel={() => setNoteDraft(null)}
+          onDelete={(id) => void saveNotes(notes.filter((n) => n.id !== id))}
+        />
+      )}
+      {tool === "measure" && !showMap3D && (
         <MeasureOverlay points={measurePoints} viewmat={activeViewmat} {...alignedRenderSize(resPreset)} fovDeg={FOV_DEG} />
       )}
 
@@ -1270,8 +1310,8 @@ export function ViewerPage() {
         gazeFollow={gazeFollow}
         reliability={reliability && hasReliability}
         hasReliability={hasReliability}
-        measuring={measuring}
-        onToggleMeasuring={toggleMeasuring}
+        tool={tool}
+        onToggleTool={toggleTool}
         onToggleReliability={() => setReliability((v) => !v)}
         resPreset={resPreset}
         showHelp={showHelp}

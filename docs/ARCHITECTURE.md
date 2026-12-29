@@ -58,6 +58,7 @@ Every stage reads files and writes files, so each can be rerun or replaced alone
 | `scene_bundle.json` | `d2m-train` | Lists the files of a scene: the contract with the simulator |
 | `train_summary.json`, `train_benchmark.json` | `d2m-train` | Quality, time and memory |
 | `collision_grid.bin`, `collision_meta.json` | `d2m-collision` | Occupied voxels |
+| `notes.json` | server | Notes pinned to points of the scene |
 | `reliability.npz` | `d2m-train reliability` | For every splat of `splat.ply`: how far it is from the photos, and how many keyframes show it |
 
 Positions are metres in a right-handed east, north, up frame. Orientations are `w, x, y, z` quaternions that map

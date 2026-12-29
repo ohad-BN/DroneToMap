@@ -312,6 +312,12 @@ export interface ViewerRenderRequest {
   quality?: number;
 }
 
+export interface SceneNote {
+  id: string;
+  pos: [number, number, number];
+  text: string;
+}
+
 export interface ViewerPick {
   point: [number, number, number] | null;
   distance_m: number | null;

@@ -18,6 +18,7 @@ import type {
   ViewerFramesResponse,
   ViewerBundleResponse,
   ViewerReleaseResponse,
+  SceneNote,
   ViewerPick,
   ViewerRenderRequest,
 } from "./types";
@@ -283,6 +284,20 @@ export function putViewerCourse(
     `/api/viewer/${encodeURIComponent(jobId)}/course`,
     { method: "PUT", body: JSON.stringify(course) }
   );
+}
+
+export async function getViewerNotes(jobId: string, signal?: AbortSignal): Promise<SceneNote[]> {
+  return (await requestJson<{ notes: SceneNote[] }>(`/api/viewer/${encodeURIComponent(jobId)}/notes`, { signal })).notes;
+}
+
+/** Replaces all notes of the scene. */
+export async function putViewerNotes(jobId: string, notes: SceneNote[]): Promise<SceneNote[]> {
+  return (
+    await requestJson<{ notes: SceneNote[] }>(`/api/viewer/${encodeURIComponent(jobId)}/notes`, {
+      method: "PUT",
+      body: JSON.stringify({ notes }),
+    })
+  ).notes;
 }
 
 export function getViewerFrames(
