@@ -65,7 +65,8 @@ from it the colours say how well a surface was filmed, not how it looks from the
 Press X in the viewer and click two points; the line's length appears with its floor distance and height. The server
 finds each point from the depth of the model, and warns when a click falls on an edge or a blurred part. The same point
 picked from two places on one indoor flight differed by about 1 cm (median of 23 pairs). The scale itself comes from the
-drone's telemetry and has not been compared with a tape measure yet.
+drone's telemetry. Two doors in that flight measured 1.99-2.03 m high, against a usual 2.0-2.1 m, so it is right to within
+about 5%; no tape measure has been used.
 
 ## Rendering speed
 
