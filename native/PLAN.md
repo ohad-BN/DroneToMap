@@ -11,9 +11,9 @@ viewer and Studio UI belong to `devohad`; this branch does not touch `frontend/`
 | 2 | Baselines | outdoor and indoor clips measured with the Python trainer | done outdoors; the Python recipe diverges indoors (see below) |
 | 3 | Renderer | same image and gradients as gsplat, faster | done, 2.6x |
 | 4-5 | Training in C++ | outdoor quality at least the baseline's | done, 1.2 dB above the baseline raw, 0.65 dB exposure-matched |
-| 5b | Indoor quality | target set from the indoor baseline, then met | 24.32 dB / 0.849; no indoor baseline to compare with, since it diverges |
+| 5b | Indoor quality | target set from the indoor baseline, then met | 24.32 dB / 0.849; on 150-210 s: 24.61 dB / 0.832 against 21.55 dB / 0.801 for `devohad` |
 | 6 | Integration | `d2m-train run --engine native`, Python stays the default; output contract below | done |
-| 7 | Faster training | 1.7x the baseline | done, 2.75x; 2.05x against `devohad` with its CUDA kernels on |
+| 7 | Faster training | 1.7x the baseline | done, 2.75x; 2.05x against `devohad` with its CUDA kernels on; 4.3 minutes on an RTX 4070 |
 | 8 | Faster extraction and poses | 1.9x and 3.1x, no accuracy loss | done; poses 3.7x (291 s -> 79 s) |
 | 9 | Final 120 s test and report | total 1.9x; compared with `devohad` | total 2.7x; see [the report](../docs/ENGINE_REPORT_HE.md) (Hebrew) |
 
@@ -45,6 +45,15 @@ splat budget that does not depend on image gradients. Measured and not needed:
 - Depth or normal guidance: training and held-out views score alike (22.3 and 21.9 dB in a short run), so the
   model is not overfitting.
 
+## Open work
+
+1. **Blur.** The model underfits: even on the images it trained on, only 15-29% of the finest detail survives. Being
+   tested: twice the splats, with and without twice the steps.
+2. **Missing walls close to the drone.** `camera_clearance` removes every splat within 0.5 m of the flight path during
+   densification, which probably deletes real walls in narrow corridors. Being tested: 0.2 m.
+3. **Sky.** The native engine has no skybox.
+4. **One model for the whole flight**, so the simulator can fly from outdoors to indoors.
+
 ## Collisions
 
 The simulator builds its voxel grid from `splat.ply` and ignores faint and large splats. Two engine failures
@@ -63,11 +72,12 @@ rate scored 0.3 dB better but left too few solid ones for the grid.
 
 ## Output contract
 
-Defined in `docs/V2_SIMULATOR_AGENDA.md`, section 4, on `devohad`.
+Defined by `src/d2m/bundle.py`, which also writes `frames_index.json` and `scene_bundle.json`.
 
 - Right-handed ENU metres, +Z up.
-- `splat.ply`, `path.json`, `frames_index.json`; `skybox.npz` when a skybox is trained.
+- `splat.ply`, `path.json`, `frames_index.json`, `scene_bundle.json` (engine `devenav`); `skybox.npz` when a skybox
+  is trained.
 - Orientation is `quat_wxyz`, drone body to ENU, in both JSON files. The body axes are DJI's (x forward, y right,
   z down), so a level drone facing north is `[0, 0.707, 0.707, 0]`, not the identity.
-- `url_front` and `url_rear` are relative to the extraction manifest's directory; the server turns them into URLs.
+- `rel_front` and `rel_rear` are relative to the extraction manifest's directory.
 - Under 7,200 MB of GPU memory. Milestones report PSNR, SSIM, training time, peak memory and splat count.
