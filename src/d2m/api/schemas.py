@@ -13,7 +13,7 @@ FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
 TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
-EngineVersion = Literal["v1", "v2"]
+EngineVersion = Literal["v1", "v2", "native"]  # native: the C++/CUDA engine (native/)
 AppearanceMode = Literal["none", "affine", "bilagrid"]
 MergeMode = Literal["neighbor_dedup", "voronoi_global"]
 ImageFormat = Literal["jpeg", "webp"]
@@ -66,6 +66,21 @@ class JobCreateRequest(BaseModel):
     def _validate_slice_window(self) -> "JobCreateRequest":
         if self.slice_end_s <= self.slice_start_s:
             raise ValueError("slice_end_s must be strictly greater than slice_start_s.")
+        if self.engine_version == "native" and (self.camera_mode != "single_lens" or self.chunked or self.repair_blindspots):
+            raise ValueError("The native engine needs camera_mode single_lens, without chunked or repair_blindspots.")
+        if self.engine_version == "native":
+            # Fill in the recipe now: once stored, a default looks the same as a choice.
+            from d2m.api.tiers import resolve_native_params
+
+            self.tier = self.tier or "standard"
+            iters, max_splats = resolve_native_params(self.tier, self.slice_end_s - self.slice_start_s)
+            chosen = set(self.model_fields_set)
+            if "work_res" not in chosen:
+                self.work_res = 1024
+            if "max_gaussians" not in chosen:
+                self.max_gaussians = max_splats
+            if self.iters is None:
+                self.iters = iters
         return self
 
 

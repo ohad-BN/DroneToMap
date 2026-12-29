@@ -17,6 +17,7 @@ from d2m.api.store import BENCHMARK_CANDIDATES, JobStore
 from d2m.api.worker import TERMINAL_STATUSES, JobOrchestrator
 from d2m.bench.compare import E6_FIXTURE, compare_records
 from d2m.bench.schema import load_benchmark
+from d2m.gs.native_paths import engine_path
 from d2m.vram import vram_snapshot
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -267,6 +268,11 @@ def create_job(request: Request, body: JobCreateRequest) -> JobRecord:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        if body.engine_version == "native" and not engine_path().is_file():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"The C++ engine is not built ({engine_path()} is missing). Run native\\build.ps1, or choose the Python engine.",
+            )
 
     return orchestrator.enqueue(body, dataset_path=dataset_path)
 

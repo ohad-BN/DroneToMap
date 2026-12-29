@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from d2m.api.app import create_app
 from d2m.api.schemas import JobCreateRequest
 from d2m.api.settings import APISettings
-from d2m.api.tiers import TIERS, resolve_ultra_plus_params, resolve_v2_cli_flags
+from d2m.api.tiers import NATIVE_MAX_SPLATS, TIERS, resolve_native_params, resolve_ultra_plus_params, resolve_v2_cli_flags
 from d2m.api.worker import JobOrchestrator
 
 
@@ -70,6 +72,77 @@ def test_worker_builds_v2_and_v1_stage_commands(tmp_path: Path) -> None:
     assert "--hwaccel" not in ext_v1
     assert "--skybox" not in tr_v1
     assert "--strategy" not in tr_v1
+
+
+def _app(tmp_path: Path):
+    app = create_app(
+        APISettings(
+            cache_dir=tmp_path,
+            jobs_dir=tmp_path / "jobs",
+            uploads_dir=tmp_path / "uploads",
+            runs_dir=tmp_path / "runs",
+            data_dir=tmp_path / "data",
+        )
+    )
+    osv = tmp_path / "data" / "clip.OSV"
+    osv.parent.mkdir(parents=True, exist_ok=True)
+    osv.write_bytes(b"osv")
+    return app, osv
+
+
+def _option(cmd: list[str], name: str) -> str:
+    return cmd[cmd.index(name) + 1]
+
+
+def test_native_jobs_train_with_the_cpp_engine_on_every_keyframe(tmp_path: Path) -> None:
+    app, osv = _app(tmp_path)
+    orch: JobOrchestrator = app.state.orchestrator
+    req = JobCreateRequest(dataset_name="clip.OSV", tier="standard", engine_version="native", slice_start_s=0, slice_end_s=120)
+    job = orch.enqueue(req, dataset_path=osv)
+    assert _option(orch._build_stage_command(job, "extract", tmp_path / "e", osv), "--resize") == "3840"
+    train = orch._build_stage_command(job, "train", tmp_path / "t", osv)
+    assert _option(train, "--engine") == "native"
+    assert (_option(train, "--iters"), _option(train, "--max-gaussians"), _option(train, "--work-res")) == ("23500", "1500000", "1024")
+    assert "--max-train-kfs" not in train and "--skybox" not in train and "--chunked" not in train
+
+    chosen = JobCreateRequest(dataset_name="clip.OSV", engine_version="native", iters=5000, max_gaussians=600_000, work_res=768)
+    job = orch.enqueue(chosen, dataset_path=osv)
+    train = orch._build_stage_command(job, "train", tmp_path / "t", osv)
+    assert (_option(train, "--iters"), _option(train, "--max-gaussians"), _option(train, "--work-res")) == ("5000", "600000", "768")
+
+
+def test_native_recipe_grows_with_the_flight_up_to_a_limit() -> None:
+    assert resolve_native_params("standard", 30) == resolve_native_params("standard", 120) == (23_500, 1_500_000)
+    assert resolve_native_params("standard", 240) == (47_000, 3_000_000)
+    assert resolve_native_params("ultra_plus", 3600) == (70_500, NATIVE_MAX_SPLATS)
+
+
+@pytest.mark.parametrize("extra", [{"camera_mode": "fisheye"}, {"chunked": True}, {"repair_blindspots": True}])
+def test_native_jobs_refuse_what_the_engine_cannot_do(extra: dict) -> None:
+    with pytest.raises(ValidationError, match="native engine needs"):
+        JobCreateRequest(dataset_name="clip.OSV", engine_version="native", **extra)
+
+
+def test_a_missing_cpp_engine_is_reported_before_the_job_starts(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("D2M_NATIVE_BUILD", str(tmp_path / "nothing"))
+    app, _ = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/api/tiers").json()["native_engine_ready"] is False
+        refused = client.post("/api/jobs", json={"dataset_name": "clip.OSV", "engine_version": "native"})
+        assert refused.status_code == 409
+        assert "build.ps1" in refused.json()["detail"]
+        assert client.get("/api/jobs").json() == []
+
+
+def test_a_failed_collision_grid_only_warns(tmp_path: Path, monkeypatch) -> None:
+    app, osv = _app(tmp_path)
+    orch: JobOrchestrator = app.state.orchestrator
+    job = orch.enqueue(JobCreateRequest(dataset_name="clip.OSV"), dataset_path=osv)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(orch, "_run_subprocess", lambda _id, cmd: ran.append(cmd) or 3)
+    orch._build_collision_grid(job)
+    assert ran[0][-2:] == ["build", str(app.state.store.stage_dir(job.job_id, "train"))]
+    assert "fly through walls" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
 
 
 def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:

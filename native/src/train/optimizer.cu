@@ -127,7 +127,7 @@ __global__ void update(
             if (error_sums != nullptr) {
                 const float2 e = error_sums[r];
                 if (e.y > 0.0f) {
-                    s.score[i] += e.x / e.y;
+                    s.score[i] += u.total_error ? e.x : e.x / e.y;
                     s.score_weight[i] += 1.0f;
                 }
                 if (u.track_support) {

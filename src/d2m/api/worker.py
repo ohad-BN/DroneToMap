@@ -564,6 +564,8 @@ class JobOrchestrator:
         blindspots_dir = self.store.stage_dir(job.job_id, "blindspots")
         render_dir = self.store.stage_dir(job.job_id, "render_bench")
 
+        native = req.engine_version == "native"
+
         if stage_name == "extract":
             if dataset_path is None:
                 raise FileNotFoundError(f"Dataset path missing for '{job.dataset_name}'.")
@@ -578,10 +580,10 @@ class JobOrchestrator:
                 "--end",
                 str(req.slice_end_s),
                 "--resize",
-                str(tier.m1_resize),
+                "3840" if native else str(tier.m1_resize),
                 "--no-plots",
             ]
-            if str(getattr(req, "engine_version", "v2")).lower() == "v2":
+            if native or str(getattr(req, "engine_version", "v2")).lower() == "v2":
                 cmd += ["--hwaccel", "auto"]
             return cmd
         if stage_name == "depth":
@@ -593,6 +595,13 @@ class JobOrchestrator:
                 str(depth_dir),
                 "--work-res",
                 str(tier.m3_work_res if req.tier is not None else req.work_res),
+            ]
+        if stage_name == "pose" and native:
+            return resolve_cli_command("d2m-pose", "d2m.cli.pose_solve") + [
+                "solve",
+                str(extract_dir / "manifest.json"),
+                "--out",
+                str(pose_dir),
             ]
         if stage_name == "pose":
             tier = resolve_job_tier(req)
@@ -610,6 +619,29 @@ class JobOrchestrator:
                 cmd += ["--max-features", "4000", "--dense-landmarks-cap", "120000"]
             if depth_manifest.is_file():
                 cmd += ["--depth", str(depth_manifest)]
+            return cmd
+        if stage_name == "train" and native:
+            cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + [
+                "run",
+                str(extract_dir / "manifest.json"),
+                "--poses",
+                str(pose_dir / "poses.json"),
+                "--out",
+                str(train_dir),
+                "--camera-mode",
+                "single_lens",
+                "--engine",
+                "native",
+                "--work-res",
+                str(req.work_res),
+                "--iters",
+                str(req.iters),
+                "--max-gaussians",
+                str(req.max_gaussians),
+            ]
+            drone_mask_path = pose_dir / "drone_mask.npz"
+            if drone_mask_path.is_file():
+                cmd += ["--drone-mask-path", str(drone_mask_path)]
             return cmd
         if stage_name == "train":
             tier = resolve_job_tier(req)
@@ -1091,6 +1123,8 @@ class JobOrchestrator:
         done_job = self.store.get(job_id)
         if done_job is None:
             return
+        if not done_job.mock_mode:
+            self._build_collision_grid(done_job)
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1104,6 +1138,13 @@ class JobOrchestrator:
 
         self.store.update(job_id, _mark_job_done)
         self.store.append_log(job_id, f"[done] Job {job_id} completed successfully.")
+
+    def _build_collision_grid(self, job: JobRecord) -> None:
+        """Give the simulator walls to hit. The scene is worth keeping without them, so a failure only warns."""
+        scene = self._active_scene_dir(job)
+        code = self._run_subprocess(job.job_id, resolve_cli_command("d2m-collision", "d2m.collision.cli") + ["build", str(scene)])
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] No collision grid (exit code {code}): the simulator will fly through walls.")
 
     def _run_subprocess(self, job_id: str, cmd: list[str]) -> int:
         creationflags = 0

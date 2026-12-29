@@ -321,6 +321,7 @@ private:
         u.visible_only = config_.visible_only != 0;
         u.track_support = config_.prune_at > 0 && !polishing && i >= config_.prune_at - config_.support_steps;
         u.support_pixels = config_.support_pixels;
+        u.total_error = config_.error_score == 2;
         return u;
     }
 
