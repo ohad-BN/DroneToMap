@@ -44,7 +44,9 @@ struct TrainConfig {
     int prune_at = 0;             // 0: never
     int support_steps = 2000, prune_views = 2;
     float support_pixels = 0.1f, prune_aniso = 40.0f;
-    float polish_lr_mean = 2e-5f, polish_lr_mean_end = 2e-6f;
+    // The polish settles the splats: at full rates they keep jumping around the best picture and look blurred.
+    float polish_lr_mean = 3e-6f, polish_lr_mean_end = 3e-7f;
+    float polish_lr_decay = 0.05f; // factor all other rates reach, exponentially, during the polish
 
     // Sets a field by name; throws on unknown names or malformed values.
     void set(const std::string& name, const std::string& value);

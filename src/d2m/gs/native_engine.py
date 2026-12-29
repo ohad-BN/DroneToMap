@@ -21,6 +21,7 @@ _VIEW = np.dtype([("keyframe", "<i4"), ("crop", "<i4"), ("lens", "<i4"), ("weigh
 
 # Default length and size of a run, before the polish that follows pruning.
 NATIVE_ITERS, NATIVE_MAX_SPLATS = 23_500, 1_500_000
+NATIVE_POLISH_ITERS = 3_000
 
 
 def recipe(iters: int, max_splats: int, polish_iters: int) -> dict[str, Any]:

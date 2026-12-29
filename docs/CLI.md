@@ -47,7 +47,7 @@ d2m-train merge-chunks "C:\d2m_cache\chunks\clip" --out "C:\d2m_cache\runs\clip_
 ## C++/CUDA engine
 
 Build it with `native\build.ps1`, then add `--engine native`. It needs `--camera-mode single_lens` and does not support
-`--chunked` or `--skybox`. By default it runs 23,500 steps plus a polish, with at most 1.5 million splats; `--iters` and
+`--chunked` or `--skybox`. By default it runs 23,500 steps plus a polish of 3,000, with at most 1.5 million splats; `--iters` and
 `--max-gaussians` change that. Growth cuts long splats in two where the image error is largest; `--native-setting split=0`
 with `--native-setting error_score=0` restores the earlier opacity-based growth. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
 [trainer.h](../native/src/train/trainer.h).

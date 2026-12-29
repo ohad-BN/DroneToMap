@@ -30,7 +30,7 @@ void TrainConfig::set(const std::string& name, const std::string& value) {
         F(exposure_offdiag), F(exposure_anchor), F(refine_start), F(refine_stop), F(refine_every), F(growth),
         F(min_opacity), F(split), F(error_score), F(score_power), F(inherit_state), F(split_offset), F(split_long), F(split_short),
         F(split_opacity), F(camera_clearance), F(prune_at), F(support_steps), F(prune_views), F(support_pixels),
-        F(prune_aniso), F(polish_lr_mean), F(polish_lr_mean_end),
+        F(prune_aniso), F(polish_lr_mean), F(polish_lr_mean_end), F(polish_lr_decay),
 #undef F
     };
     const auto it = fields.find(name);
@@ -295,7 +295,7 @@ private:
 
     UpdateSettings update_settings(int i) const {
         const float t = static_cast<float>(i) / static_cast<float>(std::max(1, config_.iters - 1));
-        const float decay = std::pow(config_.lr_decay, t);
+        float decay = std::pow(config_.lr_decay, t);
         UpdateSettings u{};
         const bool polishing = config_.prune_at > 0 && i >= config_.prune_at;
         u.lr_mean = scene_.radius * lerp_log(config_.lr_mean, config_.lr_mean_end,
@@ -303,6 +303,7 @@ private:
         if (polishing) {
             const float p = static_cast<float>(i - config_.prune_at) / static_cast<float>(std::max(1, config_.iters - config_.prune_at - 1));
             u.lr_mean = scene_.radius * lerp_log(config_.polish_lr_mean, config_.polish_lr_mean_end, p);
+            decay *= std::pow(config_.polish_lr_decay, p);
         } else {
             u.opacity_reg = config_.opacity_reg;
             u.scale_reg = config_.scale_reg;

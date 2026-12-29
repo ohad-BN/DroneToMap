@@ -161,6 +161,18 @@ def test_growth_keeps_the_picture(tmp_path, split, score):
     assert float(log.split("loss=")[-1].split()[0]) < 0.03
 
 
+def test_the_polish_can_slow_down_to_a_stop(tmp_path):
+    geometry, colour = splats(1500, 0)
+    poses = [view_matrix(0.0), view_matrix(3.0)]
+    scene = write_scene(tmp_path, geometry, colour, poses, render_images(*splats(1500, 1), poses), np.ones((SIZE, SIZE), bool))
+    common = dict(max_splats=1500, noise=0, sh_ramp=1, prune_at=10, support_steps=5, prune_views=0, prune_aniso=1e9, min_opacity=0)
+    moved = {}
+    for decay in (1.0, 1e-3):
+        long, _ = run(tmp_path, scene, iters=60, polish_lr_decay=decay, **common)
+        moved[decay] = np.abs(long["colour"][:, :3] - colour.numpy()[:, :3]).mean()
+    assert 0 < moved[1e-3] < 0.6 * moved[1.0]
+
+
 def test_reports_bad_input(tmp_path):
     (tmp_path / "bad.bin").write_bytes(b"nonsense")
     for extra, message in [([], "not a scene file"), (["--nope", "1"], "unknown setting"), (["--iters", "3x"], "invalid value")]:

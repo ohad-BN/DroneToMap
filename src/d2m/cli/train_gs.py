@@ -35,7 +35,7 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_scene_bundle_artifacts, export_splat
-from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS
+from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS, NATIVE_POLISH_ITERS
 from d2m.gs.native_engine import recipe as native_recipe
 from d2m.gs.native_engine import train_native
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
@@ -133,6 +133,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         flush=True,
     )
     use_native = args.engine == "native"
+    if args.post_prune_polish is None:
+        args.post_prune_polish = NATIVE_POLISH_ITERS if use_native else 1500
     if args.importance_sampling is None:
         args.importance_sampling = use_native
     if use_native and (args.camera_mode != "single_lens" or bool(args.chunked) or args.init_mode == "hybrid"):
@@ -921,7 +923,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--prune-min-px", type=float, default=None, help="Min full-res pixel support threshold for weight pruning (default: 0.2 for single_lens, 0.5 otherwise)")
     p_run.add_argument("--prune-min-opacity", type=float, default=None, help="Min opacity for haze pruning (default: 0.015 for single_lens, 0.05 otherwise)")
     p_run.add_argument("--prune-max-anisotropy", type=float, default=None, help="Max scale anisotropy ratio for needle pruning (default: 40.0 for single_lens, 25.0 otherwise)")
-    p_run.add_argument("--post-prune-polish", type=int, default=1500, help="Post-prune polish iters (default: 1500)")
+    p_run.add_argument("--post-prune-polish", type=int, default=None, help="Post-prune polish iters (default: 3000 for --engine native, else 1500)")
     p_run.add_argument("--device", default="cuda:0", help="Compute device (default: cuda:0)")
     p_run.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     p_run.set_defaults(func=cmd_run)

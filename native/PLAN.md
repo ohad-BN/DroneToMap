@@ -51,6 +51,14 @@ splat budget that does not depend on image gradients. Measured and not needed:
    on the 60 s indoor clip instead of 24.61 / 0.832, 23.86 / 0.781 outdoors instead of 23.63 / 0.770, in the same time.
    In the training images, 53% of the fine contrast within 1 m survives instead of 43%. Without splitting, choosing by error
    ruins the model. Next: a 3M cap, 1536 px crops (1024 px uses about half of the sensor's resolution), and twice the keyframes.
+   The learning rates of size, colour and opacity used to stay at full strength to the end, so splats kept jumping around the
+   best picture. They now fall to 5% during a polish of 3,000 steps instead of 1,500 (`polish_lr_decay`), and positions move
+   less there. On the same hidden photos, exposure-matched: indoors 27.24 -> 27.66 dB (better in 19 of 20 moments), outdoors
+   25.51 -> 25.80 dB (37 of 38). Fine contrast that agrees with the photo rose by 5% and 2%. Same memory, about 8% more
+   training time, same walls in the collision grid. Rate and length were changed together, one run per clip.
+   Weak moments are cluttered places, not gaps between keyframes: aligning the hidden cameras again gained only 0.05 dB,
+   and twice the splats or keyframes helped the cluttered lab less than the corridors.
+   Next: a loss that compares texture strength. In a 400-step trial it kept 5% more fine detail at the same PSNR.
 2. **Missing walls close to the drone.** Not caused by `camera_clearance`: 0.2 m instead of 0.5 m gave 24.67 dB and the
    same wall coverage. Drone movement during the sensor readout was ruled out too: under a pixel, and uncorrelated.
 3. **Sky.** The native engine has no skybox.
