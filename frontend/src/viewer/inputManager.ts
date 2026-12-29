@@ -25,9 +25,12 @@ export interface DiscreteActions {
   toggleHitboxes: boolean;
 }
 
+export type ControllerProfile = "ps5" | "xbox" | "generic";
+
 export interface GamepadSnapshot {
   connected: boolean;
   id: string | null;
+  profile: ControllerProfile;
   axes: [number, number, number, number]; // raw [LX, LY, RX, RY]
 }
 
@@ -39,6 +42,7 @@ export interface PolledInput {
 
 export interface GamepadLike {
   id: string;
+  mapping?: string;
   connected: boolean;
   axes: readonly number[];
   buttons: ReadonlyArray<{ pressed: boolean; value?: number }>;
@@ -48,6 +52,17 @@ export interface GamepadLike {
       params: { duration: number; strongMagnitude: number; weakMagnitude: number }
     ) => Promise<unknown>;
   };
+}
+
+export function detectControllerProfile(id: string | null | undefined): ControllerProfile {
+  const s = (id ?? "").toLowerCase();
+  if (s.includes("dualsense") || s.includes("054c") || s.includes("0ce6") || s.includes("playstation") || s.includes("wireless controller")) {
+    return "ps5";
+  }
+  if (s.includes("xbox") || s.includes("045e") || s.includes("xinput")) {
+    return "xbox";
+  }
+  return "generic";
 }
 
 export const DEFAULT_INPUT_CONFIG: InputConfig = {
@@ -134,14 +149,18 @@ export function pollGamepadState(
       flight: { throttle: 0, strafe: 0, forward: 0, yawRate: 0, boost: 0, precision: 0 },
       actions: { ...EMPTY_ACTIONS },
       nextButtons: [],
-      snapshot: { connected: false, id: null, axes: [0, 0, 0, 0] },
+      snapshot: { connected: false, id: null, profile: "generic", axes: [0, 0, 0, 0] },
     };
   }
+
+  const profile = detectControllerProfile(gp.id);
+  const isRawDualSense = profile === "ps5" && gp.mapping !== undefined && gp.mapping !== "standard";
 
   const rawLx = gp.axes[0] ?? 0;
   const rawLy = gp.axes[1] ?? 0;
   const rawRx = gp.axes[2] ?? 0;
-  const rawRy = gp.axes[3] ?? 0;
+  // Raw DirectInput DualSense puts RY on axes[5] and L2/R2 on axes[3]/axes[4] in [-1, 1]
+  const rawRy = isRawDualSense && gp.axes.length >= 6 ? (gp.axes[5] ?? 0) : (gp.axes[3] ?? 0);
 
   const lx = applyDeadzoneAndExpo(rawLx, config.deadzone, config.expo);
   // Standard Gamepad Y-axis is -1 = up, +1 = down -> invert to +1 = up
@@ -150,26 +169,23 @@ export function pollGamepadState(
   const ryUp = applyDeadzoneAndExpo(-rawRy, config.deadzone, config.expo);
 
   const mapped = mapSticks(lx, lyUp, rx, ryUp, config.stickMode);
-  const lt = clamp(gp.buttons[6]?.value ?? (gp.buttons[6]?.pressed ? 1 : 0), 0, 1);
-  const rt = clamp(gp.buttons[7]?.value ?? (gp.buttons[7]?.pressed ? 1 : 0), 0, 1);
+  const lt = isRawDualSense && gp.axes.length >= 5
+    ? clamp(((gp.axes[3] ?? -1) + 1) * 0.5, 0, 1)
+    : clamp(gp.buttons[6]?.value ?? (gp.buttons[6]?.pressed ? 1 : 0), 0, 1);
+  const rt = isRawDualSense && gp.axes.length >= 5
+    ? clamp(((gp.axes[4] ?? -1) + 1) * 0.5, 0, 1)
+    : clamp(gp.buttons[7]?.value ?? (gp.buttons[7]?.pressed ? 1 : 0), 0, 1);
 
   const curButtons = gp.buttons.map((b) => Boolean(b?.pressed));
   const rising = (idx: number) => Boolean(curButtons[idx] && !prevButtons[idx]);
 
-  // X button (idx 2): tap = reset, hold >= 550ms = RTH
-  let triggerReset = false;
-  let triggerRth = false;
-  if (curButtons[2]) {
-    xHoldMs.value += dtS * 1000;
-    if (xHoldMs.value >= 550 && xHoldMs.value - dtS * 1000 < 550) {
-      triggerRth = true;
-    }
-  } else {
-    if (prevButtons[2] && xHoldMs.value < 550) {
-      triggerReset = true;
-    }
-    xHoldMs.value = 0;
-  }
+  // Raw DirectInput DualSense swaps Square(0)/Cross(1)/Circle(2) vs Standard(Cross=0,Circle=1,Square=2)
+  const idxCross = isRawDualSense ? 1 : 0;
+  const idxCircle = isRawDualSense ? 2 : 1;
+  const idxSquare = isRawDualSense ? 0 : 2;
+  const idxTriangle = 3;
+  void xHoldMs;
+  void dtS;
 
   return {
     flight: {
@@ -178,19 +194,20 @@ export function pollGamepadState(
       precision: lt,
     },
     actions: {
-      inspect360: rising(0), // A
-      hoverBrake: rising(1), // B
-      reset: triggerReset, // X tap
-      rth: triggerRth, // X hold
-      cycleCamera: rising(3), // Y
-      cycleMode: rising(4), // LB
-      toggleCourse: rising(5), // RB
-      toggleHitboxes: rising(8), // View/Back
+      inspect360: rising(idxCross), // Cross / A: toggle 360° view / flight
+      hoverBrake: rising(idxCircle), // Circle / B: hover brake
+      reset: rising(idxSquare), // Square / X: reset to last checkpoint
+      rth: rising(idxTriangle), // Triangle / Y: Return to Home (RTH)
+      cycleCamera: rising(5), // R1 / RB: cycle camera view
+      cycleMode: rising(4), // L1 / LB: cycle flight mode
+      toggleCourse: rising(9), // Options / Menu: toggle course
+      toggleHitboxes: rising(8), // Create / View: toggle hitboxes
     },
     nextButtons: curButtons,
     snapshot: {
       connected: true,
-      id: gp.id || "Xbox / Gamepad",
+      id: gp.id || (profile === "ps5" ? "PS5 DualSense" : "Gamepad"),
+      profile,
       axes: [rawLx, -rawLy, rawRx, -rawRy],
     },
   };

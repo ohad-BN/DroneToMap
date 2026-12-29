@@ -52,20 +52,32 @@ describe("InputManager & Xbox Gamepad mapping (M3.2)", () => {
     expect(r2.actions.inspect360).toBe(false);
     expect(r2.actions.hoverBrake).toBe(false);
 
-    // Tap X (idx 2) -> reset on release
-    const r3 = pollGamepadState(mkPad([2]), r2.nextButtons, DEFAULT_INPUT_CONFIG, hold, 0.1);
+    // Square/X (idx 2) -> immediate reset to checkpoint, Triangle/Y (idx 3) -> RTH
+    const r3 = pollGamepadState(mkPad([2]), r2.nextButtons, DEFAULT_INPUT_CONFIG, hold, 0.016);
+    expect(r3.actions.reset).toBe(true);
     expect(r3.actions.rth).toBe(false);
-    const r4 = pollGamepadState(mkPad([]), r3.nextButtons, DEFAULT_INPUT_CONFIG, hold, 0.016);
-    expect(r4.actions.reset).toBe(true);
 
-    // Hold X >= 550ms -> RTH
-    let prev = r4.nextButtons;
-    let rthFired = false;
-    for (let i = 0; i < 40; i++) {
-      const step = pollGamepadState(mkPad([2]), prev, DEFAULT_INPUT_CONFIG, hold, 0.02);
-      prev = step.nextButtons;
-      if (step.actions.rth) rthFired = true;
-    }
-    expect(rthFired).toBe(true);
+    const r4 = pollGamepadState(mkPad([3]), r3.nextButtons, DEFAULT_INPUT_CONFIG, hold, 0.016);
+    expect(r4.actions.rth).toBe(true);
+    expect(r4.actions.reset).toBe(false);
+  });
+
+  it("supports native PS5 DualSense both standard and raw DirectInput mapping", () => {
+    const rawPs5: GamepadLike = {
+      id: "DualSense Wireless Controller (Vendor: 054c Product: 0ce6)",
+      mapping: "",
+      connected: true,
+      axes: [0, -0.5, 0.4, -1, 0.6, -0.8], // RY is axes[5], R2 is axes[4]
+      buttons: Array.from({ length: 14 }, (_, idx) => ({
+        pressed: idx === 1, // raw Cross = button 1
+        value: idx === 1 ? 1 : 0,
+      })),
+    };
+    const hold = { value: 0 };
+    const res = pollGamepadState(rawPs5, [], DEFAULT_INPUT_CONFIG, hold, 0.016);
+    expect(res.snapshot.profile).toBe("ps5");
+    expect(res.actions.inspect360).toBe(true); // Cross
+    expect(res.flight.forward).toBeGreaterThan(0.4); // axes[5] = -0.8 -> +0.8 up
+    expect(res.flight.boost).toBeCloseTo(0.8, 4); // (0.6 + 1) * 0.5
   });
 });

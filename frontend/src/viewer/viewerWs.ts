@@ -9,7 +9,7 @@ import type { ViewerFrameMeta, ViewerRenderRequest } from "../api/types";
 
 export interface ViewerWsCallbacks {
   onOpen?: () => void;
-  onFrame: (blob: Blob, meta: ViewerFrameMeta) => void;
+  onFrame: (blob: Blob, meta: ViewerFrameMeta, renderedReq?: ViewerRenderRequest | null) => void;
   onConflict409?: (detail: string) => void;
   onError?: (code: number, detail: string) => void;
   onClose?: () => void;
@@ -20,6 +20,7 @@ export class ViewerWsClient {
   private readonly callbacks: ViewerWsCallbacks;
   private ws: WebSocket | null = null;
   private inFlight = false;
+  private inFlightReq: ViewerRenderRequest | null = null;
   private pendingMeta: ViewerFrameMeta | null = null;
   private queuedRequest: ViewerRenderRequest | null = null;
   private released = false;
@@ -73,11 +74,13 @@ export class ViewerWsClient {
           ? ev.data
           : new Blob([ev.data as ArrayBuffer], { type: "image/jpeg" });
       const meta = this.pendingMeta;
+      const renderedReq = this.inFlightReq;
       this.pendingMeta = null;
       this.inFlight = false;
+      this.inFlightReq = null;
 
       if (meta) {
-        this.callbacks.onFrame(blob, meta);
+        this.callbacks.onFrame(blob, meta, renderedReq);
       }
       this.flushQueue();
     };
@@ -108,6 +111,7 @@ export class ViewerWsClient {
   private sendNow(req: ViewerRenderRequest): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.inFlight = true;
+    this.inFlightReq = req;
     this.ws.send(JSON.stringify(req));
   }
 

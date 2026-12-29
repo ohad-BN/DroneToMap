@@ -12,6 +12,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CoursePreset = Literal["path_gates", "hover_box", "slalom", "custom"]
+CourseAssetType = Literal["yellow_ring", "start_arch", "finish_arch", "boost_ring", "pylon"]
 
 
 def _finite_vec3(values: list[float], label: str) -> list[float]:
@@ -36,6 +37,8 @@ class CourseGate(BaseModel):
     pos: list[float]
     normal: list[float]
     radius_m: float = Field(default=1.4, gt=0.2, le=20.0)
+    asset_type: CourseAssetType = "yellow_ring"
+    color: str = "#facc15"
 
     @field_validator("pos")
     @classmethod
@@ -52,6 +55,16 @@ class CourseGate(BaseModel):
         return [c / mag for c in n]
 
 
+class GhostSample(BaseModel):
+    """Single virtual rival / personal-best ghost drone pose sample."""
+
+    model_config = ConfigDict(frozen=True)
+
+    t_s: float = Field(..., ge=0.0)
+    pos: list[float]
+    quat_wxyz: list[float] = Field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+
+
 class CourseFile(BaseModel):
     """Canonical ``course.json`` payload."""
 
@@ -63,7 +76,9 @@ class CourseFile(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
     preset: CoursePreset = "path_gates"
     hover_dwell_s: float = Field(default=3.0, ge=0.5, le=30.0)
+    best_time_s: float | None = Field(default=None, gt=0.0)
     gates: list[CourseGate] = Field(default_factory=list)
+    ghost_samples: list[GhostSample] = Field(default_factory=list)
 
 
 def _tangent(pts: np.ndarray, idx: int) -> list[float]:

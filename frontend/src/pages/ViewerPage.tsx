@@ -4,16 +4,19 @@ import { AlertCircle, Gamepad2, Loader2, Sliders } from "lucide-react";
 import {
   getJob,
   getNearestViewerFrame,
+  getViewerBundle,
   getViewerCollisionGrid,
   getViewerCollisionMeta,
   getViewerCourse,
   getViewerFrames,
   getViewerHitboxes,
   getViewerPath,
+  putViewerCourse,
   renderViewerSnapshot,
 } from "../api/client";
 import type {
   CameraMode,
+  CourseAssetType,
   CourseFile,
   CoursePreset,
   FlightMode,
@@ -25,6 +28,7 @@ import type {
   ViewerMode,
   ViewerRenderRequest,
 } from "../api/types";
+import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FoveatedHud } from "../components/FoveatedHud";
@@ -46,6 +50,14 @@ import {
   type Mat4,
 } from "../viewer/cameraMath";
 import { CollisionWorld, type DebugWireBox, type SixDirProbes } from "../viewer/collisionWorld";
+import {
+  computePlacementAhead,
+  createEmptyCustomCourse,
+  deleteGate,
+  placeAssetAtDrone,
+  resizeGate,
+  rotateGateYaw,
+} from "../viewer/courseBuilder";
 import { CourseEngine, type CourseProgress } from "../viewer/courseEngine";
 import {
   createSimState,
@@ -59,6 +71,9 @@ import {
   type GamepadSnapshot,
   type InputConfig,
 } from "../viewer/inputManager";
+import { RaceManager, type RaceSnapshot } from "../viewer/raceManager";
+import { sampleRacingSpline, type RacingSplinePoint } from "../viewer/racingLine";
+import { SimOverlay3D } from "../viewer/simOverlay3d";
 import { TrajectoryController } from "../viewer/trajectory";
 import { ViewerWsClient } from "../viewer/viewerWs";
 
@@ -124,6 +139,7 @@ export function ViewerPage() {
   const [gamepadSnap, setGamepadSnap] = useState<GamepadSnapshot>({
     connected: false,
     id: null,
+    profile: "generic",
     axes: [0, 0, 0, 0],
   });
   const [showHitboxes, setShowHitboxes] = useState(false);
@@ -131,13 +147,20 @@ export function ViewerPage() {
   const [debugBoxes, setDebugBoxes] = useState<DebugWireBox[] | undefined>(undefined);
   const [hitFlash, setHitFlash] = useState(false);
 
-  // M3.4 Course & DJI HUD state
-  const [coursePreset, setCoursePreset] = useState<CoursePreset>("path_gates");
+  // M3.4 / M3.8 / M3.9 Course, Builder & Race state (OFF by default on Simulator entry)
+  const [coursePreset, setCoursePreset] = useState<CoursePreset>("custom");
+  const [courseActive, setCourseActive] = useState(false);
   const [courseData, setCourseData] = useState<CourseFile | null>(null);
   const [courseProgress, setCourseProgress] = useState<CourseProgress | null>(null);
-  const [showCourse, setShowCourse] = useState(true);
+  const [racingSpline, setRacingSpline] = useState<RacingSplinePoint[]>([]);
+  const [builderMode, setBuilderMode] = useState(false);
+  const [builderAsset, setBuilderAsset] = useState<CourseAssetType>("yellow_ring");
+  const [selectedGateIdx, setSelectedGateIdx] = useState(-1);
+  const [savingCourse, setSavingCourse] = useState(false);
+  const [raceSnap, setRaceSnap] = useState<RaceSnapshot | null>(null);
   const [showHud, setShowHud] = useState(true);
   const [simProbes, setSimProbes] = useState<SixDirProbes | null>(null);
+  const [hasFrames, setHasFrames] = useState(false);
 
   // M3.5 Pause & Real 360 Street-View state
   const [streetViewOpen, setStreetViewOpen] = useState(false);
@@ -163,8 +186,18 @@ export function ViewerPage() {
   const inputMgrRef = useRef<InputManager>(new InputManager());
   const collisionWorldRef = useRef<CollisionWorld | null>(null);
   const courseEngineRef = useRef<CourseEngine | null>(null);
+  const raceManagerRef = useRef<RaceManager>(new RaceManager());
+  const courseDataRef = useRef<CourseFile | null>(null);
+  const courseActiveRef = useRef(false);
   const showHitboxesRef = useRef(false);
   const prevHitRef = useRef(false);
+  const overlay3dCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlay3dRef = useRef<SimOverlay3D | null>(null);
+  const racingSplineRef = useRef<RacingSplinePoint[]>([]);
+  const courseProgressRef = useRef<CourseProgress | null>(null);
+  const raceSnapRef = useRef<RaceSnapshot | null>(null);
+  const builderModeRef = useRef(false);
+  const selectedGateIdxRef = useRef(-1);
   const foveaRef = useRef<FoveatedMode>("off");
   const ringRef = useRef(false);
   const gazeRef = useRef<[number, number]>([0.5, 0.5]);
@@ -185,6 +218,13 @@ export function ViewerPage() {
   simCamViewRef.current = simCameraView;
   showHitboxesRef.current = showHitboxes;
   streetViewOpenRef.current = streetViewOpen;
+  courseDataRef.current = courseData;
+  courseActiveRef.current = courseActive;
+  racingSplineRef.current = racingSpline;
+  courseProgressRef.current = courseProgress;
+  raceSnapRef.current = raceSnap;
+  builderModeRef.current = builderMode;
+  selectedGateIdxRef.current = selectedGateIdx;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
   resRef.current = resPreset;
@@ -220,10 +260,18 @@ export function ViewerPage() {
   const openStreetView = useCallback(async () => {
     if (!jobId) return;
     setPlaying(false);
-    const pos =
-      viewerModeRef.current === "simulator"
-        ? simEngineRef.current.getState().pos
-        : freeCamRef.current.pos;
+    let pos: [number, number, number];
+    if (viewerModeRef.current === "simulator") {
+      pos = simEngineRef.current.getState().pos;
+    } else if (camModeRef.current === "free") {
+      pos = freeCamRef.current.pos;
+    } else if (trajRef.current) {
+      const p = trajRef.current.poseAt(tRef.current, "fpv");
+      pos = p.dronePos;
+      freeCamRef.current = freeCameraFromViewmat(p.viewmat);
+    } else {
+      pos = freeCamRef.current.pos;
+    }
     try {
       const snap = canvasRef.current?.toDataURL("image/jpeg", 0.9) ?? null;
       setSplatSnapUrl(snap);
@@ -320,11 +368,6 @@ export function ViewerPage() {
   const pushCurrentFrame = useCallback(() => {
     const req = buildRequest();
     if (!req) return;
-    if ((viewerModeRef.current === "simulator" || camModeRef.current === "free") && req.viewmat) {
-      setActiveViewmat(req.viewmat);
-    } else if (trajRef.current) {
-      setActiveViewmat(trajRef.current.poseAt(tRef.current, camModeRef.current as "fpv" | "chase" | "overview").viewmat);
-    }
     wsRef.current?.requestFrame(req);
   }, [buildRequest]);
 
@@ -359,7 +402,15 @@ export function ViewerPage() {
         if (active) setLoading(false);
       });
 
-    // M3.3: Load collision grid + explicit hitboxes in background (non-blocking)
+    // M3.3: Load collision grid + explicit hitboxes + bundle info in background (non-blocking)
+    getViewerBundle(jobId)
+      .then((b) => {
+        if (active) setHasFrames(b.has_frames);
+      })
+      .catch(() => {
+        if (active) setHasFrames(false);
+      });
+
     setCollisionStatus("Loading...");
     Promise.all([
       getViewerCollisionMeta(jobId).catch(() => null),
@@ -393,28 +444,107 @@ export function ViewerPage() {
     };
   }, [jobId]);
 
-  // M3.4: Load virtual course preset
+  // M3.8 / M3.9: Recompute Forza spline & CourseEngine whenever courseData changes
   useEffect(() => {
-    if (!jobId) return;
-    let active = true;
-    getViewerCourse(jobId, coursePreset)
-      .then((course) => {
-        if (!active) return;
-        setCourseData(course);
-        const ce = new CourseEngine(course);
-        courseEngineRef.current = ce;
-        setCourseProgress(ce.step(simEngineRef.current.getState().pos, simEngineRef.current.getState().pos, false, 0));
-      })
-      .catch(() => {
-        if (!active) return;
-        setCourseData(null);
-        courseEngineRef.current = null;
-        setCourseProgress(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [jobId, coursePreset]);
+    if (!courseData || !courseActive) {
+      setRacingSpline([]);
+      courseEngineRef.current = null;
+      setCourseProgress(null);
+      return;
+    }
+    setRacingSpline(sampleRacingSpline(courseData.gates, 14));
+    const ce = new CourseEngine(courseData);
+    courseEngineRef.current = ce;
+    setCourseProgress(
+      ce.step(simEngineRef.current.getState().pos, simEngineRef.current.getState().pos, false, 0)
+    );
+  }, [courseData, courseActive]);
+
+  const loadCourseFromServer = useCallback(
+    async (preset: CoursePreset) => {
+      if (!jobId) return;
+      try {
+        const c = await getViewerCourse(jobId, preset);
+        setCoursePreset(preset);
+        setCourseData(c);
+        setCourseActive(true);
+        setSelectedGateIdx(c.gates.length > 0 ? c.gates.length - 1 : -1);
+      } catch (err) {
+        toast.push(
+          "error",
+          "Course Unavailable",
+          err instanceof Error ? err.message : "No saved course found."
+        );
+      }
+    },
+    [jobId, toast]
+  );
+
+  const startRace = useCallback(() => {
+    const c = courseDataRef.current;
+    if (!c || c.gates.length < 2) {
+      toast.push("info", "Add Rings First", "Place at least 2 yellow rings before starting a race.");
+      return;
+    }
+    setBuilderMode(false);
+    setCourseActive(true);
+    const startGate = c.gates[0];
+    const startYaw = Math.atan2(startGate.normal[0], startGate.normal[1]);
+    let spawnPos: [number, number, number] = [
+      startGate.pos[0] - startGate.normal[0] * 1.5,
+      startGate.pos[1] - startGate.normal[1] * 1.5,
+      startGate.pos[2],
+    ];
+    // Prefer a guaranteed-safe point on the flown path.json 1.2-2.5m before START
+    const tc = trajRef.current;
+    if (tc) {
+      const routePts = tc.getRoutePoints();
+      for (let i = routePts.length - 1; i >= 0; i--) {
+        const p = routePts[i];
+        const d = Math.hypot(
+          p[0] - startGate.pos[0],
+          p[1] - startGate.pos[1],
+          p[2] - startGate.pos[2]
+        );
+        const dot =
+          (p[0] - startGate.pos[0]) * startGate.normal[0] +
+          (p[1] - startGate.pos[1]) * startGate.normal[1] +
+          (p[2] - startGate.pos[2]) * startGate.normal[2];
+        if (dot < -0.5 && d >= 1.0 && d <= 3.0) {
+          spawnPos = [p[0], p[1], p[2]];
+          break;
+        }
+      }
+    }
+    if (collisionWorldRef.current) {
+      const resolved = collisionWorldRef.current.resolveSphere(
+        startGate.pos,
+        spawnPos,
+        [0, 0, 0],
+        0.45
+      );
+      spawnPos = resolved.pos;
+    }
+    simEngineRef.current.resetToPose(spawnPos, startYaw);
+    courseEngineRef.current?.reset();
+    raceManagerRef.current.startRace(c, 4.5);
+    setSimState({ ...simEngineRef.current.getState() });
+    dirtyRef.current = true;
+  }, [toast]);
+
+  const saveCustomCourse = useCallback(async () => {
+    if (!jobId || !courseDataRef.current) return;
+    setSavingCourse(true);
+    try {
+      const saved = await putViewerCourse(jobId, courseDataRef.current);
+      setCourseData(saved);
+      toast.push("success", "Course Saved", `${saved.gates.length} rings saved to course.json`);
+    } catch (err) {
+      toast.push("error", "Save Failed", err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingCourse(false);
+    }
+  }, [jobId, toast]);
 
   const connectWs = useCallback(() => {
     if (!jobId) return;
@@ -428,11 +558,19 @@ export function ViewerPage() {
         const req = buildRequest();
         if (req) client.requestFrame(req);
       },
-      onFrame: (blob, frameMeta) => {
+      onFrame: (blob, frameMeta, renderedReq) => {
         setMeta(frameMeta);
         setHasFirstFrame(true);
         const canvas = canvasRef.current;
         if (!canvas) return;
+        let exactViewmat: Mat4 | null = null;
+        if (renderedReq?.viewmat) {
+          exactViewmat = renderedReq.viewmat;
+        } else if (renderedReq?.t_s != null && trajRef.current) {
+          const m = (renderedReq.camera_mode as "fpv" | "chase" | "overview") || "fpv";
+          exactViewmat = trajRef.current.poseAt(renderedReq.t_s, m).viewmat;
+        }
+
         void createImageBitmap(blob).then((bitmap) => {
           const ctx = canvas.getContext("2d");
           if (ctx) {
@@ -441,6 +579,38 @@ export function ViewerPage() {
               canvas.height = bitmap.height;
             }
             ctx.drawImage(bitmap, 0, 0);
+          }
+          if (exactViewmat) {
+            setActiveViewmat(exactViewmat);
+            const ov = overlay3dRef.current;
+            if (ov) {
+              ov.syncCameraFromViewmat(exactViewmat, bitmap.width, bitmap.height, FOV_DEG);
+              if (viewerModeRef.current === "simulator") {
+                const st = simEngineRef.current.getState();
+                ov.updateOccluders(collisionWorldRef.current, st.pos);
+                const cActive = courseActiveRef.current;
+                ov.updateGates(
+                  cActive ? courseDataRef.current?.gates : undefined,
+                  courseProgressRef.current?.activeIdx ?? 0,
+                  builderModeRef.current ? selectedGateIdxRef.current : -1,
+                  builderModeRef.current,
+                  performance.now()
+                );
+                ov.updateRacingLine(cActive ? racingSplineRef.current : undefined);
+                ov.updateGhostDrone(cActive ? raceSnapRef.current?.ghostPose : null, performance.now());
+                ov.updatePlacementReticle(
+                  builderModeRef.current
+                    ? { ...computePlacementAhead(st.pos, st.yaw, 2.0), radiusM: 1.35 }
+                    : null
+                );
+              } else {
+                ov.updateGates(undefined, 0, -1);
+                ov.updateRacingLine(undefined);
+                ov.updateGhostDrone(null, 0);
+                ov.updatePlacementReticle(null);
+              }
+              ov.render();
+            }
           }
           bitmap.close();
         });
@@ -460,6 +630,21 @@ export function ViewerPage() {
     wsRef.current = client;
     client.connect();
   }, [jobId, buildRequest, toast]);
+
+  useEffect(() => {
+    const el = overlay3dCanvasRef.current;
+    if (!el) return;
+    try {
+      const ov = new SimOverlay3D(el);
+      overlay3dRef.current = ov;
+      return () => {
+        ov.dispose();
+        overlay3dRef.current = null;
+      };
+    } catch {
+      return;
+    }
+  }, [trajectory]);
 
   useEffect(() => {
     if (!trajectory || !jobId) return;
@@ -493,8 +678,14 @@ export function ViewerPage() {
       let moved = false;
 
       if (viewerModeRef.current === "simulator") {
-        if (streetViewOpenRef.current) return;
         const polled = inputMgrRef.current.poll(dtS);
+        if (streetViewOpenRef.current) {
+          if (polled.actions.inspect360) {
+            setStreetViewOpen(false);
+            dirtyRef.current = true;
+          }
+          return;
+        }
         const eng = simEngineRef.current;
 
         if (polled.actions.cycleMode) {
@@ -508,7 +699,26 @@ export function ViewerPage() {
         }
         if (polled.actions.hoverBrake) eng.triggerHoverBrake();
         if (polled.actions.rth) eng.triggerRTH();
-        if (polled.actions.reset) eng.resetToHome();
+        if (polled.actions.reset) {
+          const cData = courseDataRef.current;
+          const aIdx = courseProgressRef.current?.activeIdx ?? 0;
+          if (courseActiveRef.current && cData && cData.gates.length > 0 && aIdx > 0) {
+            const cpGate = cData.gates[Math.min(aIdx - 1, cData.gates.length - 1)];
+            const cpYaw = Math.atan2(cpGate.normal[0], cpGate.normal[1]);
+            const spawnPos: [number, number, number] = [
+              cpGate.pos[0] + cpGate.normal[0] * 1.2,
+              cpGate.pos[1] + cpGate.normal[1] * 1.2,
+              cpGate.pos[2] + cpGate.normal[2] * 1.2,
+            ];
+            eng.resetToPose(spawnPos, cpYaw);
+            setSimState({ ...eng.getState() });
+            dirtyRef.current = true;
+          } else {
+            eng.resetToHome();
+            setSimState({ ...eng.getState() });
+            dirtyRef.current = true;
+          }
+        }
         if (polled.actions.inspect360) {
           void openStreetView();
         }
@@ -516,21 +726,48 @@ export function ViewerPage() {
           setShowHitboxes((v) => !v);
         }
         if (polled.actions.toggleCourse) {
-          setShowCourse((v) => !v);
+          setCourseActive((v) => !v);
         }
 
         const prev = eng.getState();
         const prevPos = prev.pos;
         const prevQuat = prev.quatWxyz;
         const cw = collisionWorldRef.current;
+        const groundClearance = cw ? cw.raycast(prevPos, [0, 0, -1], 5.0) : undefined;
+        const racePhase = raceManagerRef.current.getPhase();
+        const effInput =
+          racePhase === "countdown"
+            ? { throttle: 0, strafe: 0, forward: 0, yawRate: 0, boost: 0, precision: 0 }
+            : polled.flight;
+
         const nextSt = eng.step(
-          polled.flight,
+          effInput,
           dtS,
-          cw ? (p0, p1, v, r) => cw.resolveSphere(p0, p1, v, r) : undefined
+          cw ? (p0, p1, v, r) => cw.resolveSphere(p0, p1, v, r) : undefined,
+          groundClearance
         );
 
         const ce = courseEngineRef.current;
-        const nextProg = ce ? ce.step(prevPos, nextSt.pos, nextSt.lastHit, dtS) : null;
+        const nextProg =
+          courseActiveRef.current && ce
+            ? ce.step(prevPos, nextSt.pos, nextSt.lastHit, dtS)
+            : null;
+        const nextRace = raceManagerRef.current.step(
+          dtS,
+          nextSt.pos,
+          nextSt.quatWxyz,
+          courseDataRef.current,
+          Boolean(nextProg?.completed)
+        );
+        if (nextRace.newPersonalBest && courseDataRef.current && jobId) {
+          const updatedCourse: CourseFile = {
+            ...courseDataRef.current,
+            best_time_s: nextRace.bestTimeS,
+            ghost_samples: raceManagerRef.current.getRecordedGhost(),
+          };
+          setCourseData(updatedCourse);
+          void putViewerCourse(jobId, updatedCourse).catch(() => {});
+        }
 
         if (nextSt.lastHit && !prevHitRef.current) {
           inputMgrRef.current.rumble(0.6, 110);
@@ -555,6 +792,7 @@ export function ViewerPage() {
           setSimState({ ...nextSt });
           setGamepadSnap(polled.gamepad);
           if (nextProg) setCourseProgress(nextProg);
+          setRaceSnap(nextRace);
           setSimProbes(cw ? cw.probeSixDirections(nextSt.pos, nextSt.yaw, 12.0) : null);
           if (showHitboxesRef.current && cw) {
             setDebugBoxes(cw.sampleNearbyWireframeBoxes(nextSt.pos, 8.0, 160));
@@ -629,6 +867,15 @@ export function ViewerPage() {
         } else if (ev.code === "Digit3") {
           simEngineRef.current.setMode("M");
           setSimState({ ...simEngineRef.current.getState() });
+        } else if (ev.code === "KeyP" && builderMode) {
+          const st = simEngineRef.current.getState();
+          setCourseData((prev) => {
+            const base = prev ?? createEmptyCustomCourse(jobId ?? "custom");
+            const next = placeAssetAtDrone(base, st.pos, st.yaw, builderAsset, 1.35, 2.0);
+            setSelectedGateIdx(next.gates.length - 1);
+            return next;
+          });
+          setCourseActive(true);
         } else if (ev.code === "Tab") {
           ev.preventDefault();
           setSimDrawerOpen((v) => !v);
@@ -640,7 +887,9 @@ export function ViewerPage() {
           setShowRoute((v) => !v);
         } else if (ev.code === "KeyM") {
           setShowMap3D((v) => !v);
-        } else if (ev.key === "?") {
+        } else if (ev.code === "KeyV") {
+        void openStreetView();
+      } else if (ev.key === "?") {
           setShowHelp((v) => !v);
         } else if (ev.code === "Escape") {
           setShowHelp(false);
@@ -672,6 +921,8 @@ export function ViewerPage() {
           setPlaying(false);
           dirtyRef.current = true;
         }
+      } else if (ev.code === "KeyV") {
+        void openStreetView();
       } else if (ev.key === "?") {
         setShowHelp((v) => !v);
       } else if (ev.code === "Escape") {
@@ -806,6 +1057,14 @@ export function ViewerPage() {
         }`}
       />
 
+      {/* True 3D WebGL2 depth-occluded virtual objects (rings, Forza chevrons, 3D Avata drone) */}
+      <canvas
+        ref={overlay3dCanvasRef}
+        className={`pointer-events-none fixed inset-0 z-[5] h-full w-full object-fill ${
+          showMap3D ? "invisible" : "visible"
+        }`}
+      />
+
       {/* First-frame loading shimmer */}
       {!hasFirstFrame && !showMap3D && (
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#0e1014]/70 text-[#cbd5e1]">
@@ -820,7 +1079,7 @@ export function ViewerPage() {
           trajectory={trajectory}
           tS={tS}
           simPos={viewerMode === "simulator" ? simState.pos : null}
-          courseGates={viewerMode === "simulator" && showCourse ? courseData?.gates : undefined}
+          courseGates={viewerMode === "simulator" && courseActive ? courseData?.gates : undefined}
           bannerText={
             conflictDetail
               ? "GPU busy running a pipeline job — showing interactive 3D Flight Map."
@@ -837,18 +1096,16 @@ export function ViewerPage() {
         />
       )}
 
-      {/* Projected 3D route line, virtual course gates & debug hitbox wireframe overlay */}
+      {/* Projected 2D path.json route line & debug hitbox wireframe overlay */}
       {!showMap3D && (
         <RouteOverlayCanvas
-          visible={showRoute}
+          visible={showRoute && !(viewerMode === "simulator" && courseActive && !builderMode)}
           trajectory={trajectory}
           viewmat={activeViewmat}
           tS={tS}
           fovDeg={FOV_DEG}
           showDroneMarker={cameraMode !== "fpv"}
           debugBoxes={viewerMode === "simulator" && showHitboxes ? debugBoxes : undefined}
-          courseGates={viewerMode === "simulator" && showCourse ? courseData?.gates : undefined}
-          activeGateIdx={courseProgress?.activeIdx ?? 0}
         />
       )}
 
@@ -858,10 +1115,62 @@ export function ViewerPage() {
           simState={simState}
           gamepad={gamepadSnap}
           probes={simProbes}
-          courseProgress={showCourse ? courseProgress : null}
+          courseProgress={courseActive ? courseProgress : null}
+          raceSnap={courseActive ? raceSnap : null}
+          collisionWorld={collisionWorldRef.current}
+          course={courseActive ? courseData : null}
+          racingSpline={courseActive ? racingSplineRef.current : undefined}
           onInspect360={() => void openStreetView()}
         />
       )}
+
+      <BuilderToolbar
+        open={viewerMode === "simulator" && builderMode && !showMap3D}
+        assetType={builderAsset}
+        gateCount={courseData?.gates.length ?? 0}
+        selectedIdx={selectedGateIdx}
+        saving={savingCourse}
+        onSelectAssetType={setBuilderAsset}
+        onPlaceAsset={() => {
+          const st = simEngineRef.current.getState();
+          setCourseData((prev) => {
+            const base = prev ?? createEmptyCustomCourse(jobId ?? "custom");
+            const next = placeAssetAtDrone(base, st.pos, st.yaw, builderAsset, 1.35, 2.0);
+            setSelectedGateIdx(next.gates.length - 1);
+            return next;
+          });
+          setCourseActive(true);
+        }}
+        onUndo={() => {
+          setCourseData((prev) => {
+            if (!prev || prev.gates.length === 0) return prev;
+            const next = deleteGate(prev, prev.gates.length - 1);
+            setSelectedGateIdx(next.gates.length - 1);
+            return next;
+          });
+        }}
+        onDeleteSelected={() => {
+          setCourseData((prev) => {
+            if (!prev || selectedGateIdx < 0) return prev;
+            const next = deleteGate(prev, selectedGateIdx);
+            setSelectedGateIdx(Math.min(selectedGateIdx, next.gates.length - 1));
+            return next;
+          });
+        }}
+        onRotateSelected={(dRad) =>
+          setCourseData((prev) => (prev ? rotateGateYaw(prev, selectedGateIdx, dRad) : prev))
+        }
+        onResizeSelected={(dM) =>
+          setCourseData((prev) => (prev ? resizeGate(prev, selectedGateIdx, dM) : prev))
+        }
+        onClear={() => {
+          setCourseData(createEmptyCustomCourse(jobId ?? "custom"));
+          setSelectedGateIdx(-1);
+        }}
+        onSave={() => void saveCustomCourse()}
+        onPlayRace={startRace}
+        onClose={() => setBuilderMode(false)}
+      />
 
       <StreetViewModal
         open={streetViewOpen}
@@ -1009,23 +1318,29 @@ export function ViewerPage() {
           showHitboxes={showHitboxes}
           onToggleHitboxes={() => setShowHitboxes((v) => !v)}
           coursePreset={coursePreset}
-          showCourse={showCourse}
+          courseActive={courseActive}
+          builderMode={builderMode}
           showHud={showHud}
-          onCoursePresetChange={setCoursePreset}
-          onToggleCourse={() => setShowCourse((v) => !v)}
-          onResetCourse={() => {
-            courseEngineRef.current?.reset();
-            if (courseEngineRef.current) {
-              setCourseProgress(
-                courseEngineRef.current.step(
-                  simEngineRef.current.getState().pos,
-                  simEngineRef.current.getState().pos,
-                  false,
-                  0
-                )
-              );
-            }
+          onLoadSavedRace={() => void loadCourseFromServer("custom")}
+          onCoursePresetChange={(p) => void loadCourseFromServer(p)}
+          onToggleBuilder={() => {
+            setBuilderMode((v) => {
+              const next = !v;
+              if (next) {
+                raceManagerRef.current.stop();
+                setCourseActive(true);
+                if (!courseData) setCourseData(createEmptyCustomCourse(jobId ?? "custom"));
+              }
+              return next;
+            });
           }}
+          onClearCourse={() => {
+            raceManagerRef.current.stop();
+            setRaceSnap(null);
+            setBuilderMode(false);
+            setCourseActive(false);
+          }}
+          onStartRace={startRace}
           onToggleHud={() => setShowHud((v) => !v)}
         />
       )}
@@ -1044,6 +1359,8 @@ export function ViewerPage() {
         cameraMode={cameraMode}
         showRoute={showRoute}
         showMap3D={showMap3D}
+        hasFrames={hasFrames}
+        onInspect360={() => void openStreetView()}
         onTogglePlay={() => setPlaying((p) => !p)}
         onPlayForward={() => {
           setReverse(false);

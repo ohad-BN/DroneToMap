@@ -15,6 +15,7 @@ describe("PlaybackDock", () => {
       onReset: vi.fn(),
       onToggleRoute: vi.fn(),
       onToggleMap3D: vi.fn(),
+      onInspect360: vi.fn(),
     };
 
     render(
@@ -31,9 +32,13 @@ describe("PlaybackDock", () => {
         cameraMode="fpv"
         showRoute={true}
         showMap3D={false}
+        hasFrames={true}
         {...handlers}
       />
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect real 360 footage" }));
+    expect(handlers.onInspect360).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Play backward" }));
     expect(handlers.onPlayReverse).toHaveBeenCalledTimes(1);

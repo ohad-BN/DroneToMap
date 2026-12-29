@@ -271,7 +271,9 @@ class CoursePayload(BaseModel):
     title: str
     preset: CoursePreset = "path_gates"
     hover_dwell_s: float = 3.0
+    best_time_s: float | None = None
     gates: list[dict[str, Any]] = Field(default_factory=list)
+    ghost_samples: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ViewerFrameItem(BaseModel):
