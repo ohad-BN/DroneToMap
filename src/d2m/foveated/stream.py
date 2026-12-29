@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from d2m.foveated.camera import CameraMode, TrajectoryPlayer
-from d2m.foveated.renderer import FoveatedMode, FoveatedRenderer
+from d2m.foveated.renderer import FoveatedMode, FoveatedRenderer, pinhole_K
 from d2m.foveated.scene import GPUSceneBuffer
 from d2m.gs.init_points import sh0_to_rgb
 from d2m.vram import vram_snapshot
@@ -147,6 +147,39 @@ class FoveatedRenderSession:
             "vram_mb": round(vram_mb, 2),
         }
         return payload, telemetry
+
+    def pick(
+        self, viewmat: np.ndarray, *, width: int, height: int, fov_deg: float, xy: tuple[float, float]
+    ) -> dict[str, Any] | None:
+        """The surface seen at *xy* (0..1 across the image): its position, distance and depth spread. None for empty space."""
+        import gsplat
+
+        dev, size = self.scene.device, 9
+        w2c = torch.as_tensor(np.asarray(viewmat), dtype=torch.float32, device=dev)
+        # Pixel (i, j) covers [i, i+1), so a small image around the click keeps the click at its centre.
+        K = pinhole_K(width, height, fov_deg, dev)
+        K[0, 0, 2] -= xy[0] * width - size / 2
+        K[0, 1, 2] -= xy[1] * height - size / 2
+        z = self.scene.means @ w2c[2, :3] + w2c[2, 3]
+        with torch.no_grad():
+            drawn, alpha, _ = gsplat.rasterization(
+                means=self.scene.means, quats=self.scene.quats, scales=self.scene.scales, opacities=self.scene.opacities,
+                colors=torch.stack([z, z * z, torch.ones_like(z)], dim=-1), viewmats=w2c[None], Ks=K, width=size, height=size,
+                sh_degree=None, near_plane=self.renderer.config.near_plane, packed=True, rasterize_mode="antialiased",
+            )
+        middle = size // 2
+        covered = float(alpha[0, middle, middle, 0])
+        if covered < 0.5:
+            return None
+        depth, squared = (drawn[0, middle, middle, :2] / covered).tolist()
+        ray = torch.tensor([(size / 2 - K[0, 0, 2]) / K[0, 0, 0], (size / 2 - K[0, 1, 2]) / K[0, 1, 1], 1.0], device=dev)
+        in_camera = ray * depth
+        point = w2c[:3, :3].T @ (in_camera - w2c[:3, 3])
+        return {
+            "point": point.tolist(),
+            "distance_m": float(in_camera.norm()),
+            "spread_m": max(squared - depth * depth, 0.0) ** 0.5,
+        }
 
     def render_at_time(
         self,

@@ -1,7 +1,7 @@
 """Pydantic v2 request/response schemas for the DroneToMap FastAPI backend (M7)."""
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -209,6 +209,26 @@ class ViewerRenderRequest(BaseModel):
     reliability: bool = False
     fmt: ImageFormat = "jpeg"
     quality: int = Field(default=85, ge=10, le=100)
+
+
+class ViewerPickRequest(BaseModel):
+    """A click on the image that the viewer shows, to find which point of the scene it hit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    viewmat: list[list[float]]
+    width: int = Field(default=1280, ge=64, le=3840)
+    height: int = Field(default=720, ge=64, le=2160)
+    fov_deg: float = Field(default=70.0, gt=10.0, lt=160.0)
+    xy: tuple[Annotated[float, Field(ge=0.0, le=1.0)], Annotated[float, Field(ge=0.0, le=1.0)]]
+
+
+class ViewerPickResponse(BaseModel):
+    """Where a click landed. ``point`` is in the scene's east, north, up metres, or null for empty space."""
+
+    point: tuple[float, float, float] | None
+    distance_m: float | None = None
+    spread_m: float | None = None  # large when the click falls on an edge or in fog
 
 
 class ViewerReleaseResponse(BaseModel):

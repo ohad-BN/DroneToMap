@@ -21,6 +21,8 @@ from d2m.api.schemas import (
     HitboxesPayload,
     JobRecord,
     ViewerBundleResponse,
+    ViewerPickRequest,
+    ViewerPickResponse,
     ViewerReleaseResponse,
     ViewerRenderRequest,
 )
@@ -107,6 +109,28 @@ class ViewerSessionManager:
             self._on_gpu_owner_change(None)
         return had_session
 
+    def _session_unlocked(self, job_id: str, scene_path: Path, path_json: Path | None, mode: str) -> Any:
+        if self._active_job_id != job_id or self._active_session is None:
+            self._close_active_unlocked()
+            self._active_session = self._session_factory(scene_path, path_json, mode=mode, device=self._device)
+            self._active_job_id = job_id
+            self._on_gpu_owner_change(f"viewer:{job_id}")
+        return self._active_session
+
+    def _pick_sync(self, job_id: str, scene_path: Path, path_json: Path | None, req: ViewerPickRequest) -> dict[str, Any] | None:
+        with self._lock:
+            if self._is_job_gpu_busy():
+                raise GPUConflictError("GPU is currently busy running a pipeline job.")
+            session = self._session_unlocked(job_id, scene_path, path_json, "off")
+            return session.pick(
+                _parse_viewmat(req.viewmat), width=req.width, height=req.height, fov_deg=req.fov_deg, xy=req.xy
+            )
+
+    async def pick_async(
+        self, job_id: str, scene_path: Path, path_json: Path | None, req: ViewerPickRequest
+    ) -> dict[str, Any] | None:
+        return await asyncio.wrap_future(self._executor.submit(self._pick_sync, job_id, scene_path, path_json, req))
+
     def _render_sync(
         self,
         job_id: str,
@@ -121,20 +145,7 @@ class ViewerSessionManager:
             if self._is_job_gpu_busy():
                 raise GPUConflictError("GPU is currently busy running a pipeline job.")
 
-            if self._active_job_id != job_id or self._active_session is None:
-                self._close_active_unlocked()
-                session = self._session_factory(
-                    scene_path,
-                    path_json,
-                    mode=req.mode,
-                    device=self._device,
-                )
-                self._active_session = session
-                self._active_job_id = job_id
-                self._on_gpu_owner_change(f"viewer:{job_id}")
-            else:
-                session = self._active_session
-
+            session = self._session_unlocked(job_id, scene_path, path_json, req.mode)
             extra = {"reliability": True} if req.reliability else {}
             if req.viewmat is not None:
                 viewmat = _parse_viewmat(req.viewmat)
@@ -601,6 +612,22 @@ async def render_viewer_frame(
         "X-D2M-FPS-GPU": str(telemetry.get("fps_gpu_est", 0.0)),
     }
     return Response(content=img_bytes, media_type=media_type, headers=headers)
+
+
+@router.post("/{job_id}/pick", response_model=ViewerPickResponse)
+async def pick_viewer_point(request: Request, job_id: str, body: ViewerPickRequest) -> ViewerPickResponse:
+    """The point of the scene under a click, for measuring distances."""
+    clean_id, job = _require_job(request.app.state.store, job_id)
+    try:
+        scene_path, path_json = resolve_job_scene_files(request.app.state.store, job)
+        found = await request.app.state.viewer_manager.pick_async(clean_id, scene_path, path_json, body)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except GPUConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return ViewerPickResponse(point=None) if found is None else ViewerPickResponse(**found)
 
 
 @router.websocket("/{job_id}/render")

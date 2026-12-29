@@ -312,6 +312,12 @@ export interface ViewerRenderRequest {
   quality?: number;
 }
 
+export interface ViewerPick {
+  point: [number, number, number] | null;
+  distance_m: number | null;
+  spread_m: number | null;
+}
+
 export interface ViewerFrameMeta {
   type: "frame";
   mode: FoveatedMode;

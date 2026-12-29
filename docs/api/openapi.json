@@ -1006,6 +1006,59 @@
         }
       }
     },
+    "/api/viewer/{job_id}/pick": {
+      "post": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Pick Viewer Point",
+        "description": "The point of the scene under a click, for measuring distances.",
+        "operationId": "pick_viewer_point_api_viewer__job_id__pick_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewerPickRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerPickResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/release": {
       "post": {
         "tags": [
@@ -2702,6 +2755,122 @@
         ],
         "title": "ViewerFramesResponse",
         "description": "Sanitized ``frames_index.json`` response without host filesystem paths (M3.5)."
+      },
+      "ViewerPickRequest": {
+        "properties": {
+          "viewmat": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Viewmat"
+          },
+          "width": {
+            "type": "integer",
+            "maximum": 3840.0,
+            "minimum": 64.0,
+            "title": "Width",
+            "default": 1280
+          },
+          "height": {
+            "type": "integer",
+            "maximum": 2160.0,
+            "minimum": 64.0,
+            "title": "Height",
+            "default": 720
+          },
+          "fov_deg": {
+            "type": "number",
+            "exclusiveMaximum": 160.0,
+            "exclusiveMinimum": 10.0,
+            "title": "Fov Deg",
+            "default": 70.0
+          },
+          "xy": {
+            "prefixItems": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Xy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "viewmat",
+          "xy"
+        ],
+        "title": "ViewerPickRequest",
+        "description": "A click on the image that the viewer shows, to find which point of the scene it hit."
+      },
+      "ViewerPickResponse": {
+        "properties": {
+          "point": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance M"
+          },
+          "spread_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spread M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "point"
+        ],
+        "title": "ViewerPickResponse",
+        "description": "Where a click landed. ``point`` is in the scene's east, north, up metres, or null for empty space."
       },
       "ViewerReleaseResponse": {
         "properties": {

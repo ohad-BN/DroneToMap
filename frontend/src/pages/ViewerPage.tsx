@@ -5,6 +5,7 @@ import {
   getJob,
   getNearestViewerFrame,
   getViewerBundle,
+  pickViewerPoint,
   getViewerCollisionGrid,
   getViewerCollisionMeta,
   getViewerCourse,
@@ -32,6 +33,7 @@ import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FoveatedHud } from "../components/FoveatedHud";
+import { MeasureOverlay, type MeasurePoint } from "../components/MeasureOverlay";
 import { PlaybackDock } from "../components/PlaybackDock";
 import { RouteOverlayCanvas } from "../components/RouteOverlayCanvas";
 import { SimControlsDrawer } from "../components/SimControlsDrawer";
@@ -123,6 +125,9 @@ export function ViewerPage() {
   const [reliability, setReliability] = useState(false);
   const [hasReliability, setHasReliability] = useState(false);
   const reliabilityRef = useRef(false);
+  const [measuring, setMeasuring] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
+  const pressRef = useRef({ x: 0, y: 0 });
   const [gazeFollow, setGazeFollow] = useState(false);
   const [resPreset, setResPreset] = useState<"720p" | "1080p">("1080p");
   const [showHelp, setShowHelp] = useState(false);
@@ -886,6 +891,9 @@ export function ViewerPage() {
           setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
         } else if (ev.code === "KeyT") {
           setReliability((v) => !v);
+        } else if (ev.code === "KeyX") {
+          setMeasuring((v) => !v);
+          setMeasurePoints([]);
         } else if (ev.code === "KeyG") {
           setDebugRing((v) => !v);
         } else if (ev.code === "KeyL") {
@@ -909,6 +917,9 @@ export function ViewerPage() {
         setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
       } else if (ev.code === "KeyT") {
           setReliability((v) => !v);
+        } else if (ev.code === "KeyX") {
+          setMeasuring((v) => !v);
+          setMeasurePoints([]);
         } else if (ev.code === "KeyG") {
         setDebugRing((v) => !v);
       } else if (ev.code === "KeyC") {
@@ -958,6 +969,7 @@ export function ViewerPage() {
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     if (ev.button !== 0 || showMap3D) return;
     dragRef.current = { active: true, x: ev.clientX, y: ev.clientY };
+    pressRef.current = { x: ev.clientX, y: ev.clientY };
     if (camModeRef.current !== "free" && trajectory) {
       const pose = trajectory.poseAt(
         tRef.current,
@@ -987,6 +999,33 @@ export function ViewerPage() {
 
   const handlePointerUp = () => {
     dragRef.current.active = false;
+  };
+
+  const toggleMeasuring = () => {
+    setMeasuring((v) => !v);
+    setMeasurePoints([]);
+  };
+
+  // A click that did not turn the camera marks a point; the third one starts a new line.
+  const handleMeasureClick = async (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!measuring || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
+    const { width, height } = alignedRenderSize(resRef.current);
+    const viewmat =
+      viewerModeRef.current === "simulator"
+        ? computeSimViewmat(simEngineRef.current.getState(), simCamViewRef.current)
+        : viewmatFromFreeCamera(freeCamRef.current);
+    const xy: [number, number] = [ev.clientX / window.innerWidth, ev.clientY / window.innerHeight];
+    try {
+      const hit = await pickViewerPoint(jobId, { viewmat, width, height, fov_deg: FOV_DEG, xy });
+      if (!hit.point) {
+        toast.push("info", "Nothing there", "The click went through empty space.");
+        return;
+      }
+      const point: MeasurePoint = { pos: hit.point, spreadM: hit.spread_m ?? 0 };
+      setMeasurePoints((prev) => (prev.length >= 2 ? [point] : [...prev, point]));
+    } catch (err) {
+      toast.push("error", "Could not measure", err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => {
@@ -1058,8 +1097,9 @@ export function ViewerPage() {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onClick={(ev) => void handleMeasureClick(ev)}
         onWheel={handleWheel}
-        className={`fixed inset-0 z-0 h-full w-full cursor-grab object-fill active:cursor-grabbing ${
+        className={`fixed inset-0 z-0 h-full w-full object-fill ${measuring ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"} ${
           showMap3D ? "invisible" : "visible"
         }`}
       />
@@ -1101,6 +1141,10 @@ export function ViewerPage() {
               : undefined
           }
         />
+      )}
+
+      {measuring && !showMap3D && (
+        <MeasureOverlay points={measurePoints} viewmat={activeViewmat} {...alignedRenderSize(resPreset)} fovDeg={FOV_DEG} />
       )}
 
       {/* Projected 2D path.json route line & debug hitbox wireframe overlay */}
@@ -1226,6 +1270,8 @@ export function ViewerPage() {
         gazeFollow={gazeFollow}
         reliability={reliability && hasReliability}
         hasReliability={hasReliability}
+        measuring={measuring}
+        onToggleMeasuring={toggleMeasuring}
         onToggleReliability={() => setReliability((v) => !v)}
         resPreset={resPreset}
         showHelp={showHelp}

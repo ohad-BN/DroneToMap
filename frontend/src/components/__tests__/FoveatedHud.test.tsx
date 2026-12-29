@@ -17,6 +17,8 @@ function show(props: Partial<FoveatedHudProps>) {
         gazeFollow={false}
         reliability={false}
         hasReliability
+        measuring={false}
+        onToggleMeasuring={vi.fn()}
         resPreset="720p"
         showHelp={false}
         onFoveatedModeChange={vi.fn()}

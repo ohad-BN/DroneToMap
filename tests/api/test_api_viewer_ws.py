@@ -301,3 +301,21 @@ def test_viewer_draws_the_reliability_map_only_when_the_run_has_one(tmp_path: Pa
         normal = client.post("/api/viewer/run-scene_a/render", json={**ask, "reliability": False})
         assert shown.status_code == normal.status_code == 200
         assert shown.content != normal.content
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not _HAS_CUDA, reason="CUDA GPU required for foveated viewer tests")
+def test_viewer_pick_answers_with_a_point_or_empty_space(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    assert cfg.runs_dir is not None
+    _seed_synthetic_scene(cfg.runs_dir / "scene_a", seed=7)
+    ahead = look_at_w2c(np.array([0.0, 0.0, 1.5]), np.array([0.0, 6.0, 1.5])).tolist()
+    away = look_at_w2c(np.array([0.0, -5.0, 1.5]), np.array([0.0, -9.0, 1.5])).tolist()
+    with TestClient(create_app(cfg)) as client:
+        url = "/api/viewer/run-scene_a/pick"
+        hit = client.post(url, json={"viewmat": ahead, "xy": [0.5, 0.5]}).json()
+        assert 1.0 < hit["distance_m"] < 11.0 and len(hit["point"]) == 3
+        assert client.post(url, json={"viewmat": away, "xy": [0.5, 0.5]}).json()["point"] is None
+        assert client.post(url, json={"viewmat": ahead, "xy": [1.5, 0.5]}).status_code == 422
+        assert client.post(url, json={"viewmat": [[1.0]], "xy": [0.5, 0.5]}).status_code == 400
+        assert client.post("/api/viewer/none/pick", json={"viewmat": ahead, "xy": [0.5, 0.5]}).status_code == 404

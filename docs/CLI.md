@@ -60,6 +60,13 @@ does not match, and purple was filmed from fewer than three keyframes. On photos
 error followed the real one with a rank correlation of 0.76 (one indoor flight). Those photos lie on the flight path; away
 from it the colours say how well a surface was filmed, not how it looks from the new side.
 
+## Measuring distances
+
+Press X in the viewer and click two points; the line's length appears with its floor distance and height. The server
+finds each point from the depth of the model, and warns when a click falls on an edge or a blurred part. The same point
+picked from two places on one indoor flight differed by about 1 cm (median of 23 pairs). The scale itself comes from the
+drone's telemetry and has not been compared with a tape measure yet.
+
 ## Rendering speed
 
 ```powershell

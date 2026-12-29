@@ -18,6 +18,7 @@ import type {
   ViewerFramesResponse,
   ViewerBundleResponse,
   ViewerReleaseResponse,
+  ViewerPick,
   ViewerRenderRequest,
 } from "./types";
 
@@ -326,6 +327,17 @@ export interface SnapshotResult {
   encodeMs: number;
   vramMb: number;
   fpsGpu: number;
+}
+
+/** The point of the scene under a click; xy is 0..1 across the rendered image. */
+export function pickViewerPoint(
+  jobId: string,
+  body: Required<Pick<ViewerRenderRequest, "viewmat" | "width" | "height" | "fov_deg">> & { xy: [number, number] }
+): Promise<ViewerPick> {
+  return requestJson<ViewerPick>(`/api/viewer/${encodeURIComponent(jobId)}/pick`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export async function renderViewerSnapshot(

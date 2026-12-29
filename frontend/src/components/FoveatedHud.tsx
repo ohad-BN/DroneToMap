@@ -6,6 +6,7 @@ import {
   Eye,
   HelpCircle,
   Home,
+  Ruler,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -29,6 +30,7 @@ export interface FoveatedHudProps {
   debugRing: boolean;
   gazeFollow: boolean;
   reliability: boolean;
+  measuring: boolean;
   hasReliability: boolean;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
@@ -36,6 +38,7 @@ export interface FoveatedHudProps {
   onToggleDebugRing: () => void;
   onToggleGazeFollow: () => void;
   onToggleReliability: () => void;
+  onToggleMeasuring: () => void;
   onToggleResPreset: () => void;
   onSnapshot: () => void;
   onToggleHelp: () => void;
@@ -56,6 +59,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["C / O / R", "Chase / Overview / Reset to flight path"],
   ["L / M", "Toggle 3D route line / Three.js 3D Map"],
   ["F / G", "Cycle Foveation mode / toggle debug ring"],
+  ["X", "Measure the distance between two clicks"],
   ["T", "Show how far each part can be trusted"],
   ["Esc / ?", "Close modal / toggle this help"],
 ];
@@ -71,6 +75,7 @@ export function FoveatedHud({
   debugRing,
   gazeFollow,
   reliability,
+  measuring,
   hasReliability,
   resPreset,
   showHelp,
@@ -78,6 +83,7 @@ export function FoveatedHud({
   onToggleDebugRing,
   onToggleGazeFollow,
   onToggleReliability,
+  onToggleMeasuring,
   onToggleResPreset,
   onSnapshot,
   onToggleHelp,
@@ -186,6 +192,21 @@ export function FoveatedHud({
             aria-label="Toggle cursor gaze tracking"
           >
             <Crosshair className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMeasuring}
+            aria-pressed={measuring}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+              measuring
+                ? "border-[#f2c230]/60 bg-[#f2c230]/20 text-[#f2c230]"
+                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+            }`}
+            title="Measure a distance (X)"
+            aria-label="Measure a distance"
+          >
+            <Ruler className="h-3.5 w-3.5" />
           </button>
 
           <button

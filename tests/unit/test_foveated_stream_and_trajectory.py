@@ -91,3 +91,31 @@ def test_foveated_render_session_jpeg_webp_and_telemetry(tmp_path: Path) -> None
         assert tel_webp["fmt"] == "webp"
         dec_webp = cv2.imdecode(np.frombuffer(webp_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         assert dec_webp is not None and dec_webp.shape == (360, 640, 3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_pick_finds_the_wall_under_the_click_and_nothing_beside_it() -> None:
+    from d2m.foveated.scene import GPUSceneBuffer
+
+    y, x = torch.meshgrid(torch.linspace(-1, 1, 60), torch.linspace(-1, 1, 60), indexing="ij")
+    means = torch.stack([x, y, torch.full_like(x, 4.0)], dim=-1).reshape(-1, 3).cuda()
+    n = len(means)
+    quats = torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(n, 4).cuda()
+    scene = GPUSceneBuffer(
+        means, quats, torch.full((n, 3), 0.03).cuda(), torch.full((n,), 0.95).cuda(), torch.zeros(n, 1, 3).cuda(), sh_degree=0
+    )
+    turn = math.radians(20)  # the camera is turned and moved, so world and camera axes differ
+    w2c = np.eye(4, dtype=np.float32)
+    w2c[:3, :3] = [[math.cos(turn), 0, -math.sin(turn)], [0, 1, 0], [math.sin(turn), 0, math.cos(turn)]]
+    w2c[:3, 3] = -w2c[:3, :3] @ np.array([-1.0, 0.2, 0.0], dtype=np.float32)
+    size = dict(width=1280, height=720, fov_deg=70.0)
+    f = 640 / math.tan(math.radians(35))
+    session = FoveatedRenderSession(scene, mode="off")
+    for target in ([0.0, 0.0, 4.0], [0.7, -0.6, 4.0]):
+        cam = w2c[:3, :3] @ np.array(target) + w2c[:3, 3]
+        xy = (float((f * cam[0] / cam[2] + 640) / 1280), float((f * cam[1] / cam[2] + 360) / 720))
+        hit = session.pick(w2c, xy=xy, **size)
+        assert hit is not None and np.allclose(hit["point"], target, atol=0.02)
+        assert math.isclose(hit["distance_m"], float(np.linalg.norm(cam)), abs_tol=0.02)
+        assert hit["spread_m"] < 0.03
+    assert session.pick(w2c, xy=(0.02, 0.02), **size) is None
