@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "d2m"
 version = "0.1.0"
 description = "Direct-OSV 360-degree dual-fisheye temporal 3D Gaussian Splatting pipeline with CUDA foveated rendering"
-readme = "docs/PROJECT_BRIEF.md"
+readme = "README.md"
 requires-python = ">=3.10,<3.13"
 dependencies = [
     "numpy",

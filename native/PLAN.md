@@ -1,7 +1,7 @@
-# Engine plan (`devenav`)
+# Engine plan
 
-`devenav` is the reconstruction engine only: speed, outdoor quality and indoor quality. The simulator,
-viewer and Studio UI belong to `devohad`; this branch does not touch `frontend/` and leaves the API alone.
+The engine covers reconstruction only: speed, outdoor quality and indoor quality. It is developed on `devenav`; the
+simulator, viewer and server are developed on `devohad`. Both are merged into `main`.
 
 ## Stages
 
@@ -47,8 +47,10 @@ splat budget that does not depend on image gradients. Measured and not needed:
 
 ## Open work
 
-1. **Blur.** The model underfits: even on the images it trained on, only 15-29% of the finest detail survives. Being
-   tested: twice the splats, with and without twice the steps.
+1. **Blur.** Only 15-29% of the finest detail survives, even on the images the model trained on. On the 60 s indoor
+   clip, a cap of 3M splats gave 24.69 dB / 0.835 and 31% of the detail, against 24.61 / 0.832 and 27%, for about a
+   third more time. Doubling the steps as well gave 24.36 / 0.830: longer training is not the answer. The blur sits
+   on the floor and ceiling near the flight path, which points to item 2.
 2. **Missing walls close to the drone.** `camera_clearance` removes every splat within 0.5 m of the flight path during
    densification, which probably deletes real walls in narrow corridors. Being tested: 0.2 m.
 3. **Sky.** The native engine has no skybox.
