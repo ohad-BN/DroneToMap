@@ -60,6 +60,7 @@ Every stage reads files and writes files, so each can be rerun or replaced alone
 | `collision_grid.bin`, `collision_meta.json` | `d2m-collision` | Occupied voxels |
 | `floor_plan.png`, `floor_plan.json` | `d2m-train floor-plan` | The scene from above without its ceiling; its position and scale |
 | `reflight.json`, `reflight.png` | `d2m-train reflight` | Places worth flying to again; the same on the floor plan |
+| `flythrough.mp4` | `d2m-render video` | A smooth flight along the recorded path |
 | `notes.json` | server | Notes pinned to points of the scene |
 | `fog.ply` | `d2m-train defog` | The faint splats that were taken out of `splat.ply` because they hung in front of the surfaces |
 | `reliability.npz` | `d2m-train reliability` | For every splat of `splat.ply`: how far it is from the photos, and how many keyframes show it |
@@ -473,7 +474,7 @@ sequenceDiagram
 ```
 
 A failed or cancelled job resumes from its last completed stage. The website trains with the native
-engine when it is built. After the last stage the server also removes the haze of the model and builds the collision grid, the reliability map, the floor plan and the re-flight plan; if any of them fails, the scene stays usable.
+engine when it is built. After the last stage the server also removes the haze of the model and builds the collision grid, the reliability map, the floor plan, the re-flight plan and a video; if any of them fails, the scene stays usable.
 
 ### One frame in the simulator
 

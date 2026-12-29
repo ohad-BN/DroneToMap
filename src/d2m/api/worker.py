@@ -1128,7 +1128,8 @@ class JobOrchestrator:
             self._build_collision_grid(done_job)
             self._build_reliability_map(done_job)
             self._build_floor_plan(done_job)
-            self._plan_reflight(done_job)  # last: it uses the grid, the reliability map and the floor plan
+            self._plan_reflight(done_job)  # uses the grid, the reliability map and the floor plan
+            self._make_video(done_job)
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1185,6 +1186,13 @@ class JobOrchestrator:
         code = self._run_subprocess(job.job_id, cmd)
         if code != 0:
             self.store.append_log(job.job_id, f"[warn] No re-flight suggestions (exit code {code}).")
+
+    def _make_video(self, job: JobRecord) -> None:
+        """A flight through the finished scene. The scene is complete without it."""
+        cmd = resolve_cli_command("d2m-render", "d2m.cli.render_foveated") + ["video", str(self._active_scene_dir(job))]
+        code = self._run_subprocess(job.job_id, cmd)
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] No fly-through video (exit code {code}).")
 
     def _run_subprocess(self, job_id: str, cmd: list[str]) -> int:
         creationflags = 0

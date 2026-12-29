@@ -886,6 +886,47 @@
         }
       }
     },
+    "/api/viewer/{job_id}/video": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Video",
+        "description": "The fly-through video, in ranges so that a browser can skip in it.",
+        "operationId": "get_viewer_video_api_viewer__job_id__video_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/notes": {
       "get": {
         "tags": [
@@ -3019,6 +3060,11 @@
           "has_reflight": {
             "type": "boolean",
             "title": "Has Reflight",
+            "default": false
+          },
+          "has_video": {
+            "type": "boolean",
+            "title": "Has Video",
             "default": false
           },
           "synthesized_fallback": {

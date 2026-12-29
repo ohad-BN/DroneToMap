@@ -74,6 +74,23 @@ def cmd_preview(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_video(args: argparse.Namespace) -> int:
+    from d2m.foveated.video import VIDEO_FILE, make_video
+
+    run = Path(args.run_dir)
+    width, height = _parse_res(args.res)
+    try:
+        made = make_video(
+            run / "splat.ply", run / "path.json", args.out or run / VIDEO_FILE, width=width, height=height, fps=args.fps,
+            fov_deg=args.fov, speed_mps=args.speed, device=args.device,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[video] ERROR: {exc}", flush=True)
+        return 2
+    print(f"[video] {made}", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-render",
@@ -103,6 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_p.add_argument("--camera-mode", default="fpv", choices=["fpv", "chase", "overview"])
     p_p.add_argument("--device", default="cuda:0")
     p_p.set_defaults(func=cmd_preview)
+
+    p_v = sub.add_parser("video", help="Make a video of a smooth flight along the recorded path")
+    p_v.add_argument("run_dir", help="Folder of a finished run (splat.ply, path.json)")
+    p_v.add_argument("--out", default=None, help="MP4 file (default: flythrough.mp4 in the run folder)")
+    p_v.add_argument("--res", default="1920x1080")
+    p_v.add_argument("--fps", type=int, default=30)
+    p_v.add_argument("--fov", type=float, default=80.0)
+    p_v.add_argument("--speed", type=float, default=None, help="Metres per second (default: 1, faster for long flights)")
+    p_v.add_argument("--device", default="cuda:0")
+    p_v.set_defaults(func=cmd_video)
     return parser
 
 

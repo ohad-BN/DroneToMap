@@ -66,3 +66,13 @@ def test_the_reflight_plan_is_served_when_it_was_built(client: TestClient, tmp_p
     (run / "reflight.png").write_bytes(b"png")
     assert client.get(url).json()["has_map"] is True
     assert client.get(f"{url}/map").content == b"png"
+
+
+def test_the_video_can_be_read_in_parts(client: TestClient, tmp_path: Path) -> None:
+    url = "/api/viewer/run-scene/video"
+    missing = client.get(url)
+    assert missing.status_code == 404 and "d2m-render video" in missing.json()["detail"]
+    (tmp_path / "cache" / "runs" / "scene" / "flythrough.mp4").write_bytes(b"0123456789")
+    assert client.get("/api/viewer/run-scene/bundle").json()["has_video"] is True
+    part = client.get(url, headers={"Range": "bytes=2-4"})
+    assert part.status_code == 206 and part.content == b"234" and part.headers["content-type"] == "video/mp4"

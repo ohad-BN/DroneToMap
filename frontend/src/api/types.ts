@@ -366,6 +366,7 @@ export interface ViewerBundleResponse {
   has_reliability?: boolean;
   has_floor_plan?: boolean;
   has_reflight?: boolean;
+  has_video?: boolean;
   synthesized_fallback: boolean;
 }
 

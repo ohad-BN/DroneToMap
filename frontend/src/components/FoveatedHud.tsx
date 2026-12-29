@@ -4,6 +4,7 @@ import {
   Camera,
   Crosshair,
   Eye,
+  Film,
   HelpCircle,
   Home,
   Map as MapIcon,
@@ -45,6 +46,7 @@ export interface FoveatedHudProps {
   hasReliability: boolean;
   hasFloorPlan: boolean;
   hasReflight: boolean;
+  videoUrl?: string | null;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
   onFoveatedModeChange: (mode: FoveatedMode) => void;
@@ -94,6 +96,7 @@ export function FoveatedHud({
   hasReliability,
   hasFloorPlan,
   hasReflight,
+  videoUrl,
   resPreset,
   showHelp,
   onFoveatedModeChange,
@@ -272,6 +275,19 @@ export function FoveatedHud({
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
+
+          {videoUrl && (
+            <a
+              href={videoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-[#9aa0a8] transition hover:text-white"
+              title="Fly-through video"
+              aria-label="Open the fly-through video"
+            >
+              <Film className="h-3.5 w-3.5" />
+            </a>
+          )}
 
           <button
             type="button"

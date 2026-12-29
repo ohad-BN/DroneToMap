@@ -299,6 +299,10 @@ export function viewerReflightMapUrl(jobId: string): string {
   return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/reflight/map`);
 }
 
+export function viewerVideoUrl(jobId: string): string {
+  return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/video`);
+}
+
 export async function getViewerNotes(jobId: string, signal?: AbortSignal): Promise<SceneNote[]> {
   return (await requestJson<{ notes: SceneNote[] }>(`/api/viewer/${encodeURIComponent(jobId)}/notes`, { signal })).notes;
 }

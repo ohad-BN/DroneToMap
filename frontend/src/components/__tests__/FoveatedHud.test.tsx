@@ -53,7 +53,8 @@ describe("FoveatedHud reliability map", () => {
 
   it("opens the floor plan only for a model that has one", () => {
     const open = vi.fn();
-    show({ hasFloorPlan: true, onOpenFloorPlan: open });
+    show({ hasFloorPlan: true, onOpenFloorPlan: open, videoUrl: "/v.mp4" });
+    expect(screen.getByLabelText("Open the fly-through video").getAttribute("href")).toBe("/v.mp4");
     fireEvent.click(screen.getByRole("button", { name: /floor plan/i }));
     expect(open).toHaveBeenCalledTimes(1);
   });

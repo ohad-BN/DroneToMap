@@ -15,6 +15,7 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-blindspots` | Find and repair areas the flight did not see |
 | `d2m-collision build` | Voxel grid for the simulator |
 | `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
+| `d2m-render video` | Make a video of a flight through the model |
 | `d2m-render bench` / `preview` | Rendering speed; a single image |
 | `d2m-api serve` / `openapi` | Start the server; export the API schema |
 
@@ -112,6 +113,17 @@ viewer lists up to eight places, the most useful first; a click shows the weak p
 floor plan with the numbers. "Fly slower" means that the old flight already passed close by. The list holds only
 surfaces that are in the model: a room that was never filmed is not suggested. No second flight has tested the
 suggestions yet. Check every place yourself before flying there: glass, cables and people are not in the wall map.
+
+## Fly-through video
+
+```powershell
+d2m-render video "C:\d2m_cache\runs\clip"
+```
+
+Website jobs do this by themselves, and the film button in the viewer opens the result. It writes `flythrough.mp4`: a
+smooth flight along the recorded path at 1 m per second, or faster so that it never lasts more than 90 seconds. Hovering is
+skipped. `--res`, `--fps`, `--fov` and `--speed` change it. The video shows whoever and whatever was filmed, so check
+that you may share it.
 
 ## Notes
 

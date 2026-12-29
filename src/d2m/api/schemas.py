@@ -277,6 +277,7 @@ class ViewerBundleResponse(BaseModel):
     has_reliability: bool = False
     has_floor_plan: bool = False
     has_reflight: bool = False
+    has_video: bool = False
     synthesized_fallback: bool = False
 
 

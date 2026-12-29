@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
 from d2m.api.routes_jobs import collect_job_artifacts
@@ -35,9 +35,10 @@ from d2m.api.store import JobStore
 from d2m.notes import NotesFile, load_notes, write_notes
 from d2m.vram import release_cuda_cache, vram_snapshot
 
-# Written by d2m.gs.reliability, floor_plan and reflight, which need torch.
+# Written by d2m.gs.reliability, floor_plan, reflight and d2m.foveated.video, which need torch.
 RELIABILITY_FILE, FLOOR_PLAN_FILE = "reliability.npz", "floor_plan.png"
 REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
+VIDEO_FILE = "flythrough.mp4"
 
 router = APIRouter(prefix="/api/viewer", tags=["viewer"])
 
@@ -345,6 +346,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_reliability=has_splat and (b_dir / RELIABILITY_FILE).is_file(),
             has_floor_plan=(b_dir / FLOOR_PLAN_FILE).is_file(),
             has_reflight=(b_dir / REFLIGHT_FILE).is_file(),
+            has_video=(b_dir / VIDEO_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -399,6 +401,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         and (scene_path.parent / RELIABILITY_FILE).is_file(),
         has_floor_plan=base_dir is not None and (base_dir / FLOOR_PLAN_FILE).is_file(),
         has_reflight=base_dir is not None and (base_dir / REFLIGHT_FILE).is_file(),
+        has_video=base_dir is not None and (base_dir / VIDEO_FILE).is_file(),
         synthesized_fallback=True,
     )
 
@@ -531,6 +534,20 @@ def get_viewer_reflight_map(request: Request, job_id: str) -> Response:
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No re-flight map for job '{clean_id}'.")
     return Response(content=path.read_bytes(), media_type="image/png")
+
+
+@router.get("/{job_id}/video")
+def get_viewer_video(request: Request, job_id: str) -> FileResponse:
+    """The fly-through video, in ranges so that a browser can skip in it."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    path = _resolve_job_run_dir(store, job, clean_id) / VIDEO_FILE
+    if not path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No video for job '{clean_id}'. Make it with: d2m-render video <run folder>",
+        )
+    return FileResponse(path, media_type="video/mp4", filename=f"{clean_id}.mp4", content_disposition_type="inline")
 
 
 @router.get("/{job_id}/notes", response_model=NotesFile)

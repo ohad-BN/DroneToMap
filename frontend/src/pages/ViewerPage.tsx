@@ -8,6 +8,7 @@ import {
   getViewerNotes,
   getViewerReflight,
   viewerReflightMapUrl,
+  viewerVideoUrl,
   pickViewerPoint,
   putViewerNotes,
   getViewerCollisionGrid,
@@ -143,6 +144,7 @@ export function ViewerPage() {
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
   const [offPathM, setOffPathM] = useState(0);
+  const [hasVideo, setHasVideo] = useState(false);
   const [reflight, setReflight] = useState<ReflightPlan | null>(null);
   const [floorPlanOpen, setFloorPlanOpen] = useState(false);
   const [tool, setTool] = useState<ViewerTool | null>(null);
@@ -443,6 +445,7 @@ export function ViewerPage() {
         setHasFrames(b.has_frames);
         setHasReliability(b.has_reliability ?? false);
         setHasFloorPlan(b.has_floor_plan ?? false);
+        setHasVideo(b.has_video ?? false);
         setReflight(null);
         if (b.has_reflight) {
           getViewerReflight(jobId)
@@ -1386,6 +1389,7 @@ export function ViewerPage() {
         hasReliability={hasReliability}
         hasFloorPlan={hasFloorPlan}
         hasReflight={reflight !== null}
+        videoUrl={hasVideo && jobId ? viewerVideoUrl(jobId) : null}
         onOpenFloorPlan={() => setFloorPlanOpen(true)}
         tool={tool}
         onToggleTool={toggleTool}
