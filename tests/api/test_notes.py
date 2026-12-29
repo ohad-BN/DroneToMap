@@ -1,4 +1,4 @@
-"""Notes on a scene, through the server."""
+"""Notes and the floor plan of a scene, through the server."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -41,3 +41,13 @@ def test_bad_notes_are_refused_and_the_saved_ones_stay(client: TestClient, bad: 
     assert client.put(url, json={"notes": [{**NOTE, **bad}]}).status_code == 422
     assert client.get(url).json()["notes"] == [NOTE]
     assert client.get("/api/viewer/none/notes").status_code == 404
+
+
+def test_floor_plan_is_served_once_it_exists(client: TestClient, tmp_path: Path) -> None:
+    url = "/api/viewer/run-scene/"
+    assert client.get(url + "floor-plan").status_code == 404
+    assert client.get(url + "bundle").json()["has_floor_plan"] is False
+    (tmp_path / "cache" / "runs" / "scene" / "floor_plan.png").write_bytes(b"\x89PNG")
+    assert client.get(url + "bundle").json()["has_floor_plan"] is True
+    served = client.get(url + "floor-plan")
+    assert (served.status_code, served.headers["content-type"], served.content) == (200, "image/png", b"\x89PNG")

@@ -17,6 +17,8 @@ function show(props: Partial<FoveatedHudProps>) {
         gazeFollow={false}
         reliability={false}
         hasReliability
+        hasFloorPlan={false}
+        onOpenFloorPlan={vi.fn()}
         tool={null}
         onToggleTool={vi.fn()}
         resPreset="720p"
@@ -46,6 +48,13 @@ describe("FoveatedHud reliability map", () => {
   it("lists the colours while the map is shown", () => {
     show({ reliability: true });
     expect(screen.getByLabelText("Reliability colours")).toHaveTextContent(/Filmed fewer than 3 times/);
+  });
+
+  it("opens the floor plan only for a model that has one", () => {
+    const open = vi.fn();
+    show({ hasFloorPlan: true, onOpenFloorPlan: open });
+    fireEvent.click(screen.getByRole("button", { name: /floor plan/i }));
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("cannot be switched on for a model without a map", () => {

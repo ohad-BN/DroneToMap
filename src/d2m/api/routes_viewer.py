@@ -34,7 +34,8 @@ from d2m.api.store import JobStore
 from d2m.notes import NotesFile, load_notes, write_notes
 from d2m.vram import release_cuda_cache, vram_snapshot
 
-RELIABILITY_FILE = "reliability.npz"  # written by d2m.gs.reliability, which needs torch
+# Written by d2m.gs.reliability and d2m.gs.floor_plan, which need torch.
+RELIABILITY_FILE, FLOOR_PLAN_FILE = "reliability.npz", "floor_plan.png"
 
 router = APIRouter(prefix="/api/viewer", tags=["viewer"])
 
@@ -340,6 +341,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_hitboxes=has_hitboxes,
             has_course=has_course,
             has_reliability=has_splat and (b_dir / RELIABILITY_FILE).is_file(),
+            has_floor_plan=(b_dir / FLOOR_PLAN_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -392,6 +394,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         has_course=has_course,
         has_reliability=scene_path is not None and scene_path.name == "splat.ply"
         and (scene_path.parent / RELIABILITY_FILE).is_file(),
+        has_floor_plan=base_dir is not None and (base_dir / FLOOR_PLAN_FILE).is_file(),
         synthesized_fallback=True,
     )
 
@@ -484,6 +487,20 @@ def put_viewer_hitboxes(
                 run_dir / "scene_bundle.json",
             )
     return HitboxesPayload.model_validate(validated.model_dump())
+
+
+@router.get("/{job_id}/floor-plan")
+def get_viewer_floor_plan(request: Request, job_id: str) -> Response:
+    """The picture of the scene from above, as PNG."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    path = _resolve_job_run_dir(store, job, clean_id) / FLOOR_PLAN_FILE
+    if not path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No floor plan for job '{clean_id}'. Build it with: d2m-train floor-plan <run folder>",
+        )
+    return Response(content=path.read_bytes(), media_type="image/png")
 
 
 @router.get("/{job_id}/notes", response_model=NotesFile)

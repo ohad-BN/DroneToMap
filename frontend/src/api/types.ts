@@ -364,6 +364,7 @@ export interface ViewerBundleResponse {
   has_hitboxes: boolean;
   has_course: boolean;
   has_reliability?: boolean;
+  has_floor_plan?: boolean;
   synthesized_fallback: boolean;
 }
 

@@ -286,6 +286,10 @@ export function putViewerCourse(
   );
 }
 
+export function viewerFloorPlanUrl(jobId: string): string {
+  return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/floor-plan`);
+}
+
 export async function getViewerNotes(jobId: string, signal?: AbortSignal): Promise<SceneNote[]> {
   return (await requestJson<{ notes: SceneNote[] }>(`/api/viewer/${encodeURIComponent(jobId)}/notes`, { signal })).notes;
 }

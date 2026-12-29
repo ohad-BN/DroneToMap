@@ -275,6 +275,7 @@ class ViewerBundleResponse(BaseModel):
     has_hitboxes: bool = False
     has_course: bool = False
     has_reliability: bool = False
+    has_floor_plan: bool = False
     synthesized_fallback: bool = False
 
 

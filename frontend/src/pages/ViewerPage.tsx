@@ -35,6 +35,7 @@ import type {
 import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
+import { FloorPlanModal } from "../components/FloorPlanModal";
 import { NotesPanel } from "../components/NotesPanel";
 import { FoveatedHud, type ViewerTool } from "../components/FoveatedHud";
 import { MeasureOverlay, type MeasurePoint } from "../components/MeasureOverlay";
@@ -130,6 +131,8 @@ export function ViewerPage() {
   const [reliability, setReliability] = useState(false);
   const [hasReliability, setHasReliability] = useState(false);
   const reliabilityRef = useRef(false);
+  const [hasFloorPlan, setHasFloorPlan] = useState(false);
+  const [floorPlanOpen, setFloorPlanOpen] = useState(false);
   const [tool, setTool] = useState<ViewerTool | null>(null);
   const [notes, setNotes] = useState<SceneNote[]>([]);
   const [noteDraft, setNoteDraft] = useState<Vec3 | null>(null);
@@ -376,6 +379,8 @@ export function ViewerPage() {
     };
   }, [computeSimViewmat]);
 
+  const closeFloorPlan = useCallback(() => setFloorPlanOpen(false), []);
+
   const toggleTool = useCallback((next: ViewerTool) => {
     setTool((current) => (current === next ? null : next));
     setMeasurePoints([]);
@@ -425,11 +430,13 @@ export function ViewerPage() {
         if (!active) return;
         setHasFrames(b.has_frames);
         setHasReliability(b.has_reliability ?? false);
+        setHasFloorPlan(b.has_floor_plan ?? false);
       })
       .catch(() => {
         if (!active) return;
         setHasFrames(false);
         setHasReliability(false);
+        setHasFloorPlan(false);
       });
 
     getViewerNotes(jobId)
@@ -1171,6 +1178,7 @@ export function ViewerPage() {
         />
       )}
 
+      {floorPlanOpen && jobId && <FloorPlanModal jobId={jobId} onClose={closeFloorPlan} />}
       {tool === "notes" && !showMap3D && (
         <NotesPanel
           notes={notes}
@@ -1310,6 +1318,8 @@ export function ViewerPage() {
         gazeFollow={gazeFollow}
         reliability={reliability && hasReliability}
         hasReliability={hasReliability}
+        hasFloorPlan={hasFloorPlan}
+        onOpenFloorPlan={() => setFloorPlanOpen(true)}
         tool={tool}
         onToggleTool={toggleTool}
         onToggleReliability={() => setReliability((v) => !v)}

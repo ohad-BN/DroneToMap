@@ -9,6 +9,7 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-train run` | Train, evaluate and export a model |
 | `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
 | `d2m-train reliability` | Mark which parts of a model match the photos |
+| `d2m-train floor-plan` | Draw an indoor model from above, without its ceiling |
 | `d2m-blindspots` | Find and repair areas the flight did not see |
 | `d2m-collision build` | Voxel grid for the simulator |
 | `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
@@ -67,6 +68,17 @@ finds each point from the depth of the model, and warns when a click falls on an
 picked from two places on one indoor flight differed by about 1 cm (median of 23 pairs). The scale itself comes from the
 drone's telemetry. Two doors in that flight measured 1.99-2.03 m high, against a usual 2.0-2.1 m, so it is right to within
 about 5%; no tape measure has been used.
+
+## Floor plan
+
+```powershell
+d2m-train floor-plan "C:\d2m_cache\runs\clip"
+```
+
+Website jobs do this by themselves, and the map button in the viewer opens the result. The model is cut 1.9 m above the
+floor and drawn from above at 2 cm per pixel, with the flight path and a scale bar. Only places the drone could see from
+its path are drawn, so rooms behind closed doors are missing. Dark lines are surfaces at head height: walls, but also
+tall cupboards. It expects one floor level and is meant for indoor flights.
 
 ## Notes
 

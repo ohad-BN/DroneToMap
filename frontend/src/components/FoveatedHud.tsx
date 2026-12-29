@@ -6,6 +6,7 @@ import {
   Eye,
   HelpCircle,
   Home,
+  Map as MapIcon,
   Ruler,
   StickyNote,
   ShieldCheck,
@@ -41,12 +42,14 @@ export interface FoveatedHudProps {
   reliability: boolean;
   tool: ViewerTool | null;
   hasReliability: boolean;
+  hasFloorPlan: boolean;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
   onFoveatedModeChange: (mode: FoveatedMode) => void;
   onToggleDebugRing: () => void;
   onToggleGazeFollow: () => void;
   onToggleReliability: () => void;
+  onOpenFloorPlan: () => void;
   onToggleTool: (tool: ViewerTool) => void;
   onToggleResPreset: () => void;
   onSnapshot: () => void;
@@ -87,12 +90,14 @@ export function FoveatedHud({
   reliability,
   tool,
   hasReliability,
+  hasFloorPlan,
   resPreset,
   showHelp,
   onFoveatedModeChange,
   onToggleDebugRing,
   onToggleGazeFollow,
   onToggleReliability,
+  onOpenFloorPlan,
   onToggleTool,
   onToggleResPreset,
   onSnapshot,
@@ -236,6 +241,17 @@ export function FoveatedHud({
             aria-label="Toggle reliability map"
           >
             <ShieldCheck className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenFloorPlan}
+            disabled={!hasFloorPlan}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-[#9aa0a8] transition hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            title={hasFloorPlan ? "Floor plan" : "This model has no floor plan"}
+            aria-label="Open floor plan"
+          >
+            <MapIcon className="h-3.5 w-3.5" />
           </button>
 
           <button

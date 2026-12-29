@@ -795,6 +795,17 @@ def cmd_reliability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_floor_plan(args: argparse.Namespace) -> int:
+    from d2m.gs import floor_plan
+
+    try:
+        print(f"[floor-plan] {floor_plan.build(args.run_dir, device=args.device)}", flush=True)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[floor-plan] ERROR: {exc}", flush=True)
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -931,6 +942,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rel.add_argument("--drone-mask-path", default=None, help="drone_mask.npz (default: next to poses.json)")
     p_rel.add_argument("--device", default="cuda:0")
     p_rel.set_defaults(func=cmd_reliability)
+
+    p_plan = sub.add_parser("floor-plan", help="Draw an indoor model from above, without its ceiling, to floor_plan.png")
+    p_plan.add_argument("run_dir", help="Folder of a finished run (splat.ply, path.json)")
+    p_plan.add_argument("--device", default="cuda:0")
+    p_plan.set_defaults(func=cmd_floor_plan)
     return parser
 
 

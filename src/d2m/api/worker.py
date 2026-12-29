@@ -1126,6 +1126,7 @@ class JobOrchestrator:
         if not done_job.mock_mode:
             self._build_collision_grid(done_job)
             self._build_reliability_map(done_job)
+            self._build_floor_plan(done_job)
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1156,6 +1157,13 @@ class JobOrchestrator:
         code = self._run_subprocess(job.job_id, cmd)
         if code != 0:
             self.store.append_log(job.job_id, f"[warn] No reliability map (exit code {code}).")
+
+    def _build_floor_plan(self, job: JobRecord) -> None:
+        """A picture from above, without the ceiling. A scene with no floor under the drone has none."""
+        cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["floor-plan", str(self._active_scene_dir(job))]
+        code = self._run_subprocess(job.job_id, cmd)
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] No floor plan (exit code {code}).")
 
     def _run_subprocess(self, job_id: str, cmd: list[str]) -> int:
         creationflags = 0

@@ -761,6 +761,47 @@
         }
       }
     },
+    "/api/viewer/{job_id}/floor-plan": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Floor Plan",
+        "description": "The picture of the scene from above, as PNG.",
+        "operationId": "get_viewer_floor_plan_api_viewer__job_id__floor_plan_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/notes": {
       "get": {
         "tags": [
@@ -2784,6 +2825,11 @@
           "has_reliability": {
             "type": "boolean",
             "title": "Has Reliability",
+            "default": false
+          },
+          "has_floor_plan": {
+            "type": "boolean",
+            "title": "Has Floor Plan",
             "default": false
           },
           "synthesized_fallback": {
