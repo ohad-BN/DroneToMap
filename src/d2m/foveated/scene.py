@@ -1,6 +1,7 @@
 """Importance-sorted GPU Gaussian scene buffer for zero-alloc foveated dispatch (M6.P1.2)."""
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,7 @@ class GPUSceneBuffer:
             importance = scales.prod(dim=-1) * opacities
             order = torch.argsort(importance, descending=True)
 
+            self.order = order  # row of the source file that each splat came from
             self.means = means[order].contiguous()
             self.quats = quats[order].contiguous()
             self.scales = scales[order].contiguous()
@@ -43,6 +45,13 @@ class GPUSceneBuffer:
 
         self.sh_degree = int(sh_degree)
         self.source_path = str(source_path)
+
+    def recoloured(self, rgb: torch.Tensor) -> "GPUSceneBuffer":
+        """The same splats (shared memory) with one plain colour each."""
+        other = copy.copy(self)
+        other.sh0 = other.sh_full = rgb_to_sh0(rgb).reshape(-1, 1, 3)
+        other.sh_degree = 0
+        return other
 
     @property
     def num_gaussians(self) -> int:
@@ -125,4 +134,5 @@ class GPUSceneBuffer:
         self.sh_full = torch.empty((0, 1, 3))
         self.sh0 = torch.empty((0, 1, 3))
         self.importance = torch.empty((0,))
+        self.order = torch.empty((0,), dtype=torch.long)
         release_cuda_cache()

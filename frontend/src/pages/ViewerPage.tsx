@@ -120,6 +120,9 @@ export function ViewerPage() {
   const [showRoute, setShowRoute] = useState(true);
   const [foveatedMode, setFoveatedMode] = useState<FoveatedMode>("off");
   const [debugRing, setDebugRing] = useState(false);
+  const [reliability, setReliability] = useState(false);
+  const [hasReliability, setHasReliability] = useState(false);
+  const reliabilityRef = useRef(false);
   const [gazeFollow, setGazeFollow] = useState(false);
   const [resPreset, setResPreset] = useState<"720p" | "1080p">("1080p");
   const [showHelp, setShowHelp] = useState(false);
@@ -226,6 +229,7 @@ export function ViewerPage() {
   selectedGateIdxRef.current = selectedGateIdx;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
+  reliabilityRef.current = reliability && hasReliability;
   resRef.current = resPreset;
   trajRef.current = trajectory;
 
@@ -324,6 +328,7 @@ export function ViewerPage() {
         mode: foveaRef.current,
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
+      reliability: reliabilityRef.current,
         fmt: "jpeg",
         quality: 95,
       };
@@ -339,6 +344,7 @@ export function ViewerPage() {
         mode: foveaRef.current,
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
+      reliability: reliabilityRef.current,
         fmt: "jpeg",
         quality: 95,
       };
@@ -352,6 +358,7 @@ export function ViewerPage() {
       mode: foveaRef.current,
       gaze_xy: gazeRef.current,
       debug_ring: ringRef.current,
+      reliability: reliabilityRef.current,
       fmt: "jpeg",
       quality: 95,
     };
@@ -397,10 +404,14 @@ export function ViewerPage() {
     // M3.3: Load collision grid + explicit hitboxes + bundle info in background (non-blocking)
     getViewerBundle(jobId)
       .then((b) => {
-        if (active) setHasFrames(b.has_frames);
+        if (!active) return;
+        setHasFrames(b.has_frames);
+        setHasReliability(b.has_reliability ?? false);
       })
       .catch(() => {
-        if (active) setHasFrames(false);
+        if (!active) return;
+        setHasFrames(false);
+        setHasReliability(false);
       });
 
     setCollisionStatus("Loading...");
@@ -653,7 +664,7 @@ export function ViewerPage() {
   // Mark dirty on render-affecting state changes
   useEffect(() => {
     dirtyRef.current = true;
-  }, [tS, cameraMode, viewerMode, simCameraView, foveatedMode, debugRing, resPreset, gazeFollow]);
+  }, [tS, cameraMode, viewerMode, simCameraView, foveatedMode, debugRing, reliability, hasReliability, resPreset, gazeFollow]);
 
   // Main animation & input loop
   useEffect(() => {
@@ -873,6 +884,8 @@ export function ViewerPage() {
           setSimDrawerOpen((v) => !v);
         } else if (ev.code === "KeyF") {
           setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
+        } else if (ev.code === "KeyT") {
+          setReliability((v) => !v);
         } else if (ev.code === "KeyG") {
           setDebugRing((v) => !v);
         } else if (ev.code === "KeyL") {
@@ -894,7 +907,9 @@ export function ViewerPage() {
         setPlaying((p) => !p);
       } else if (ev.code === "KeyF") {
         setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
-      } else if (ev.code === "KeyG") {
+      } else if (ev.code === "KeyT") {
+          setReliability((v) => !v);
+        } else if (ev.code === "KeyG") {
         setDebugRing((v) => !v);
       } else if (ev.code === "KeyC") {
         setCameraMode("chase");
@@ -1209,6 +1224,9 @@ export function ViewerPage() {
         foveatedMode={foveatedMode}
         debugRing={debugRing}
         gazeFollow={gazeFollow}
+        reliability={reliability && hasReliability}
+        hasReliability={hasReliability}
+        onToggleReliability={() => setReliability((v) => !v)}
         resPreset={resPreset}
         showHelp={showHelp}
         onFoveatedModeChange={setFoveatedMode}

@@ -6,6 +6,7 @@ import {
   Eye,
   HelpCircle,
   Home,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -27,15 +28,26 @@ export interface FoveatedHudProps {
   foveatedMode: FoveatedMode;
   debugRing: boolean;
   gazeFollow: boolean;
+  reliability: boolean;
+  hasReliability: boolean;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
   onFoveatedModeChange: (mode: FoveatedMode) => void;
   onToggleDebugRing: () => void;
   onToggleGazeFollow: () => void;
+  onToggleReliability: () => void;
   onToggleResPreset: () => void;
   onSnapshot: () => void;
   onToggleHelp: () => void;
 }
+
+// The colours of d2m.gs.reliability.colours
+const RELIABILITY_COLOURS: Array<[string, string]> = [
+  ["#1abf59", "Matches the photos"],
+  ["#fad933", "Partly blurred or different"],
+  ["#e6261f", "Does not match the photos"],
+  ["#8c59d9", "Filmed fewer than 3 times"],
+];
 
 const SHORTCUTS: Array<[string, string]> = [
   ["WASD / Q E", "Fly free 6DOF (Shift to sprint)"],
@@ -44,6 +56,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["C / O / R", "Chase / Overview / Reset to flight path"],
   ["L / M", "Toggle 3D route line / Three.js 3D Map"],
   ["F / G", "Cycle Foveation mode / toggle debug ring"],
+  ["T", "Show how far each part can be trusted"],
   ["Esc / ?", "Close modal / toggle this help"],
 ];
 
@@ -57,11 +70,14 @@ export function FoveatedHud({
   foveatedMode,
   debugRing,
   gazeFollow,
+  reliability,
+  hasReliability,
   resPreset,
   showHelp,
   onFoveatedModeChange,
   onToggleDebugRing,
   onToggleGazeFollow,
+  onToggleReliability,
   onToggleResPreset,
   onSnapshot,
   onToggleHelp,
@@ -174,6 +190,22 @@ export function FoveatedHud({
 
           <button
             type="button"
+            onClick={onToggleReliability}
+            disabled={!hasReliability}
+            aria-pressed={reliability}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed disabled:opacity-35 ${
+              reliability
+                ? "border-emerald-400/60 bg-emerald-400/20 text-emerald-300"
+                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+            }`}
+            title={hasReliability ? "Reliability map (T)" : "This model has no reliability map"}
+            aria-label="Toggle reliability map"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleResPreset}
             className="mono-num h-7 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-[10px] font-semibold text-[#e2e8f0] transition hover:border-white/25"
             title="Toggle render resolution"
@@ -201,6 +233,17 @@ export function FoveatedHud({
             <HelpCircle className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {reliability && (
+          <ul aria-label="Reliability colours" className="glass-pill space-y-1 rounded-xl px-3 py-2 text-[11px] text-[#e2e8f0]">
+            {RELIABILITY_COLOURS.map(([colour, text]) => (
+              <li key={text} className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: colour }} />
+                {text}
+              </li>
+            ))}
+          </ul>
+        )}
 
         {/* Live telemetry strip */}
         {meta && !fallbackActive && (

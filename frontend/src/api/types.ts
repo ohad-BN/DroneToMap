@@ -307,6 +307,7 @@ export interface ViewerRenderRequest {
   fov_deg?: number;
   gaze_xy?: [number, number];
   debug_ring?: boolean;
+  reliability?: boolean;
   fmt?: ImageFormat;
   quality?: number;
 }
@@ -350,6 +351,7 @@ export interface ViewerBundleResponse {
   has_collision: boolean;
   has_hitboxes: boolean;
   has_course: boolean;
+  has_reliability?: boolean;
   synthesized_fallback: boolean;
 }
 

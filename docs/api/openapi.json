@@ -2573,6 +2573,11 @@
             "title": "Has Course",
             "default": false
           },
+          "has_reliability": {
+            "type": "boolean",
+            "title": "Has Reliability",
+            "default": false
+          },
           "synthesized_fallback": {
             "type": "boolean",
             "title": "Synthesized Fallback",
@@ -2816,6 +2821,11 @@
           "debug_ring": {
             "type": "boolean",
             "title": "Debug Ring",
+            "default": false
+          },
+          "reliability": {
+            "type": "boolean",
+            "title": "Reliability",
             "default": false
           },
           "fmt": {

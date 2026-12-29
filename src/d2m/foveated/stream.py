@@ -12,6 +12,7 @@ import torch
 from d2m.foveated.camera import CameraMode, TrajectoryPlayer
 from d2m.foveated.renderer import FoveatedMode, FoveatedRenderer
 from d2m.foveated.scene import GPUSceneBuffer
+from d2m.gs.init_points import sh0_to_rgb
 from d2m.vram import vram_snapshot
 
 EncodeFormat = Literal["jpeg", "webp"]
@@ -31,6 +32,23 @@ class FoveatedRenderSession:
         self.scene = scene
         self.trajectory = trajectory
         self.renderer = FoveatedRenderer(scene, mode=mode, skybox=skybox)
+        self._reliability: FoveatedRenderer | None = None
+
+    def _reliability_renderer(self) -> FoveatedRenderer:
+        """Draws the same scene coloured by how well it matches the photos."""
+        if self._reliability is None:
+            from d2m.gs import reliability
+
+            source = Path(self.scene.source_path)
+            found = reliability.load(source.parent, self.scene) if source.name == "splat.ply" else None
+            if found is None:
+                raise ValueError("This model has no reliability map. Build it with: d2m-train reliability <run folder>")
+            rgb = sh0_to_rgb(self.scene.sh0[:, 0, :])
+            self._reliability = FoveatedRenderer(
+                self.scene.recoloured(reliability.colours(*found, rgb)), mode=self.renderer.mode
+            )
+        self._reliability.config = self.renderer.config
+        return self._reliability
 
     @classmethod
     def from_paths(
@@ -76,6 +94,7 @@ class FoveatedRenderSession:
         mode: FoveatedMode | None = None,
         gaze_xy: tuple[float, float] = (0.5, 0.5),
         show_debug_ring: bool = False,
+        reliability: bool = False,
         fmt: EncodeFormat = "jpeg",
         quality: int = 85,
     ) -> tuple[bytes, dict[str, Any]]:
@@ -83,7 +102,8 @@ class FoveatedRenderSession:
         if mode is not None and mode != self.renderer.mode:
             self.renderer.set_mode(mode)
 
-        rgb_t, info = self.renderer.render(
+        renderer = self._reliability_renderer() if reliability else self.renderer
+        rgb_t, info = renderer.render(
             viewmat=viewmat,
             width=int(width),
             height=int(height),
@@ -139,6 +159,7 @@ class FoveatedRenderSession:
         mode: FoveatedMode | None = None,
         gaze_xy: tuple[float, float] = (0.5, 0.5),
         show_debug_ring: bool = False,
+        reliability: bool = False,
         fmt: EncodeFormat = "jpeg",
         quality: int = 85,
     ) -> tuple[bytes, dict[str, Any]]:
@@ -154,6 +175,7 @@ class FoveatedRenderSession:
             mode=mode,
             gaze_xy=gaze_xy,
             show_debug_ring=show_debug_ring,
+            reliability=reliability,
             fmt=fmt,
             quality=quality,
         )
@@ -163,4 +185,5 @@ class FoveatedRenderSession:
         return payload, telemetry
 
     def close(self) -> None:
+        self._reliability = None
         self.scene.release()

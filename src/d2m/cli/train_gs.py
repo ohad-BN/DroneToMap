@@ -781,6 +781,20 @@ def cmd_merge_chunks(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reliability(args: argparse.Namespace) -> int:
+    from d2m.gs import reliability
+
+    started = time.perf_counter()
+    try:
+        dataset = reliability.open_dataset(args.run_dir, args.poses, args.drone_mask_path)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[reliability] ERROR: {exc}", flush=True)
+        return 2
+    result = reliability.build(args.run_dir, dataset, device=args.device)
+    print(f"[reliability] {result} in {time.perf_counter() - started:.1f}s", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -910,6 +924,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_merge.add_argument("--max-gaussians", type=int, default=2_200_000)
     p_merge.add_argument("--min-opacity", type=float, default=0.005)
     p_merge.set_defaults(func=cmd_merge_chunks)
+
+    p_rel = sub.add_parser("reliability", help="Compare a trained model with its photos and write reliability.npz for the viewer")
+    p_rel.add_argument("run_dir", help="Folder of a finished run (splat.ply, train_summary.json, frames_index.json)")
+    p_rel.add_argument("--poses", default=None, help="poses.json the run was trained with (default: poses/<extracted folder name>)")
+    p_rel.add_argument("--drone-mask-path", default=None, help="drone_mask.npz (default: next to poses.json)")
+    p_rel.add_argument("--device", default="cuda:0")
+    p_rel.set_defaults(func=cmd_reliability)
     return parser
 
 

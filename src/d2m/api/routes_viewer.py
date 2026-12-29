@@ -31,6 +31,8 @@ from d2m.course import CourseFile, generate_course_preset, load_course, write_co
 from d2m.api.store import JobStore
 from d2m.vram import release_cuda_cache, vram_snapshot
 
+RELIABILITY_FILE = "reliability.npz"  # written by d2m.gs.reliability, which needs torch
+
 router = APIRouter(prefix="/api/viewer", tags=["viewer"])
 
 
@@ -133,6 +135,7 @@ class ViewerSessionManager:
             else:
                 session = self._active_session
 
+            extra = {"reliability": True} if req.reliability else {}
             if req.viewmat is not None:
                 viewmat = _parse_viewmat(req.viewmat)
                 return session.render_frame(
@@ -143,6 +146,7 @@ class ViewerSessionManager:
                     mode=req.mode,
                     gaze_xy=req.gaze_xy,
                     show_debug_ring=req.debug_ring,
+                    **extra,
                     fmt=req.fmt,
                     quality=req.quality,
                 )
@@ -160,6 +164,7 @@ class ViewerSessionManager:
                 mode=req.mode,
                 gaze_xy=req.gaze_xy,
                 show_debug_ring=req.debug_ring,
+                **extra,
                 fmt=req.fmt,
                 quality=req.quality,
             )
@@ -322,6 +327,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_collision=has_collision,
             has_hitboxes=has_hitboxes,
             has_course=has_course,
+            has_reliability=has_splat and (b_dir / RELIABILITY_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -372,6 +378,8 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         has_collision=has_collision,
         has_hitboxes=has_hitboxes,
         has_course=has_course,
+        has_reliability=scene_path is not None and scene_path.name == "splat.ply"
+        and (scene_path.parent / RELIABILITY_FILE).is_file(),
         synthesized_fallback=True,
     )
 

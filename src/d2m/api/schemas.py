@@ -206,6 +206,7 @@ class ViewerRenderRequest(BaseModel):
     fov_deg: float = Field(default=70.0, gt=10.0, lt=160.0)
     gaze_xy: tuple[float, float] = (0.5, 0.5)
     debug_ring: bool = False
+    reliability: bool = False
     fmt: ImageFormat = "jpeg"
     quality: int = Field(default=85, ge=10, le=100)
 
@@ -253,6 +254,7 @@ class ViewerBundleResponse(BaseModel):
     has_collision: bool = False
     has_hitboxes: bool = False
     has_course: bool = False
+    has_reliability: bool = False
     synthesized_fallback: bool = False
 
 

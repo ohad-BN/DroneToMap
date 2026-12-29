@@ -8,6 +8,7 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-pose solve` | Camera positions and lens calibration |
 | `d2m-train run` | Train, evaluate and export a model |
 | `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
+| `d2m-train reliability` | Mark which parts of a model match the photos |
 | `d2m-blindspots` | Find and repair areas the flight did not see |
 | `d2m-collision build` | Voxel grid for the simulator |
 | `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
@@ -46,6 +47,18 @@ Build it with `native\build.ps1`, then add `--engine native`. It needs `--camera
 `--max-gaussians` change that. Growth cuts long splats in two where the image error is largest; `--native-setting split=0`
 with `--native-setting error_score=0` restores the earlier opacity-based growth. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
 [trainer.h](../native/src/train/trainer.h).
+
+## Reliability map
+
+```powershell
+d2m-train reliability "C:\d2m_cache\runs\clip"
+```
+
+Website jobs do this by themselves. It draws the model from every training photo's position, compares the two, and
+writes `reliability.npz`. Press T in the viewer to see the result: green matches the photos, yellow is partly blurred, red
+does not match, and purple was filmed from fewer than three keyframes. On photos kept out of training, the predicted
+error followed the real one with a rank correlation of 0.76 (one indoor flight). Those photos lie on the flight path; away
+from it the colours say how well a surface was filmed, not how it looks from the new side.
 
 ## Rendering speed
 

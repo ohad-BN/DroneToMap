@@ -1125,6 +1125,7 @@ class JobOrchestrator:
             return
         if not done_job.mock_mode:
             self._build_collision_grid(done_job)
+            self._build_reliability_map(done_job)
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1145,6 +1146,16 @@ class JobOrchestrator:
         code = self._run_subprocess(job.job_id, resolve_cli_command("d2m-collision", "d2m.collision.cli") + ["build", str(scene)])
         if code != 0:
             self.store.append_log(job.job_id, f"[warn] No collision grid (exit code {code}): the simulator will fly through walls.")
+
+    def _build_reliability_map(self, job: JobRecord) -> None:
+        """Let the viewer show which parts match the photos. Without it only that view is missing."""
+        if job.request is None or job.request.camera_mode != "single_lens":
+            return
+        poses = self.store.stage_dir(job.job_id, "pose") / "poses.json"
+        cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["reliability", str(self._active_scene_dir(job)), "--poses", str(poses)]
+        code = self._run_subprocess(job.job_id, cmd)
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] No reliability map (exit code {code}).")
 
     def _run_subprocess(self, job_id: str, cmd: list[str]) -> int:
         creationflags = 0

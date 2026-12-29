@@ -279,3 +279,25 @@ def test_viewer_409_conflict_and_auto_yield_on_job_start(tmp_path: Path) -> None
                 assert err["code"] == 409
         finally:
             app.state.active_gpu_owner = None
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not _HAS_CUDA, reason="CUDA GPU required for foveated viewer tests")
+def test_viewer_draws_the_reliability_map_only_when_the_run_has_one(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    assert cfg.runs_dir is not None
+    run = cfg.runs_dir / "scene_a"
+    _seed_synthetic_scene(run, seed=6)
+    ask = {"t_s": 2.0, "width": 320, "height": 180, "mode": "off", "reliability": True}
+
+    with TestClient(create_app(cfg)) as client:
+        assert client.get("/api/viewer/run-scene_a/bundle").json()["has_reliability"] is False
+        missing = client.post("/api/viewer/run-scene_a/render", json=ask)
+        assert missing.status_code == 400 and "d2m-train reliability" in missing.json()["detail"]
+
+        np.savez_compressed(run / "reliability.npz", error=np.zeros(200, np.uint8), views=np.full(200, 9, np.uint8))
+        assert client.get("/api/viewer/run-scene_a/bundle").json()["has_reliability"] is True
+        shown = client.post("/api/viewer/run-scene_a/render", json=ask)
+        normal = client.post("/api/viewer/run-scene_a/render", json={**ask, "reliability": False})
+        assert shown.status_code == normal.status_code == 200
+        assert shown.content != normal.content
