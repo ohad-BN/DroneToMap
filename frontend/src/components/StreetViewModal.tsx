@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
   ChevronLeft,
@@ -10,9 +10,18 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { viewerFrameImageUrl } from "../api/client";
+import { renderViewerSnapshot, viewerFrameImageUrl } from "../api/client";
 import type { ViewerFrameItem } from "../api/types";
-import { Pano360Viewer } from "../viewer/pano360";
+import { CompareSync, compareRenderRequest } from "../viewer/compareSync";
+import { clampPanoFov, Pano360Viewer, rotatePanoLook, type PanoLook } from "../viewer/pano360";
+
+type CompareMode = "off" | "side" | "slider";
+
+const COMPARE_MODES: { mode: CompareMode; label: string }[] = [
+  { mode: "off", label: "Photo only" },
+  { mode: "side", label: "Side by side" },
+  { mode: "slider", label: "Slider" },
+];
 
 export interface StreetViewModalProps {
   open: boolean;
@@ -24,7 +33,6 @@ export interface StreetViewModalProps {
   rigExtrinsics?: Record<string, unknown> | null;
   initialYaw: number;
   initialPitch: number;
-  splatSnapshotUrl: string | null;
   onStepFrame: (frameId: string) => void;
   onResume: () => void;
   onTeleportHere: (frame: ViewerFrameItem) => void;
@@ -40,7 +48,6 @@ export function StreetViewModal({
   rigExtrinsics,
   initialYaw,
   initialPitch,
-  splatSnapshotUrl,
   onStepFrame,
   onResume,
   onTeleportHere,
@@ -51,9 +58,22 @@ export function StreetViewModal({
 
   const [loadingImg, setLoadingImg] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
   const [fovDeg, setFovDeg] = useState(75);
-  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareMode, setCompareMode] = useState<CompareMode>("off");
   const [splitPct, setSplitPct] = useState(50);
+  const splatCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lookRef = useRef<PanoLook>({ yaw: initialYaw, pitch: initialPitch, fovDeg: 75 });
+  const syncRef = useRef<CompareSync<PanoLook, ImageBitmap> | null>(null);
+  const comparing = compareMode !== "off";
+
+  // While comparing, the photo waits for the render of the same view, so both turn together.
+  const applyLook = useCallback((look: PanoLook) => {
+    lookRef.current = look;
+    setFovDeg(look.fovDeg);
+    if (syncRef.current) syncRef.current.request(look);
+    else viewerRef.current?.setLook(look);
+  }, []);
 
   // Initialize Three.js WebGL pano viewer when modal opens
   useEffect(() => {
@@ -63,6 +83,8 @@ export function StreetViewModal({
     try {
       viewer = new Pano360Viewer(container, initialYaw, initialPitch);
       viewerRef.current = viewer;
+      lookRef.current = { ...lookRef.current, yaw: initialYaw, pitch: initialPitch };
+      viewer.setLook(lookRef.current);
     } catch {
       setImgError("WebGL2 360° renderer unavailable in this environment.");
       return;
@@ -71,11 +93,13 @@ export function StreetViewModal({
     const onResize = () => {
       if (viewer && container) {
         viewer.setSize(container.clientWidth || 960, container.clientHeight || 540);
+        syncRef.current?.request(lookRef.current);
       }
     };
-    window.addEventListener("resize", onResize);
+    const observer = new ResizeObserver(onResize);
+    observer.observe(container);
     return () => {
-      window.removeEventListener("resize", onResize);
+      observer.disconnect();
       viewer?.dispose();
       viewerRef.current = null;
     };
@@ -116,6 +140,45 @@ export function StreetViewModal({
     };
   }, [open, jobId, frame, rigExtrinsics]);
 
+  // Render the 3DGS from the photo's own position, for every view the user turns to
+  useEffect(() => {
+    if (!open || !frame || !comparing) return;
+    const sync = new CompareSync<PanoLook, ImageBitmap>(
+      async (look) => {
+        const host = hostRef.current;
+        const req = compareRenderRequest(
+          look,
+          frame.pos,
+          host?.clientWidth || 960,
+          host?.clientHeight || 540
+        );
+        return createImageBitmap((await renderViewerSnapshot(jobId, req)).blob);
+      },
+      (look, image) => {
+        viewerRef.current?.setLook(look);
+        const canvas = splatCanvasRef.current;
+        if (canvas) {
+          canvas.width = image.width;
+          canvas.height = image.height;
+          canvas.getContext("2d")?.drawImage(image, 0, 0);
+        }
+        image.close();
+        setRenderError(null);
+      },
+      (look, error) => {
+        viewerRef.current?.setLook(look);
+        setRenderError(error instanceof Error ? error.message : "3DGS render failed.");
+      }
+    );
+    syncRef.current = sync;
+    sync.request(lookRef.current);
+    return () => {
+      sync.close();
+      syncRef.current = null;
+      viewerRef.current?.setLook(lookRef.current);
+    };
+  }, [open, jobId, frame, comparing]);
+
   // Keyboard navigation inside modal
   useEffect(() => {
     if (!open) return;
@@ -134,6 +197,11 @@ export function StreetViewModal({
   }, [open, prevFrameId, nextFrameId, onStepFrame, onResume]);
 
   if (!open || !frame) return null;
+
+  const zoomBy = (delta: number) => {
+    const look = lookRef.current;
+    applyLook({ ...look, fovDeg: clampPanoFov(look.fovDeg + delta) });
+  };
 
   return (
     <div
@@ -154,20 +222,24 @@ export function StreetViewModal({
         </div>
 
         <div className="flex items-center gap-2">
-          {splatSnapshotUrl && (
-            <button
-              type="button"
-              onClick={() => setCompareOpen((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs transition ${
-                compareOpen
-                  ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
-                  : "border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10"
-              }`}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              A/B vs 3DGS
-            </button>
-          )}
+          <div className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 p-0.5 font-mono text-xs">
+            <Columns2 className="mx-1.5 h-3.5 w-3.5 text-amber-300" />
+            {COMPARE_MODES.map(({ mode, label }) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={compareMode === mode}
+                onClick={() => setCompareMode(mode)}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  compareMode === mode
+                    ? "bg-amber-500/25 text-amber-200"
+                    : "text-zinc-300 hover:bg-white/10"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={() => onTeleportHere(frame)}
@@ -188,47 +260,67 @@ export function StreetViewModal({
       </div>
 
       {/* Main Interactive 360 Viewport */}
-      <div className="relative flex-1 overflow-hidden">
+      <div
+        data-testid="street-view-viewport"
+        className="relative flex-1 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
+        onPointerDown={(e) => {
+          dragRef.current = { active: true, x: e.clientX, y: e.clientY };
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!dragRef.current.active) return;
+          const dx = e.clientX - dragRef.current.x;
+          const dy = e.clientY - dragRef.current.y;
+          dragRef.current.x = e.clientX;
+          dragRef.current.y = e.clientY;
+          const look = lookRef.current;
+          applyLook({ ...look, ...rotatePanoLook(look.yaw, look.pitch, -dx * 0.004, dy * 0.004) });
+        }}
+        onPointerUp={() => {
+          dragRef.current.active = false;
+        }}
+        onPointerCancel={() => {
+          dragRef.current.active = false;
+        }}
+        onWheel={(e) => zoomBy(e.deltaY > 0 ? 5 : -5)}
+      >
         <div
           ref={hostRef}
-          onPointerDown={(e) => {
-            dragRef.current = { active: true, x: e.clientX, y: e.clientY };
-          }}
-          onPointerMove={(e) => {
-            if (!dragRef.current.active || !viewerRef.current) return;
-            const dx = e.clientX - dragRef.current.x;
-            const dy = e.clientY - dragRef.current.y;
-            dragRef.current.x = e.clientX;
-            dragRef.current.y = e.clientY;
-            viewerRef.current.rotateBy(-dx * 0.004, dy * 0.004);
-          }}
-          onPointerUp={() => {
-            dragRef.current.active = false;
-          }}
-          onPointerCancel={() => {
-            dragRef.current.active = false;
-          }}
-          onWheel={(e) => {
-            if (!viewerRef.current) return;
-            setFovDeg(viewerRef.current.zoomBy(e.deltaY > 0 ? 5 : -5));
-          }}
-          className="h-full w-full cursor-grab active:cursor-grabbing"
+          className={`absolute inset-y-0 left-0 overflow-hidden ${compareMode === "side" ? "w-1/2" : "w-full"}`}
         />
 
-        {/* Optional A/B Split Overlay against paused 3DGS render */}
-        {compareOpen && splatSnapshotUrl && (
-          <div
-            className="pointer-events-none absolute inset-y-0 left-0 overflow-hidden border-r-2 border-amber-400"
-            style={{ width: `${splitPct}%` }}
-          >
-            <img
-              src={splatSnapshotUrl}
-              alt="Paused 3DGS render"
-              className="h-full w-screen max-w-none object-fill"
+        {comparing && (
+          <>
+            <canvas
+              ref={splatCanvasRef}
+              aria-label="3DGS render of the same view"
+              className={`absolute inset-y-0 h-full ${compareMode === "side" ? "left-1/2 w-1/2" : "left-0 w-full"}`}
+              style={compareMode === "slider" ? { clipPath: `inset(0 ${100 - splitPct}% 0 0)` } : undefined}
             />
-            <span className="absolute left-3 top-3 rounded bg-black/75 px-2 py-0.5 font-mono text-[11px] text-amber-300">
-              3DGS RENDER
+            <div
+              className="pointer-events-none absolute inset-y-0 w-0.5 bg-amber-400"
+              style={{ left: compareMode === "side" ? "50%" : `${splitPct}%` }}
+            />
+            <span
+              className={`pointer-events-none absolute left-3 top-3 rounded bg-black/75 px-2 py-0.5 font-mono text-[11px] ${
+                compareMode === "side" ? "text-cyan-300" : "text-amber-300"
+              }`}
+            >
+              {compareMode === "side" ? "REAL PHOTO" : "3DGS RENDER"}
             </span>
+            <span
+              className={`pointer-events-none absolute right-3 top-3 rounded bg-black/75 px-2 py-0.5 font-mono text-[11px] ${
+                compareMode === "side" ? "text-amber-300" : "text-cyan-300"
+              }`}
+            >
+              {compareMode === "side" ? "3DGS RENDER" : "REAL PHOTO"}
+            </span>
+          </>
+        )}
+
+        {comparing && renderError && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-6 mx-auto max-w-md rounded-xl border border-rose-400/40 bg-zinc-950/90 p-3 text-center text-xs text-rose-200">
+            {renderError}
           </div>
         )}
 
@@ -268,7 +360,7 @@ export function StreetViewModal({
           </button>
         </div>
 
-        {compareOpen && splatSnapshotUrl && (
+        {compareMode === "slider" && (
           <div className="flex items-center gap-2 font-mono text-[11px] text-amber-200">
             <span>3DGS Split</span>
             <input
@@ -285,7 +377,7 @@ export function StreetViewModal({
         <div className="flex items-center gap-2 font-mono text-xs">
           <button
             type="button"
-            onClick={() => viewerRef.current && setFovDeg(viewerRef.current.zoomBy(8))}
+            onClick={() => zoomBy(8)}
             className="rounded-lg border border-white/15 bg-white/5 p-1.5 hover:bg-white/10"
             title="Zoom Out"
           >
@@ -294,7 +386,7 @@ export function StreetViewModal({
           <span className="w-16 text-center text-zinc-300">FOV {Math.round(fovDeg)}°</span>
           <button
             type="button"
-            onClick={() => viewerRef.current && setFovDeg(viewerRef.current.zoomBy(-8))}
+            onClick={() => zoomBy(-8)}
             className="rounded-lg border border-white/15 bg-white/5 p-1.5 hover:bg-white/10"
             title="Zoom In"
           >

@@ -29,7 +29,6 @@ describe("StreetViewModal (M3.5)", () => {
         nextFrameId="004517"
         initialYaw={0}
         initialPitch={0}
-        splatSnapshotUrl="data:image/jpeg;base64,abc"
         onStepFrame={onStep}
         onResume={onResume}
         onTeleportHere={onTeleport}
@@ -38,6 +37,11 @@ describe("StreetViewModal (M3.5)", () => {
 
     expect(screen.getByText(/REAL 360° FOOTAGE/i)).toBeInTheDocument();
     expect(screen.getByText(/#004497/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Side by side"));
+    expect(screen.getByLabelText("3DGS render of the same view")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Photo only"));
+    expect(screen.queryByLabelText("3DGS render of the same view")).toBeNull();
 
     fireEvent.click(screen.getByText("Prev Frame"));
     expect(onStep).toHaveBeenCalledWith("004477");

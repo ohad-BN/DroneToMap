@@ -170,7 +170,6 @@ export function ViewerPage() {
   const [streetViewNextId, setStreetViewNextId] = useState<string | null>(null);
   const [streetViewFramesList, setStreetViewFramesList] = useState<ViewerFrameItem[]>([]);
   const [streetViewRig, setStreetViewRig] = useState<Record<string, unknown> | null>(null);
-  const [splatSnapUrl, setSplatSnapUrl] = useState<string | null>(null);
   const streetViewOpenRef = useRef(false);
 
   // Refs synced for rAF loop without re-subscribing
@@ -272,13 +271,6 @@ export function ViewerPage() {
     } else {
       pos = freeCamRef.current.pos;
     }
-    try {
-      const snap = canvasRef.current?.toDataURL("image/jpeg", 0.9) ?? null;
-      setSplatSnapUrl(snap);
-    } catch {
-      setSplatSnapUrl(null);
-    }
-
     try {
       const [nearest, allFrames] = await Promise.all([
         getNearestViewerFrame(jobId, pos),
@@ -1182,7 +1174,6 @@ export function ViewerPage() {
         rigExtrinsics={streetViewRig}
         initialYaw={viewerMode === "simulator" ? simState.yaw : freeCamRef.current.yaw}
         initialPitch={viewerMode === "simulator" ? simState.pitch : freeCamRef.current.pitch}
-        splatSnapshotUrl={splatSnapUrl}
         onStepFrame={stepStreetViewFrame}
         onResume={() => {
           setStreetViewOpen(false);

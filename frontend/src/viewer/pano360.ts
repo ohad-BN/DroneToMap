@@ -23,6 +23,12 @@ export interface FisheyeLensUniform {
 const DEFAULT_TOP_ROT = [0, 1, 0, 1, 0, 0, 0, 0, -1];
 const DEFAULT_BOT_ROT = [0, 1, 0, -1, 0, 0, 0, 0, 1];
 
+export interface PanoLook {
+  yaw: number;
+  pitch: number;
+  fovDeg: number; // vertical
+}
+
 export function clampPanoFov(fovDeg: number): number {
   return clamp(sanitizeFinite(fovDeg, 75), 25, 100);
 }
@@ -159,6 +165,8 @@ void main() {
   // Smooth blend across equator seam
   float wTop = smoothstep(-0.08, 0.08, zTop - zBot);
   gl_FragColor = mix(cBot, cTop, wTop);
+  // The textures were decoded to linear light; without this the photo shows far too dark.
+  #include <colorspace_fragment>
 }
 `;
 
@@ -211,24 +219,14 @@ export class Pano360Viewer {
     this.render();
   }
 
-  public rotateBy(dYaw: number, dPitch: number): void {
-    const next = rotatePanoLook(this.yaw, this.pitch, dYaw, dPitch);
-    this.yaw = next.yaw;
-    this.pitch = next.pitch;
-    this.updateCamera();
-    this.render();
-  }
-
-  public zoomBy(deltaFov: number): number {
-    this.fovDeg = clampPanoFov(this.fovDeg + deltaFov);
+  public setLook(look: PanoLook): void {
+    this.yaw = look.yaw;
+    this.pitch = look.pitch;
+    this.fovDeg = clampPanoFov(look.fovDeg);
     this.camera.fov = this.fovDeg;
     this.camera.updateProjectionMatrix();
+    this.updateCamera();
     this.render();
-    return this.fovDeg;
-  }
-
-  public getFovDeg(): number {
-    return this.fovDeg;
   }
 
   private updateCamera(): void {
