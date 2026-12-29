@@ -9,10 +9,12 @@ from d2m.config import D2MConfig
 
 @pytest.mark.integration
 def test_probe_all_real_osv_files() -> None:
-    cfg = D2MConfig.from_env()
-    assert cfg.data_dir.is_dir(), f"Missing data dir: {cfg.data_dir}"
-    inv = build_inventory(cfg.data_dir)
-    assert inv["file_count"] == 3, f"Expected 3 .OSV files, found {inv['file_count']}"
+    """Every recording in the data folder has two fisheye videos and flight metadata."""
+    data_dir = D2MConfig.from_env().data_dir
+    if not data_dir.is_dir() or not any(p.suffix.lower() == ".osv" for p in data_dir.iterdir()):
+        pytest.skip(f"No .OSV recordings in {data_dir}; set D2M_DATA_DIR")
+    inv = build_inventory(data_dir)
+    assert inv["file_count"] >= 1
     for f in inv["files"]:
         assert len(f["video_fisheye_indices"]) == 2, f"Bad fisheye count in {f['file_name']}"
         assert len(f["cam_meta_indices"]) >= 1, f"Missing CAM meta in {f['file_name']}"

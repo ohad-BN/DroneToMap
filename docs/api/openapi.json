@@ -27,6 +27,29 @@
         }
       }
     },
+    "/api/tiers": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get Tiers",
+        "operationId": "get_tiers_api_tiers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Tiers Api Tiers Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/datasets": {
       "get": {
         "tags": [
@@ -517,6 +540,378 @@
         }
       }
     },
+    "/api/viewer/{job_id}/bundle": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Bundle",
+        "description": "Return engine-agnostic Scene Bundle metadata for ``job_id`` (M3.1).",
+        "operationId": "get_viewer_bundle_api_viewer__job_id__bundle_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerBundleResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/collision/meta": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Collision Meta",
+        "description": "Serve ``collision_meta.json`` for ``job_id`` (M3.3).",
+        "operationId": "get_viewer_collision_meta_api_viewer__job_id__collision_meta_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollisionMetaResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/collision/grid": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Collision Grid",
+        "description": "Serve raw zlib-compressed bitset ``collision_grid.bin`` (M3.3).",
+        "operationId": "get_viewer_collision_grid_api_viewer__job_id__collision_grid_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/hitboxes": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Hitboxes",
+        "description": "Serve ``hitboxes.json`` (returns empty box list if none authored yet) (M3.3).",
+        "operationId": "get_viewer_hitboxes_api_viewer__job_id__hitboxes_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitboxesPayload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Put Viewer Hitboxes",
+        "description": "Validate and atomically save ``hitboxes.json`` for ``job_id`` (M3.3).",
+        "operationId": "put_viewer_hitboxes_api_viewer__job_id__hitboxes_put",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HitboxesPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitboxesPayload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/course": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Course",
+        "description": "Serve ``course.json`` or auto-generate a safe preset from ``path.json`` (M3.4).",
+        "operationId": "get_viewer_course_api_viewer__job_id__course_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "preset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "path_gates",
+                "hover_box",
+                "slalom",
+                "custom"
+              ],
+              "type": "string",
+              "default": "path_gates",
+              "title": "Preset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoursePayload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Put Viewer Course",
+        "description": "Validate and atomically save ``course.json`` for ``job_id`` (M3.4).",
+        "operationId": "put_viewer_course_api_viewer__job_id__course_put",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoursePayload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/skybox": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Skybox Preview",
+        "description": "Serve ``skybox_equirect.png`` preview for V2 scenes (404 for V1 runs without skybox).",
+        "operationId": "get_viewer_skybox_preview_api_viewer__job_id__skybox_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/path": {
       "get": {
         "tags": [
@@ -652,6 +1047,184 @@
           }
         }
       }
+    },
+    "/api/viewer/{job_id}/frames": {
+      "get": {
+        "tags": [
+          "viewer-frames"
+        ],
+        "summary": "Get Viewer Frames",
+        "description": "Return sanitized ``frames_index.json`` entries & optional ``rig_extrinsics`` (M3.5).",
+        "operationId": "get_viewer_frames_api_viewer__job_id__frames_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerFramesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/frames/nearest": {
+      "get": {
+        "tags": [
+          "viewer-frames"
+        ],
+        "summary": "Get Nearest Viewer Frame",
+        "description": "Find the closest captured keyframe in ENU 3D distance (M3.5).",
+        "operationId": "get_nearest_viewer_frame_api_viewer__job_id__frames_nearest_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "x",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "title": "X"
+            }
+          },
+          {
+            "name": "y",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "title": "Y"
+            }
+          },
+          {
+            "name": "z",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "title": "Z"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NearestFrameResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/frames/{frame_id}/image": {
+      "get": {
+        "tags": [
+          "viewer-frames"
+        ],
+        "summary": "Get Viewer Frame Image",
+        "description": "Serve raw captured image for ``frame_id`` via strict allowlist + containment (M3.5).",
+        "operationId": "get_viewer_frame_image_api_viewer__job_id__frames__frame_id__image_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "frame_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Frame Id"
+            }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "equirect",
+                "front",
+                "rear"
+              ],
+              "type": "string",
+              "default": "front",
+              "title": "Lens"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -694,6 +1267,126 @@
           "file"
         ],
         "title": "Body_upload_dataset_api_datasets_upload_post"
+      },
+      "CollisionMetaResponse": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "encoding": {
+            "type": "string",
+            "title": "Encoding",
+            "default": "zlib_packbits_xmajor_msb"
+          },
+          "origin": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Origin"
+          },
+          "voxel_m": {
+            "type": "number",
+            "title": "Voxel M"
+          },
+          "dims": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Dims"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Stats"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "origin",
+          "voxel_m",
+          "dims"
+        ],
+        "title": "CollisionMetaResponse",
+        "description": "Metadata for ``collision_grid.bin`` returned by ``GET /api/viewer/{id}/collision/meta``."
+      },
+      "CoursePayload": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "coordinate_frame": {
+            "type": "string",
+            "const": "ENU_right_handed_meters",
+            "title": "Coordinate Frame",
+            "default": "ENU_right_handed_meters"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "path_gates",
+              "hover_box",
+              "slalom",
+              "custom"
+            ],
+            "title": "Preset",
+            "default": "path_gates"
+          },
+          "hover_dwell_s": {
+            "type": "number",
+            "title": "Hover Dwell S",
+            "default": 3.0
+          },
+          "best_time_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Time S"
+          },
+          "gates": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Gates"
+          },
+          "ghost_samples": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Ghost Samples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "CoursePayload",
+        "description": "Payload for ``GET/PUT /api/viewer/{id}/course`` (M3.4)."
       },
       "DatasetItem": {
         "properties": {
@@ -822,6 +1515,56 @@
               }
             ],
             "title": "Active Gpu Owner"
+          },
+          "ram_total_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Total Mb"
+          },
+          "ram_avail_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Avail Mb"
+          },
+          "recommended_tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quick",
+                  "standard",
+                  "ultra",
+                  "ultra_plus"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Tier"
+          },
+          "nvme_cache_free_gb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nvme Cache Free Gb"
           }
         },
         "type": "object",
@@ -841,6 +1584,33 @@
         ],
         "title": "HealthResponse",
         "description": "System, CUDA VRAM, gsplat patch, cache, and GPU mutex status."
+      },
+      "HitboxesPayload": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "coordinate_frame": {
+            "type": "string",
+            "const": "ENU_right_handed_meters",
+            "title": "Coordinate Frame",
+            "default": "ENU_right_handed_meters"
+          },
+          "boxes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "title": "HitboxesPayload",
+        "description": "Payload for ``GET/PUT /api/viewer/{id}/hitboxes``."
       },
       "JobCreateRequest": {
         "properties": {
@@ -879,7 +1649,7 @@
           "repair_blindspots": {
             "type": "boolean",
             "title": "Repair Blindspots",
-            "default": true
+            "default": false
           },
           "repair_backend": {
             "type": "string",
@@ -896,6 +1666,195 @@
             "type": "boolean",
             "title": "Mock Mode",
             "default": false
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "quick",
+                  "standard",
+                  "ultra",
+                  "ultra_plus"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "camera_mode": {
+            "type": "string",
+            "enum": [
+              "single_lens",
+              "cubemap",
+              "fisheye"
+            ],
+            "title": "Camera Mode",
+            "default": "single_lens"
+          },
+          "iters": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 200000.0,
+                "minimum": 100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iters"
+          },
+          "grow_grad2d": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.1,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grow Grad2D"
+          },
+          "refine_every": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5000.0,
+                "minimum": 10.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refine Every"
+          },
+          "reset_every": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50000.0,
+                "minimum": 100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset Every"
+          },
+          "nvme_fallback": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nvme Fallback"
+          },
+          "chunked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunked"
+          },
+          "chunk_length_m": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 200.0,
+                "exclusiveMinimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Length M"
+          },
+          "chunk_overlap_kfs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 30.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Overlap Kfs"
+          },
+          "importance_sampling": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance Sampling"
+          },
+          "engine_version": {
+            "type": "string",
+            "enum": [
+              "v1",
+              "v2"
+            ],
+            "title": "Engine Version",
+            "default": "v2"
+          },
+          "skybox": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skybox"
+          },
+          "appearance_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "affine",
+                  "bilagrid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appearance Mode"
+          },
+          "merge_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "neighbor_dedup",
+                  "voronoi_global"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Mode"
           }
         },
         "type": "object",
@@ -1074,6 +2033,51 @@
         ],
         "title": "JobRecord",
         "description": "Persistent job record stored atomically under ``<jobs_dir>/<job_id>/job.json``."
+      },
+      "NearestFrameResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "frame": {
+            "$ref": "#/components/schemas/ViewerFrameItem"
+          },
+          "distance_m": {
+            "type": "number",
+            "title": "Distance M"
+          },
+          "prev_frame_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prev Frame Id"
+          },
+          "next_frame_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Frame Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "frame",
+          "distance_m"
+        ],
+        "title": "NearestFrameResponse",
+        "description": "Nearest captured 360\u00b0 keyframe lookup response (M3.5)."
       },
       "OSVInspectRequest": {
         "properties": {
@@ -1480,6 +2484,218 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ViewerBundleResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "bundle_version": {
+            "type": "string",
+            "title": "Bundle Version",
+            "default": "1.0"
+          },
+          "scene_id": {
+            "type": "string",
+            "title": "Scene Id"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "d2m_v1",
+              "d2m_v2",
+              "devenav"
+            ],
+            "title": "Engine",
+            "default": "d2m_v2"
+          },
+          "coordinate_frame": {
+            "type": "string",
+            "title": "Coordinate Frame",
+            "default": "ENU_right_handed_meters"
+          },
+          "has_splat": {
+            "type": "boolean",
+            "title": "Has Splat"
+          },
+          "has_skybox": {
+            "type": "boolean",
+            "title": "Has Skybox"
+          },
+          "has_path": {
+            "type": "boolean",
+            "title": "Has Path"
+          },
+          "has_frames": {
+            "type": "boolean",
+            "title": "Has Frames"
+          },
+          "frame_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Frame Count",
+            "default": 0
+          },
+          "frame_format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "dual_fisheye",
+                  "equirect"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Format"
+          },
+          "has_rig_extrinsics": {
+            "type": "boolean",
+            "title": "Has Rig Extrinsics",
+            "default": false
+          },
+          "has_collision": {
+            "type": "boolean",
+            "title": "Has Collision",
+            "default": false
+          },
+          "has_hitboxes": {
+            "type": "boolean",
+            "title": "Has Hitboxes",
+            "default": false
+          },
+          "has_course": {
+            "type": "boolean",
+            "title": "Has Course",
+            "default": false
+          },
+          "synthesized_fallback": {
+            "type": "boolean",
+            "title": "Synthesized Fallback",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "scene_id",
+          "has_splat",
+          "has_skybox",
+          "has_path",
+          "has_frames"
+        ],
+        "title": "ViewerBundleResponse",
+        "description": "Engine-agnostic Scene Bundle metadata returned by ``GET /api/viewer/{id}/bundle`` (M3.1)."
+      },
+      "ViewerFrameItem": {
+        "properties": {
+          "frame_id": {
+            "type": "string",
+            "title": "Frame Id"
+          },
+          "frame_idx": {
+            "type": "integer",
+            "title": "Frame Idx"
+          },
+          "t_s": {
+            "type": "number",
+            "title": "T S"
+          },
+          "pos": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Pos"
+          },
+          "quat_wxyz": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Quat Wxyz"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "dual_fisheye",
+              "equirect"
+            ],
+            "title": "Format",
+            "default": "dual_fisheye"
+          },
+          "has_front": {
+            "type": "boolean",
+            "title": "Has Front",
+            "default": false
+          },
+          "has_rear": {
+            "type": "boolean",
+            "title": "Has Rear",
+            "default": false
+          },
+          "has_equirect": {
+            "type": "boolean",
+            "title": "Has Equirect",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "frame_id",
+          "frame_idx",
+          "t_s",
+          "pos",
+          "quat_wxyz"
+        ],
+        "title": "ViewerFrameItem",
+        "description": "Sanitized keyframe entry exposed by ``GET /api/viewer/{id}/frames`` (M3.5)."
+      },
+      "ViewerFramesResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "coordinate_frame": {
+            "type": "string",
+            "title": "Coordinate Frame",
+            "default": "ENU_right_handed_meters"
+          },
+          "frame_count": {
+            "type": "integer",
+            "title": "Frame Count"
+          },
+          "rig_extrinsics": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rig Extrinsics"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/ViewerFrameItem"
+            },
+            "type": "array",
+            "title": "Frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "frame_count"
+        ],
+        "title": "ViewerFramesResponse",
+        "description": "Sanitized ``frames_index.json`` response without host filesystem paths (M3.5)."
       },
       "ViewerReleaseResponse": {
         "properties": {

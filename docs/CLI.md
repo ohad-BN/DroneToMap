@@ -1,0 +1,76 @@
+# Command reference
+
+The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.ps1`. Each accepts `--help`.
+
+| Command | Purpose |
+|---|---|
+| `osv-extract inspect` / `extract` | Show what a recording contains; extract keyframes and telemetry |
+| `d2m-pose solve` | Camera positions and lens calibration |
+| `d2m-train run` | Train, evaluate and export a model |
+| `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
+| `d2m-blindspots` | Find and repair areas the flight did not see |
+| `d2m-collision build` | Voxel grid for the simulator |
+| `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
+| `d2m-render bench` / `preview` | Rendering speed; a single image |
+| `d2m-api serve` / `openapi` | Start the server; export the API schema |
+
+## Python engine
+
+The recipe used for the results in the [V2 benchmark report](V2_BENCHMARK_REPORT.md):
+
+```powershell
+d2m-pose solve "C:\d2m_cache\extracted\clip\manifest.json" `
+  --out "C:\d2m_cache\poses\clip" --work-res 1024 --max-features 4000 --dense-landmarks-cap 120000
+
+d2m-train run "C:\d2m_cache\extracted\clip\manifest.json" `
+  --poses "C:\d2m_cache\poses\clip\poses.json" `
+  --drone-mask-path "C:\d2m_cache\poses\clip\drone_mask.npz" `
+  --out "C:\d2m_cache\runs\clip_v2" `
+  --camera-mode single_lens --strategy mcmc --work-res 1024 --iters 15000 --max-gaussians 1800000 `
+  --mcmc-noise-lr 50000 --mcmc-opacity-reg 0.002 --mcmc-scale-reg 0.002 `
+  --skybox --skybox-res 64 --appearance-mode bilagrid --bilagrid-shape auto --importance-sampling
+```
+
+Long flights can be trained in overlapping parts and merged. `--save-chunks-dir` keeps the parts, so merging can be
+repeated in seconds:
+
+```powershell
+d2m-train run ... --chunked --merge-mode neighbor_dedup --auto-polish-iters --save-chunks-dir "C:\d2m_cache\chunks\clip"
+d2m-train merge-chunks "C:\d2m_cache\chunks\clip" --out "C:\d2m_cache\runs\clip_remerged" --merge-mode neighbor_dedup
+```
+
+## C++/CUDA engine
+
+Build it with `native\build.ps1`, then add `--engine native`. It needs `--camera-mode single_lens` and does not support
+`--chunked` or `--skybox`. By default it runs 23,500 steps plus a polish, with at most 1.5 million splats; `--iters` and
+`--max-gaussians` change that. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
+[trainer.h](../native/src/train/trainer.h).
+
+## Rendering speed
+
+```powershell
+d2m-render bench --ply "C:\d2m_cache\runs\clip\splat.ply" --path "C:\d2m_cache\runs\clip\path.json" --out "C:\d2m_cache\runs\clip_bench"
+```
+
+Foveated rendering draws the centre of the view at full detail and the edges at lower detail. The benchmark compares it
+with full rendering (`off`, `balanced`, `aggressive`).
+
+## Quality tiers
+
+The website offers four presets for the Python engine:
+
+| Tier | GPU | Extract / poses / training size | Features | Estimated GPU memory |
+|---|---|---|---|---:|
+| `quick` | 6 GB RTX | 2048 / 768 / 768 | MCMC, sky, affine colour | 1.1-1.5 GB |
+| `standard` | 8 GB RTX | 2560 / 1024 / 1024 | MCMC, sky, bilateral-grid colour | 1.3-2.5 GB |
+| `ultra` | 8 GB RTX or more | 3200 / 1024 / 1024 | MCMC, sky, bilateral-grid colour | 2.1-3.0 GB |
+| `ultra_plus` | 8 GB RTX or more, 16 GB RAM | 3200 / 1024 / 1536 | also trains in parts and merges them | 2.6-4.5 GB |
+
+## Environment variables
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `D2M_DATA_DIR` | Folder of `.OSV` recordings | `..\data` |
+| `D2M_CACHE_DIR` | Extracted images, poses and runs | `C:\d2m_cache` |
+| `D2M_NATIVE_BUILD` | Build folder of the C++ engine | `C:\d2m_cache\native_build` |
+| `D2M_DISABLE_CUDA_OPS` | `1` turns off the Python engine's CUDA kernels | `0` |
