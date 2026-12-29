@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import argparse
 import inspect
-import shutil
 import json
+import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +35,7 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_frames_index, export_path_json, export_ply, export_splat
+from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS
 from d2m.gs.native_engine import recipe as native_recipe
 from d2m.gs.native_engine import train_native
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
@@ -66,8 +67,9 @@ def _check_gsplat_opacity_reset_patch() -> bool:
 def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
     """Resolve mode-dependent ``d2m-train run`` defaults (splatfacto parity for ``single_lens``)."""
     is_sl = args.camera_mode == "single_lens"
+    is_native = getattr(args, "engine", "python") == "native"
     is_mcmc = str(getattr(args, "strategy", "default")).lower() == "mcmc"
-    eff_iters = int(args.iters) if args.iters is not None else (20_000 if is_sl else 9_000)
+    eff_iters = int(args.iters) if args.iters is not None else (NATIVE_ITERS if is_native else 20_000 if is_sl else 9_000)
     eff_refine_stop = (
         int(args.refine_stop_iter)
         if args.refine_stop_iter is not None
@@ -77,7 +79,7 @@ def resolve_run_defaults(args: argparse.Namespace) -> dict[str, Any]:
     default_prune_px = 0.1 if (is_sl and is_mcmc) else (0.2 if is_sl else 0.5)
     return {
         "iters": eff_iters,
-        "max_gaussians": int(args.max_gaussians) if args.max_gaussians is not None else (900_000 if is_sl else 500_000),
+        "max_gaussians": int(args.max_gaussians) if args.max_gaussians is not None else (NATIVE_MAX_SPLATS if is_native else 900_000 if is_sl else 500_000),
         "grow_grad2d": float(args.grow_grad2d) if args.grow_grad2d is not None else (0.00075 if is_sl else 0.0008),
         "refine_every": int(args.refine_every) if getattr(args, "refine_every", None) is not None else (150 if is_sl else 100),
         "reset_every": int(args.reset_every) if getattr(args, "reset_every", None) is not None else 3_000,
@@ -131,6 +133,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         flush=True,
     )
     use_native = args.engine == "native"
+    if args.importance_sampling is None:
+        args.importance_sampling = use_native
     if use_native and (args.camera_mode != "single_lens" or bool(args.chunked) or args.init_mode == "hybrid"):
         raise ValueError("--engine native needs --camera-mode single_lens, landmark initialisation and no --chunked.")
     nvme_cache_dir = args.nvme_cache_dir
@@ -778,7 +782,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--depth", default=None, help="Optional path to M2 depth_manifest.json")
     p_run.add_argument("--poses", required=True, help="Path to M3 poses.json")
     p_run.add_argument("--out", required=True, help="Output run directory")
-    p_run.add_argument("--iters", type=int, default=None, help="Total training iterations (default: 20000 for single_lens, 9000 otherwise)")
+    p_run.add_argument("--iters", type=int, default=None, help="Total training iterations (default: 23500 for --engine native, else 20000 for single_lens, 9000 otherwise)")
     p_run.add_argument("--stage1-iters", type=int, default=1000, help="Stage 1 temporal growth iters (default: 1000)")
     p_run.add_argument("--camera-mode", choices=["cubemap", "single_lens", "fisheye"], default="cubemap", help="Training camera model (default: cubemap)")
     p_run.add_argument("--crop-fov-deg", type=float, default=90.0, help="Pin90 crop FOV in degrees for single_lens mode (default: 90.0)")
@@ -841,7 +845,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--save-chunks-dir", default=None, help="Optional dir to persist chunk bundles + manifest for fast offline re-merge")
     p_run.add_argument("--auto-polish-iters", action=argparse.BooleanOptionalAction, default=True, help="Scale chunked post-merge polish to view count [post_polish_iters, 8000] (default: True)")
     p_run.add_argument("--chunk-pose-refine", action=argparse.BooleanOptionalAction, default=False, help="Allow per-chunk SE(3) pose refinement (default: False locks global Rig-BA frame)")
-    p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=False, help="Downweight sky crops and prioritize textured detail views (default: False)")
+    p_run.add_argument("--importance-sampling", action=argparse.BooleanOptionalAction, default=None, help="Downweight sky crops and prioritize textured detail views (default: on for --engine native)")
     p_run.add_argument("--sky-weight", type=float, default=0.25, help="Relative sampling weight for top_up sky crop (default: 0.25)")
     p_run.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="Densification strategy: default or mcmc (V2 fast relocation, default: default)")
     p_run.add_argument("--mcmc-noise-lr", type=float, default=5e5, help="MCMC position noise LR (auto-scaled by scene radius, default: 5e5)")

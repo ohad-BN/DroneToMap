@@ -99,7 +99,8 @@ def test_updates_match_torch(tmp_path):
     steps = 25
     reg = dict(opacity_reg=0.02, scale_reg=0.03, big_scale_reg=0.04, aniso_reg=0.01)
     scene = write_scene(tmp_path, geometry, colour, poses, images, mask)
-    model, _ = run(tmp_path, scene, iters=steps, max_splats=1500, sh_ramp=5, noise=0, shuffle=0, lr_exposure=0, lr_pose=0, visible_only=0, **reg)
+    model, _ = run(tmp_path, scene, iters=steps, max_splats=1500, sh_ramp=5, noise=0, shuffle=0, lr_exposure=0, lr_pose=0, visible_only=0,
+                   lambda_ssim=0.2, lr_opacity=0.05, **reg)
 
     params = {"mean": geometry[:, :3], "quat": geometry[:, 3:7], "scale": geometry[:, 7:10], "opacity": geometry[:, 10:],
               "sh0": colour[:, :3], "rest": colour[:, 3:]}

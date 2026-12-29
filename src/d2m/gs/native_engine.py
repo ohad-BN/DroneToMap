@@ -18,6 +18,9 @@ from d2m.gs.trainer import TrainResult, compute_view_sampling_weights
 
 _VIEW = np.dtype([("keyframe", "<i4"), ("crop", "<i4"), ("lens", "<i4"), ("weight", "<f4")])
 
+# Default length and size of a run, before the polish that follows pruning.
+NATIVE_ITERS, NATIVE_MAX_SPLATS = 23_500, 1_500_000
+
 
 def recipe(iters: int, max_splats: int, polish_iters: int) -> dict[str, Any]:
     """Settings for a run of *iters* steps plus *polish_iters* after pruning.

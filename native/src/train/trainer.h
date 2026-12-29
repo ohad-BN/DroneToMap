@@ -14,11 +14,11 @@ struct TrainConfig {
     int half_until = 0;           // train on half-size images before this step
     int seed = 42;
     int shuffle = 1;              // 0: go through the views in order
-    float lambda_ssim = 0.2f;
+    float lambda_ssim = 0.5f;
 
     // Learning rates. Position rates are per metre of the camera path's radius.
     float lr_mean = 1.6e-4f, lr_mean_end = 1.6e-6f;
-    float lr_quaternion = 1e-3f, lr_scale = 5e-3f, lr_opacity = 5e-2f, lr_sh0 = 2.5e-3f, lr_sh_rest = 1.25e-4f;
+    float lr_quaternion = 1e-3f, lr_scale = 5e-3f, lr_opacity = 2.5e-2f, lr_sh0 = 2.5e-3f, lr_sh_rest = 1.25e-4f;
     float lr_exposure = 1e-4f;    // faster, and exposures drift instead of the splats learning the colour
     float lr_pose = 5e-5f;
     float lr_decay = 1.0f;        // factor all other rates reach, exponentially, by the last step
