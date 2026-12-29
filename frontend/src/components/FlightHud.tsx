@@ -1,8 +1,12 @@
+import { useEffect, useRef } from "react";
 import { Camera, Flag, Gamepad2, Navigation, OctagonAlert } from "lucide-react";
+import type { CourseFile } from "../api/types";
+import type { CollisionWorld, SixDirProbes } from "../viewer/collisionWorld";
 import type { CourseProgress } from "../viewer/courseEngine";
-import type { SixDirProbes } from "../viewer/collisionWorld";
 import type { SimState } from "../viewer/flightPhysics";
 import type { GamepadSnapshot } from "../viewer/inputManager";
+import type { RaceSnapshot } from "../viewer/raceManager";
+import type { RacingSplinePoint } from "../viewer/racingLine";
 
 export interface FlightHudProps {
   visible: boolean;
@@ -10,6 +14,10 @@ export interface FlightHudProps {
   gamepad: GamepadSnapshot;
   probes: SixDirProbes | null;
   courseProgress: CourseProgress | null;
+  raceSnap?: RaceSnapshot | null;
+  collisionWorld?: CollisionWorld | null;
+  course?: CourseFile | null;
+  racingSpline?: RacingSplinePoint[];
   onInspect360: () => void;
 }
 
@@ -35,12 +43,279 @@ function formatTimer(s: number): string {
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(1).padStart(4, "0")}`;
 }
 
+function TacticalMinimap({
+  simState,
+  collisionWorld,
+  course,
+  courseProgress,
+  racingSpline,
+}: {
+  simState: SimState;
+  collisionWorld?: CollisionWorld | null;
+  course?: CourseFile | null;
+  courseProgress: CourseProgress | null;
+  racingSpline?: RacingSplinePoint[];
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const size = 144;
+    const half = size * 0.5;
+    const rangeM = 24;
+    const pxPerM = (half - 6) / rangeM;
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Dark tactical radar backdrop
+    const bg = ctx.createRadialGradient(half, half, 8, half, half, half);
+    bg.addColorStop(0, "rgba(12, 20, 32, 0.88)");
+    bg.addColorStop(1, "rgba(6, 10, 18, 0.94)");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle concentric range rings (12m, 24m)
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(half, half, 12 * pxPerM, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Helper: ENU (x East, y North) -> rotated minimap canvas (Up = drone forward)
+    const cosY = Math.cos(simState.yaw);
+    const sinY = Math.sin(simState.yaw);
+    const toMap = (wx: number, wy: number): [number, number] => {
+      const dx = wx - simState.pos[0];
+      const dy = wy - simState.pos[1];
+      // Drone forward = (sinY, cosY), Drone right = (cosY, -sinY)
+      const right = dx * cosY - dy * sinY;
+      const fwd = dx * sinY + dy * cosY;
+      return [half + right * pxPerM, half - fwd * pxPerM];
+    };
+
+    // Hitbox voxels around drone altitude
+    if (collisionWorld) {
+      const stepM = 0.75;
+      const cellPx = Math.max(2, stepM * pxPerM + 0.6);
+      const zDrone = simState.pos[2];
+      for (let gx = -rangeM; gx <= rangeM; gx += stepM) {
+        for (let gy = -rangeM; gy <= rangeM; gy += stepM) {
+          if (gx * gx + gy * gy > rangeM * rangeM) continue;
+          const wx = simState.pos[0] + gx;
+          const wy = simState.pos[1] + gy;
+          const midHit =
+            collisionWorld.isPointSolid([wx, wy, zDrone]) ||
+            collisionWorld.isPointSolid([wx, wy, zDrone + 0.5]);
+          const lowHit = !midHit && collisionWorld.isPointSolid([wx, wy, zDrone - 0.9]);
+          if (!midHit && !lowHit) continue;
+          const [mx, my] = toMap(wx, wy);
+          ctx.fillStyle = midHit ? "rgba(244, 63, 94, 0.58)" : "rgba(148, 163, 184, 0.28)";
+          ctx.fillRect(mx - cellPx * 0.5, my - cellPx * 0.5, cellPx, cellPx);
+        }
+      }
+
+      // Explicit boxes
+      ctx.strokeStyle = "rgba(251, 113, 133, 0.85)";
+      ctx.fillStyle = "rgba(244, 63, 94, 0.32)";
+      ctx.lineWidth = 1;
+      for (const b of collisionWorld.boxes) {
+        const hw = b.size[0] * 0.5;
+        const hd = b.size[1] * 0.5;
+        const corners: Array<[number, number]> = [
+          toMap(b.center[0] - hw, b.center[1] - hd),
+          toMap(b.center[0] + hw, b.center[1] - hd),
+          toMap(b.center[0] + hw, b.center[1] + hd),
+          toMap(b.center[0] - hw, b.center[1] + hd),
+        ];
+        ctx.beginPath();
+        ctx.moveTo(corners[0][0], corners[0][1]);
+        for (let c = 1; c < 4; c++) ctx.lineTo(corners[c][0], corners[c][1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Track racing spline
+    if (racingSpline && racingSpline.length >= 2) {
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.72)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < racingSpline.length; i += 2) {
+        const [mx, my] = toMap(racingSpline[i].pos[0], racingSpline[i].pos[1]);
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.lineTo(mx, my);
+      }
+      ctx.stroke();
+    }
+
+    // Current & next checkpoint markers
+    if (course && courseProgress && !courseProgress.completed) {
+      const aIdx = courseProgress.activeIdx;
+      for (const idx of [aIdx + 1, aIdx]) {
+        const g = course.gates[idx];
+        if (!g) continue;
+        const [gx, gy] = toMap(g.pos[0], g.pos[1]);
+        const isCurr = idx === aIdx;
+        ctx.beginPath();
+        ctx.arc(gx, gy, isCurr ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = isCurr ? "#facc15" : "#38bdf8";
+        ctx.fill();
+        ctx.strokeStyle = "#09090b";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+
+    // FOV cone + player arrow at center
+    ctx.fillStyle = "rgba(34, 211, 238, 0.14)";
+    ctx.beginPath();
+    ctx.moveTo(half, half);
+    ctx.arc(half, half, 26, -Math.PI * 0.5 - 0.55, -Math.PI * 0.5 + 0.55);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#22d3ee";
+    ctx.strokeStyle = "#083344";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(half, half - 7);
+    ctx.lineTo(half + 5, half + 5);
+    ctx.lineTo(half, half + 2.5);
+    ctx.lineTo(half - 5, half + 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Rotating North badge on rim
+    const [nx, ny] = toMap(simState.pos[0], simState.pos[1] + (rangeM - 2.5));
+    const nAngle = Math.atan2(ny - half, nx - half);
+    const nrx = half + Math.cos(nAngle) * (half - 9);
+    const nry = half + Math.sin(nAngle) * (half - 9);
+    ctx.fillStyle = "rgba(9, 9, 11, 0.85)";
+    ctx.beginPath();
+    ctx.arc(nrx, nry, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.font = "bold 8px monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("N", nrx, nry + 0.5);
+
+    ctx.restore();
+  }, [simState, collisionWorld, course, courseProgress, racingSpline]);
+
+  return (
+    <div
+      className="relative h-[144px] w-[144px] rounded-full border-2 border-cyan-400/40 shadow-[0_0_24px_rgba(6,182,212,0.22)]"
+      title="Tactical Top-Down Hitbox Minimap"
+    >
+      <canvas ref={canvasRef} width={144} height={144} className="rounded-full" />
+      <div className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-cyan-300 ring-1 ring-white/15">
+        MINIMAP
+      </div>
+    </div>
+  );
+}
+
+function SpeedometerGauge({ speedMps }: { speedMps: number }) {
+  const kmh = speedMps * 3.6;
+  const frac = Math.min(1, Math.max(0, speedMps / 18));
+  const arcLen = 132;
+  const dashOffset = arcLen * (1 - frac);
+  const stroke = speedMps > 12 ? "#fb7185" : speedMps > 7 ? "#fbbf24" : "#22d3ee";
+
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-950/80 px-3 py-1.5 font-mono backdrop-blur-md">
+      <svg width="64" height="52" viewBox="0 0 64 52" aria-label="Speedometer">
+        <path
+          d="M 10 44 A 24 24 0 1 1 54 44"
+          fill="none"
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth="5"
+          strokeLinecap="round"
+        />
+        <path
+          d="M 10 44 A 24 24 0 1 1 54 44"
+          fill="none"
+          stroke={stroke}
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeDasharray={arcLen}
+          strokeDashoffset={dashOffset}
+        />
+        <text x="32" y="31" textAnchor="middle" fill="#f4f4f5" fontSize="13" fontWeight="700">
+          {Math.round(kmh)}
+        </text>
+        <text x="32" y="42" textAnchor="middle" fill="#94a3b8" fontSize="7">
+          KM/H
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function ControllerButtonBar({ profile }: { profile: GamepadSnapshot["profile"] }) {
+  const isXbox = profile === "xbox";
+  const btns = [
+    {
+      sym: isXbox ? "A" : "✕",
+      color: isXbox ? "text-emerald-300 border-emerald-400/50 bg-emerald-500/15" : "text-sky-300 border-sky-400/50 bg-sky-500/15",
+      label: "360° / Fly",
+    },
+    {
+      sym: isXbox ? "B" : "◯",
+      color: "text-rose-300 border-rose-400/50 bg-rose-500/15",
+      label: "Brake",
+    },
+    {
+      sym: isXbox ? "X" : "▢",
+      color: isXbox ? "text-sky-300 border-sky-400/50 bg-sky-500/15" : "text-fuchsia-300 border-fuchsia-400/50 bg-fuchsia-500/15",
+      label: "Checkpoint",
+    },
+    {
+      sym: isXbox ? "Y" : "△",
+      color: isXbox ? "text-amber-300 border-amber-400/50 bg-amber-500/15" : "text-emerald-300 border-emerald-400/50 bg-emerald-500/15",
+      label: "RTH",
+    },
+  ];
+  return (
+    <div
+      aria-label="Controller Action Hints"
+      className="flex items-center gap-2.5 rounded-full border border-white/15 bg-zinc-950/80 px-3 py-1 font-mono text-[10px] text-zinc-200 backdrop-blur-md"
+    >
+      {btns.map((b) => (
+        <div key={b.label} className="flex items-center gap-1">
+          <span
+            className={`inline-flex h-4 w-4 items-center justify-center rounded-full border text-[10px] font-bold ${b.color}`}
+          >
+            {b.sym}
+          </span>
+          <span className="text-zinc-300">{b.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function FlightHud({
   visible,
   simState,
   gamepad,
   probes,
   courseProgress,
+  raceSnap,
+  collisionWorld,
+  course,
+  racingSpline,
   onInspect360,
 }: FlightHudProps) {
   if (!visible) return null;
@@ -82,7 +357,24 @@ export function FlightHud({
           </div>
           <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-300">
             <Gamepad2 className={`h-3.5 w-3.5 ${gamepad.connected ? "text-emerald-400" : "text-zinc-500"}`} />
-            <span>{gamepad.connected ? "XBOX READY" : "KEYBOARD"}</span>
+            <span>
+              {gamepad.connected
+                ? gamepad.profile === "ps5"
+                  ? "PS5 READY"
+                  : gamepad.profile === "xbox"
+                    ? "XBOX READY"
+                    : "PAD READY"
+                : "KEYBOARD"}
+            </span>
+          </div>
+          <div className="mt-1">
+            <TacticalMinimap
+              simState={simState}
+              collisionWorld={collisionWorld}
+              course={course}
+              courseProgress={courseProgress}
+              racingSpline={racingSpline}
+            />
           </div>
         </div>
 
@@ -98,7 +390,7 @@ export function FlightHud({
           </div>
         </div>
 
-        {/* Right: Course Timer & Gate Progress */}
+        {/* Right: Course Timer, Gate Progress & Personal Best */}
         <div className="flex flex-col items-end gap-1">
           {courseProgress && courseProgress.totalGates > 0 && (
             <div className="rounded-lg border border-white/15 bg-zinc-950/75 px-3 py-1.5 text-right font-mono backdrop-blur-sm">
@@ -111,11 +403,17 @@ export function FlightHud({
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] text-zinc-200">
-                {formatTimer(courseProgress.elapsedS)} ·{" "}
+                {formatTimer(raceSnap && raceSnap.phase !== "idle" ? raceSnap.raceElapsedS : courseProgress.elapsedS)} ·{" "}
                 {courseProgress.completed
                   ? `${courseProgress.penalties} hits`
                   : `${courseProgress.nextGateDistM.toFixed(1)}m`}
               </div>
+              {raceSnap?.bestTimeS != null && (
+                <div className="text-[10px] text-cyan-300">
+                  BEST {formatTimer(raceSnap.bestTimeS)}
+                  {raceSnap.newPersonalBest ? " ★ NEW PB!" : ""}
+                </div>
+              )}
               {courseProgress.preset === "hover_box" && !courseProgress.completed && (
                 <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
                   <div
@@ -129,8 +427,13 @@ export function FlightHud({
         </div>
       </div>
 
-      {/* Center: Subtle SVG Artificial Horizon */}
-      <div className="flex items-center justify-center">
+      {/* Center: Race Countdown Banner + Subtle SVG Artificial Horizon */}
+      <div className="flex flex-col items-center justify-center gap-2">
+        {raceSnap?.countdownLabel && (
+          <div className="rounded-2xl border border-yellow-400/70 bg-zinc-950/85 px-6 py-2 font-mono text-3xl font-black tracking-widest text-yellow-300 shadow-2xl">
+            {raceSnap.countdownLabel}
+          </div>
+        )}
         <svg
           width="180"
           height="110"
@@ -151,26 +454,31 @@ export function FlightHud({
         </svg>
       </div>
 
-      {/* Bottom: DJI OSD Telemetry + 360 Obstacle Radar + 360 Inspect Trigger */}
+      {/* Bottom: Speedometer + DJI OSD Telemetry + Controller Overlay + 360 Obstacle Radar + 360 Inspect Trigger */}
       <div className="mb-2 flex items-end justify-between gap-4">
-        <div className="grid grid-cols-4 gap-3 rounded-xl border border-white/15 bg-zinc-950/80 px-4 py-2 font-mono backdrop-blur-md">
-          <div>
-            <div className="text-[10px] text-zinc-400">H</div>
-            <div className="text-sm font-semibold text-zinc-100">{simState.pos[2].toFixed(1)}m</div>
-          </div>
-          <div>
-            <div className="text-[10px] text-zinc-400">D</div>
-            <div className="text-sm font-semibold text-zinc-100">{simState.distHomeM.toFixed(1)}m</div>
-          </div>
-          <div>
-            <div className="text-[10px] text-zinc-400">H.S</div>
-            <div className="text-sm font-semibold text-cyan-300">{simState.speedMps.toFixed(1)}m/s</div>
-          </div>
-          <div>
-            <div className="text-[10px] text-zinc-400">V.S</div>
-            <div className="text-sm font-semibold text-zinc-100">{simState.vertSpeedMps.toFixed(1)}m/s</div>
+        <div className="flex items-end gap-2.5">
+          <SpeedometerGauge speedMps={simState.speedMps} />
+          <div className="grid grid-cols-4 gap-3 rounded-xl border border-white/15 bg-zinc-950/80 px-4 py-2 font-mono backdrop-blur-md">
+            <div>
+              <div className="text-[10px] text-zinc-400">H</div>
+              <div className="text-sm font-semibold text-zinc-100">{simState.pos[2].toFixed(1)}m</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-400">D</div>
+              <div className="text-sm font-semibold text-zinc-100">{simState.distHomeM.toFixed(1)}m</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-400">H.S</div>
+              <div className="text-sm font-semibold text-cyan-300">{simState.speedMps.toFixed(1)}m/s</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-zinc-400">V.S</div>
+              <div className="text-sm font-semibold text-zinc-100">{simState.vertSpeedMps.toFixed(1)}m/s</div>
+            </div>
           </div>
         </div>
+
+        <ControllerButtonBar profile={gamepad.profile} />
 
         <div className="flex items-center gap-3">
           {probes && (

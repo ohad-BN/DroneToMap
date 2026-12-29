@@ -13,6 +13,8 @@ import {
   type Vec3,
 } from "../viewer/cameraMath";
 import type { DebugWireBox } from "../viewer/collisionWorld";
+import type { GhostPose } from "../viewer/raceManager";
+import type { RacingSplinePoint } from "../viewer/racingLine";
 import type { TrajectoryController } from "../viewer/trajectory";
 
 export interface RouteOverlayCanvasProps {
@@ -25,6 +27,10 @@ export interface RouteOverlayCanvasProps {
   debugBoxes?: DebugWireBox[];
   courseGates?: CourseGate[];
   activeGateIdx?: number;
+  selectedGateIdx?: number;
+  racingSpline?: RacingSplinePoint[];
+  ghostPose?: GhostPose | null;
+  placementReticle?: { pos: Vec3; normal: Vec3; radiusM: number } | null;
 }
 
 function drawBadge(
@@ -75,6 +81,10 @@ export function RouteOverlayCanvas({
   debugBoxes,
   courseGates,
   activeGateIdx = 0,
+  selectedGateIdx = -1,
+  racingSpline,
+  ghostPose,
+  placementReticle,
 }: RouteOverlayCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -98,17 +108,82 @@ export function RouteOverlayCanvas({
     if (!trajectory || !viewmat) return;
     const hasBoxes = Boolean(debugBoxes && debugBoxes.length > 0);
     const hasGates = Boolean(courseGates && courseGates.length > 0);
-    if (!visible && !hasBoxes && !hasGates) return;
+    const hasSpline = Boolean(racingSpline && racingSpline.length >= 2);
+    if (!visible && !hasBoxes && !hasGates && !hasSpline && !ghostPose && !placementReticle) return;
 
     const intr = pinholeIntrinsics(width, height, fovDeg);
 
-    // M3.4 Virtual Course 3D Checkpoint Rings & Off-screen Active Gate Pointer
+    // M3.9 Forza-Style Dynamic Curvature Racing Line + Chevrons
+    if (hasSpline && racingSpline) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineWidth = 4;
+      for (let i = 0; i < racingSpline.length - 1; i++) {
+        const a = racingSpline[i];
+        const b = racingSpline[i + 1];
+        const c0 = worldToCamera([a.pos[0], a.pos[1], a.pos[2] - 0.35], viewmat);
+        const c1 = worldToCamera([b.pos[0], b.pos[1], b.pos[2] - 0.35], viewmat);
+        const seg = clipSegmentToNearPlane(c0, c1, 0.15);
+        if (!seg) continue;
+        const pa = projectCameraPoint(seg[0], intr, 0.15);
+        const pb = projectCameraPoint(seg[1], intr, 0.15);
+        if (!pa.visible || !pb.visible) continue;
+        ctx.strokeStyle = a.color;
+        ctx.shadowColor = a.color;
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // M3.8 Builder Placement Reticle
+    if (placementReticle) {
+      const n = vecNormalize(placementReticle.normal, [0, 1, 0]);
+      const refUp: Vec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const u = vecNormalize(vecCross(n, refUp), [1, 0, 0]);
+      const v = vecNormalize(vecCross(n, u), [0, 0, 1]);
+      ctx.save();
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.65)";
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let s = 0; s < 16; s++) {
+        const a0 = (s / 16) * Math.PI * 2;
+        const a1 = ((s + 1) / 16) * Math.PI * 2;
+        const p0: Vec3 = [
+          placementReticle.pos[0] + u[0] * Math.cos(a0) * placementReticle.radiusM + v[0] * Math.sin(a0) * placementReticle.radiusM,
+          placementReticle.pos[1] + u[1] * Math.cos(a0) * placementReticle.radiusM + v[1] * Math.sin(a0) * placementReticle.radiusM,
+          placementReticle.pos[2] + u[2] * Math.cos(a0) * placementReticle.radiusM + v[2] * Math.sin(a0) * placementReticle.radiusM,
+        ];
+        const p1: Vec3 = [
+          placementReticle.pos[0] + u[0] * Math.cos(a1) * placementReticle.radiusM + v[0] * Math.sin(a1) * placementReticle.radiusM,
+          placementReticle.pos[1] + u[1] * Math.cos(a1) * placementReticle.radiusM + v[1] * Math.sin(a1) * placementReticle.radiusM,
+          placementReticle.pos[2] + u[2] * Math.cos(a1) * placementReticle.radiusM + v[2] * Math.sin(a1) * placementReticle.radiusM,
+        ];
+        const seg = clipSegmentToNearPlane(worldToCamera(p0, viewmat), worldToCamera(p1, viewmat), 0.15);
+        if (!seg) continue;
+        const pa = projectCameraPoint(seg[0], intr, 0.15);
+        const pb = projectCameraPoint(seg[1], intr, 0.15);
+        if (!pa.visible || !pb.visible) continue;
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // M3.4 / M3.8 Virtual Course GTA-Style Yellow Rings & Off-screen Active Gate Pointer
     if (hasGates && courseGates) {
-      const RING_SEGS = 16;
+      const RING_SEGS = 18;
       for (let gIdx = 0; gIdx < courseGates.length; gIdx++) {
         const g = courseGates[gIdx];
         const isPassed = gIdx < activeGateIdx;
         const isActive = gIdx === activeGateIdx;
+        const isSelected = gIdx === selectedGateIdx;
+        const baseColor = g.color ?? "#facc15";
         const n = vecNormalize(g.normal, [0, 1, 0]);
         const refUp: Vec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
         const u = vecNormalize(vecCross(n, refUp), [1, 0, 0]);
@@ -128,15 +203,18 @@ export function RouteOverlayCanvas({
         }
 
         ctx.save();
-        ctx.strokeStyle = isActive
-          ? "#22d3ee"
-          : isPassed
-            ? "rgba(52, 211, 153, 0.35)"
-            : "rgba(255, 255, 255, 0.25)";
-        ctx.lineWidth = isActive ? 3.5 : 1.5;
-        if (isActive) {
-          ctx.shadowColor = "rgba(34, 211, 238, 0.7)";
-          ctx.shadowBlur = 12;
+        ctx.strokeStyle = isSelected
+          ? "#38bdf8"
+          : isActive
+            ? baseColor
+            : isPassed
+              ? "rgba(52, 211, 153, 0.35)"
+              : baseColor;
+        ctx.globalAlpha = isSelected || isActive ? 1.0 : isPassed ? 0.45 : 0.72;
+        ctx.lineWidth = isSelected || isActive ? 4.5 : 2.5;
+        if (isActive || isSelected) {
+          ctx.shadowColor = isSelected ? "rgba(56, 189, 248, 0.8)" : "rgba(250, 204, 21, 0.8)";
+          ctx.shadowBlur = 14;
         }
         ctx.beginPath();
         for (let s = 0; s < RING_SEGS; s++) {
@@ -160,11 +238,10 @@ export function RouteOverlayCanvas({
           centerProj.y >= 0 &&
           centerProj.y <= height
         ) {
-          if (isActive || g.label === "FINISH") {
-            drawBadge(ctx, centerProj.x, centerProj.y, g.label, isActive ? "#22d3ee" : "#fb7185");
+          if (isActive || isSelected || g.label === "FINISH" || g.label === "START") {
+            drawBadge(ctx, centerProj.x, centerProj.y, g.label, isSelected ? "#38bdf8" : baseColor);
           }
         } else if (isActive) {
-          // Off-screen edge chevron pointing toward active gate
           const dirX = centerCam[0];
           const dirY = centerCam[1];
           const ang = Math.atan2(dirY, dirX);
@@ -173,8 +250,37 @@ export function RouteOverlayCanvas({
           const ey = height * 0.5 + Math.sin(ang) * (height * 0.5 - margin);
           const clampedX = Math.max(margin, Math.min(width - margin, ex));
           const clampedY = Math.max(margin, Math.min(height - margin, ey));
-          drawBadge(ctx, clampedX, clampedY, `${g.label} (${vecNorm(centerCam).toFixed(0)}m)`, "#22d3ee");
+          drawBadge(ctx, clampedX, clampedY, `${g.label} (${vecNorm(centerCam).toFixed(0)}m)`, baseColor);
         }
+      }
+    }
+
+    // M3.9 Virtual Rival / Ghost Drone
+    if (ghostPose) {
+      if (ghostPose.trail.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(232, 121, 249, 0.65)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i < ghostPose.trail.length - 1; i++) {
+          const seg = clipSegmentToNearPlane(
+            worldToCamera(ghostPose.trail[i], viewmat),
+            worldToCamera(ghostPose.trail[i + 1], viewmat),
+            0.15
+          );
+          if (!seg) continue;
+          const pa = projectCameraPoint(seg[0], intr, 0.15);
+          const pb = projectCameraPoint(seg[1], intr, 0.15);
+          if (!pa.visible || !pb.visible) continue;
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      const gProj = projectCameraPoint(worldToCamera(ghostPose.pos, viewmat), intr, 0.2);
+      if (gProj.visible) {
+        drawBadge(ctx, gProj.x, gProj.y, "RIVAL", "#e879f9");
       }
     }
 
@@ -342,7 +448,21 @@ export function RouteOverlayCanvas({
         ctx.restore();
       }
     }
-  }, [visible, trajectory, viewmat, tS, fovDeg, showDroneMarker, debugBoxes, courseGates, activeGateIdx]);
+  }, [
+    visible,
+    trajectory,
+    viewmat,
+    tS,
+    fovDeg,
+    showDroneMarker,
+    debugBoxes,
+    courseGates,
+    activeGateIdx,
+    selectedGateIdx,
+    racingSpline,
+    ghostPose,
+    placementReticle,
+  ]);
 
   return (
     <canvas

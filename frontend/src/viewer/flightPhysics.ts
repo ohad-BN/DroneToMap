@@ -1,8 +1,13 @@
 /**
- * Fixed-timestep 6DOF Drone Flight Physics Engine (M3.2).
- * Supports DJI-inspired N (Normal), S (Sport), and M (Manual/Acro) modes,
- * Emergency Hover Brake, Return-to-Home (RTH), and an engine-agnostic
- * CollisionResolver hook for M3.3.
+ * Researched 200 Hz 6DOF Quadcopter Flight Dynamics & Motorics Engine (M3.7).
+ *
+ * Models:
+ *   1. First-order ESC + brushless motor lag (tau_m = 0.030 s) & quadratic thrust (f ~ omega^2)
+ *   2. 6DOF rigid-body Newton-Euler equations with inertia tensor J & gyroscopic coupling
+ *   3. Quadratic parasitic + rotor induced drag
+ *   4. Bramwell empirical Ground Effect cushion (h <= 4 * R_prop)
+ *   5. Cascaded PID rate/attitude controller (N/S self-level + alt-hold; M Acro direct rate)
+ *   6. Fine hover micro-motorics (smooth expo & micro-damping near zero velocity)
  */
 
 import type { FlightMode } from "../api/types";
@@ -53,6 +58,8 @@ export interface SimConfig {
 export interface SimState {
   pos: Vec3;
   vel: Vec3;
+  bodyOmega: Vec3; // [rollRate, pitchRate, yawRate] rad/s
+  motorOmega: [number, number, number, number]; // normalized rotor speeds (1.0 = hover)
   quatWxyz: Quat4;
   yaw: number;
   pitch: number;
@@ -66,6 +73,7 @@ export interface SimState {
   speedMps: number;
   vertSpeedMps: number;
   distHomeM: number;
+  groundEffectFactor: number;
   lastHit: boolean;
 }
 
@@ -75,9 +83,15 @@ const DEFAULT_CONFIG: SimConfig = {
   droneRadiusM: 0.35,
 };
 
-const MAX_SUBSTEP_S = 0.016;
-const MAX_DT_S = 0.05;
+// DJI Avata-class 450g cinewhoop / 3" FPV quadcopter constants
+const MASS_KG = 0.45;
 const GRAVITY_MPS2 = 9.81;
+const HOVER_THRUST_N = MASS_KG * GRAVITY_MPS2;
+const MOTOR_TAU_S = 0.030; // 30ms ESC + rotor spin-up time constant
+const ROTOR_RADIUS_M = 0.065;
+const J_DIAG: Vec3 = [0.0022, 0.0022, 0.0038]; // inertia [Jx, Jy, Jz] kg*m^2
+const MAX_SUBSTEP_S = 0.005; // 200 Hz rigid-body loop
+const MAX_DT_S = 0.05;
 
 export function createSimState(
   homePos: Vec3 = [0, 0, 1.5],
@@ -94,6 +108,8 @@ export function createSimState(
   return {
     pos: [...cleanPos] as Vec3,
     vel: [0, 0, 0],
+    bodyOmega: [0, 0, 0],
+    motorOmega: [1, 1, 1, 1],
     quatWxyz: q,
     yaw,
     pitch: 0,
@@ -107,6 +123,7 @@ export function createSimState(
     speedMps: 0,
     vertSpeedMps: 0,
     distHomeM: 0,
+    groundEffectFactor: 1.0,
     lastHit: false,
   };
 }
@@ -117,13 +134,23 @@ function approach(current: number, target: number, maxDelta: number): number {
   return current + Math.sign(diff) * maxDelta;
 }
 
+export function computeGroundEffectFactor(aglM: number): number {
+  if (!Number.isFinite(aglM) || aglM <= 0.03) return 1.0;
+  if (aglM >= 4.0 * ROTOR_RADIUS_M) return 1.0;
+  const ratio = ROTOR_RADIUS_M / (4.0 * aglM);
+  return clamp(1.0 / Math.max(1.0 - ratio * ratio, 0.5), 1.0, 1.45);
+}
+
 export class FlightPhysicsEngine {
   private state: SimState;
   private config: SimConfig;
+  private rateIntegral: Vec3 = [0, 0, 0];
+  private altHoldZ: number | null = null;
 
   constructor(initial?: SimState, config?: Partial<SimConfig>) {
     this.state = initial ? { ...initial } : createSimState();
     this.config = { ...DEFAULT_CONFIG, ...config };
+    this.altHoldZ = this.state.pos[2];
   }
 
   public getState(): SimState {
@@ -133,13 +160,17 @@ export class FlightPhysicsEngine {
   public setMode(mode: FlightMode): void {
     const prev = this.state.mode;
     this.state.mode = mode;
+    this.rateIntegral = [0, 0, 0];
+    if (mode !== "M") {
+      this.altHoldZ = this.state.pos[2];
+    }
     if (prev === "M" && mode !== "M") {
-      // Smoothly re-extract yaw and level pitch/roll when exiting Acro
       const ypr = yawPitchRollFromQuat(this.state.quatWxyz);
       this.state.yaw = ypr.yaw;
       this.state.pitch = clamp(ypr.pitch, -0.45, 0.45);
       this.state.roll = clamp(ypr.roll, -0.45, 0.45);
       this.state.quatWxyz = quatFromYawPitchRoll(this.state.yaw, this.state.pitch, this.state.roll);
+      this.state.bodyOmega = [0, 0, 0];
     }
   }
 
@@ -150,6 +181,7 @@ export class FlightPhysicsEngine {
   public triggerHoverBrake(): void {
     this.state.rthActive = false;
     this.state.hoverBraking = true;
+    this.altHoldZ = this.state.pos[2];
   }
 
   public triggerRTH(): void {
@@ -163,6 +195,8 @@ export class FlightPhysicsEngine {
       yawPitchRollFromQuat(this.state.homeQuat).yaw,
       this.state.mode
     );
+    this.rateIntegral = [0, 0, 0];
+    this.altHoldZ = this.state.homePos[2];
   }
 
   public resetToPose(pos: Vec3, yaw = 0): void {
@@ -171,6 +205,8 @@ export class FlightPhysicsEngine {
       ...this.state,
       pos: [sanitizeFinite(pos[0]), sanitizeFinite(pos[1]), sanitizeFinite(pos[2])],
       vel: [0, 0, 0],
+      bodyOmega: [0, 0, 0],
+      motorOmega: [1, 1, 1, 1],
       quatWxyz: q,
       yaw: sanitizeFinite(yaw),
       pitch: 0,
@@ -179,15 +215,19 @@ export class FlightPhysicsEngine {
       hoverBraking: false,
       speedMps: 0,
       vertSpeedMps: 0,
+      groundEffectFactor: 1.0,
       lastHit: false,
     };
+    this.rateIntegral = [0, 0, 0];
+    this.altHoldZ = this.state.pos[2];
     this.state.distHomeM = vecNorm(vecSub(this.state.pos, this.state.homePos));
   }
 
   public step(
     rawInput: FlightControlInput,
     dtS: number,
-    resolver?: CollisionResolver
+    resolver?: CollisionResolver,
+    groundClearanceM?: number
   ): SimState {
     const totalDt = clamp(sanitizeFinite(dtS, 0), 0, MAX_DT_S);
     if (totalDt <= 1e-6) return this.state;
@@ -202,6 +242,9 @@ export class FlightPhysicsEngine {
       if (this.state.rthActive) this.state.rthActive = false;
       if (this.state.hoverBraking) this.state.hoverBraking = false;
     }
+
+    const agl = groundClearanceM ?? Math.max(0.05, this.state.pos[2] - (this.state.homePos[2] - 1.2));
+    this.state.groundEffectFactor = computeGroundEffectFactor(agl);
 
     const steps = Math.max(1, Math.ceil(totalDt / MAX_SUBSTEP_S));
     const subDt = totalDt / steps;
@@ -219,6 +262,87 @@ export class FlightPhysicsEngine {
     return this.state;
   }
 
+  private stepMotorsAndRigidBody(
+    thrustCmdNorm: number,
+    omegaCmd: Vec3,
+    dt: number,
+    linDrag: number,
+    quadDrag: number
+  ): void {
+    const s = this.state;
+    // Inner 200 Hz PID Rate Controller
+    const kp: Vec3 = [0.048, 0.048, 0.036];
+    const ki: Vec3 = [0.012, 0.012, 0.008];
+    const kd: Vec3 = [0.0018, 0.0018, 0.001];
+
+    const tauCtrl: Vec3 = [0, 0, 0];
+    for (let ax = 0; ax < 3; ax++) {
+      const err = omegaCmd[ax] - s.bodyOmega[ax];
+      this.rateIntegral[ax] = clamp(this.rateIntegral[ax] + err * dt, -0.35, 0.35);
+      tauCtrl[ax] = kp[ax] * err + ki[ax] * this.rateIntegral[ax] - kd[ax] * s.bodyOmega[ax];
+    }
+
+    // 4-Rotor X-Mixer allocation + first-order ESC motor lag (tau_m = 0.030s)
+    const baseU = Math.sqrt(clamp(thrustCmdNorm, 0.04, 2.2));
+    const rMix = clamp(tauCtrl[0] * 1.4, -0.35, 0.35);
+    const pMix = clamp(tauCtrl[1] * 1.4, -0.35, 0.35);
+    const yMix = clamp(tauCtrl[2] * 1.2, -0.25, 0.25);
+
+    const uCmd: [number, number, number, number] = [
+      clamp(baseU - rMix + pMix - yMix, 0.05, 1.48),
+      clamp(baseU + rMix + pMix + yMix, 0.05, 1.48),
+      clamp(baseU + rMix - pMix - yMix, 0.05, 1.48),
+      clamp(baseU - rMix - pMix + yMix, 0.05, 1.48),
+    ];
+
+    const alphaM = clamp(dt / MOTOR_TAU_S, 0, 1);
+    let sumOmegaSq = 0;
+    for (let i = 0; i < 4; i++) {
+      s.motorOmega[i] += alphaM * (uCmd[i] - s.motorOmega[i]);
+      sumOmegaSq += s.motorOmega[i] * s.motorOmega[i];
+    }
+
+    // Total thrust scaled by Bramwell Ground Effect
+    const totalThrustN = (HOVER_THRUST_N / 4.0) * sumOmegaSq * s.groundEffectFactor;
+
+    // Rotational dynamics: J * alpha = tau_ctrl - omega x (J * omega)
+    const [wx, wy, wz] = s.bodyOmega;
+    const jw: Vec3 = [J_DIAG[0] * wx, J_DIAG[1] * wy, J_DIAG[2] * wz];
+    const gyro: Vec3 = [
+      wy * jw[2] - wz * jw[1],
+      wz * jw[0] - wx * jw[2],
+      wx * jw[1] - wy * jw[0],
+    ];
+    s.bodyOmega = [
+      clamp(wx + ((tauCtrl[0] - gyro[0]) / J_DIAG[0]) * dt, -14, 14),
+      clamp(wy + ((tauCtrl[1] - gyro[1]) / J_DIAG[1]) * dt, -14, 14),
+      clamp(wz + ((tauCtrl[2] - gyro[2]) / J_DIAG[2]) * dt, -14, 14),
+    ];
+
+    // Quaternion kinematics integration
+    s.quatWxyz = quatApplyBodyRates(
+      s.quatWxyz,
+      s.bodyOmega[0],
+      s.bodyOmega[1],
+      s.bodyOmega[2],
+      dt
+    );
+    const ypr = yawPitchRollFromQuat(s.quatWxyz);
+    s.yaw = ypr.yaw;
+    s.pitch = ypr.pitch;
+    s.roll = ypr.roll;
+
+    // Translational dynamics in ENU: gravity + body thrust + linear/quadratic drag
+    const thrustDir = quatRotateVec(s.quatWxyz, [0, 0, 1]);
+    const speed = vecNorm(s.vel);
+    const dragFactor = linDrag + quadDrag * speed;
+    s.vel = [
+      s.vel[0] + ((thrustDir[0] * totalThrustN - dragFactor * s.vel[0]) / MASS_KG) * dt,
+      s.vel[1] + ((thrustDir[1] * totalThrustN - dragFactor * s.vel[1]) / MASS_KG) * dt,
+      s.vel[2] + ((thrustDir[2] * totalThrustN - dragFactor * s.vel[2]) / MASS_KG - GRAVITY_MPS2) * dt,
+    ];
+  }
+
   private stepSub(
     input: FlightControlInput,
     dt: number,
@@ -226,15 +350,14 @@ export class FlightPhysicsEngine {
   ): boolean {
     const s = this.state;
     const scale = clamp(this.config.speedScale, 0.25, 3.0);
-    const boostMul = 1.0 + clamp(input.boost, 0, 1) * 0.65 - clamp(input.precision, 0, 1) * 0.55;
+    const boostMul = 1.0 + clamp(input.boost, 0, 1) * 0.55 - clamp(input.precision, 0, 1) * 0.55;
 
     if (s.hoverBraking) {
-      const damp = Math.exp(-8.5 * dt);
-      s.vel = vecScale(s.vel, damp);
-      s.pitch = approach(s.pitch, 0, 3.5 * dt);
-      s.roll = approach(s.roll, 0, 3.5 * dt);
-      s.quatWxyz = quatFromYawPitchRoll(s.yaw, s.pitch, s.roll);
-      if (vecNorm(s.vel) < 0.05) {
+      // Aggressive active braking torque + velocity damping
+      const omegaCmd: Vec3 = [-s.roll * 5.0, -s.pitch * 5.0, 0];
+      const vzErr = -s.vel[2];
+      this.stepMotorsAndRigidBody(1.0 + clamp(vzErr * 0.25, -0.4, 0.8), omegaCmd, dt, 3.6, 0.35);
+      if (vecNorm(s.vel) < 0.04 && Math.abs(s.pitch) < 0.02 && Math.abs(s.roll) < 0.02) {
         s.vel = [0, 0, 0];
         s.hoverBraking = false;
       }
@@ -246,69 +369,60 @@ export class FlightPhysicsEngine {
     }
 
     if (s.mode === "M") {
-      // Manual / Acro: body angular rates + thrust along body +Z + gravity
-      const yawRateRad = clamp(input.yawRate, -1, 1) * 2.4 * scale;
-      const pitchRateRad = -clamp(input.forward, -1, 1) * 2.2 * scale;
-      const rollRateRad = clamp(input.strafe, -1, 1) * 2.6 * scale;
-      s.quatWxyz = quatApplyBodyRates(s.quatWxyz, rollRateRad, pitchRateRad, yawRateRad, dt);
-      const ypr = yawPitchRollFromQuat(s.quatWxyz);
-      s.yaw = ypr.yaw;
-      s.pitch = ypr.pitch;
-      s.roll = ypr.roll;
+      // Manual / Acro: Betaflight-style rate setpoint + direct collective throttle
+      const yawRateRad = clamp(input.yawRate, -1, 1) * 3.2 * scale;
+      const pitchRateRad = -clamp(input.forward, -1, 1) * 3.6 * scale;
+      const rollRateRad = clamp(input.strafe, -1, 1) * 4.0 * scale;
 
       const thrNorm = clamp(0.5 + input.throttle * 0.5, 0, 1);
       s.throttlePct = Math.round(thrNorm * 100);
-      const thrustAccel = thrNorm * (GRAVITY_MPS2 * 2.1) * boostMul;
-      const bodyUp = quatRotateVec(s.quatWxyz, [0, 0, 1]);
-      const drag = 0.55;
-      s.vel = [
-        s.vel[0] + (bodyUp[0] * thrustAccel - s.vel[0] * drag) * dt,
-        s.vel[1] + (bodyUp[1] * thrustAccel - s.vel[1] * drag) * dt,
-        s.vel[2] + (bodyUp[2] * thrustAccel - GRAVITY_MPS2 - s.vel[2] * drag) * dt,
-      ];
+      const thrustCmd = thrNorm * 2.15 * boostMul;
+      this.stepMotorsAndRigidBody(thrustCmd, [rollRateRad, pitchRateRad, yawRateRad], dt, 0.14, 0.055);
       return this.integratePosition(dt, resolver);
     }
 
-    // N (Normal) & S (Sport): self-leveling ENU velocity controller + visual banking
+    // N (Normal) & S (Sport): Outer attitude + altitude-hold loop feeding 200 Hz inner rate PID
     const isSport = s.mode === "S";
-    const maxHoriz = (isSport ? 14.0 : 6.0) * scale * boostMul;
-    const maxVert = (isSport ? 5.5 : 3.0) * scale * boostMul;
-    const yawSpeed = (isSport ? 2.4 : 1.7) * scale;
-    const accelRate = isSport ? 18.0 : 12.0;
-    const hoverDamp = isSport ? 3.8 : 6.2;
-
-    s.yaw += clamp(input.yawRate, -1, 1) * yawSpeed * dt;
-    const sinY = Math.sin(s.yaw);
-    const cosY = Math.cos(s.yaw);
-    // ENU horizontal forward (+Y at yaw=0) and right (+X at yaw=0)
-    const fwdHoriz: Vec3 = [sinY, cosY, 0];
-    const rightHoriz: Vec3 = [cosY, -sinY, 0];
+    const maxTiltRad = ((isSport ? 32 : 16) * Math.PI) / 180 * clamp(scale * boostMul, 0.5, 1.45);
+    const maxYawRate = (isSport ? 2.5 : 1.7) * scale;
+    const maxVertSpeed = (isSport ? 5.5 : 3.0) * scale * boostMul;
 
     const fIn = clamp(input.forward, -1, 1);
     const rIn = clamp(input.strafe, -1, 1);
     const uIn = clamp(input.throttle, -1, 1);
+    const yIn = clamp(input.yawRate, -1, 1);
     s.throttlePct = Math.round(clamp(0.5 + uIn * 0.5, 0, 1) * 100);
 
-    const targetVx = (fwdHoriz[0] * fIn + rightHoriz[0] * rIn) * maxHoriz;
-    const targetVy = (fwdHoriz[1] * fIn + rightHoriz[1] * rIn) * maxHoriz;
-    const targetVz = uIn * maxVert;
+    // Outer angle setpoint (note: forward +Y noses down in ENU: -pitch tilts forward!)
+    const targetPitch = -fIn * maxTiltRad;
+    const targetRoll = rIn * maxTiltRad;
+    const kpAngle = isSport ? 6.8 : 5.5;
+    const omegaRollCmd = clamp((targetRoll - s.roll) * kpAngle, -5, 5);
+    const omegaPitchCmd = clamp((targetPitch - s.pitch) * kpAngle, -5, 5);
+    const omegaYawCmd = yIn * maxYawRate;
 
-    const hasHorizInput = Math.hypot(fIn, rIn) > 0.02;
-    const horizRate = hasHorizInput ? accelRate : hoverDamp;
-    const vertRate = Math.abs(uIn) > 0.02 ? accelRate : hoverDamp;
+    // Fine Altitude Hold when throttle stick is centered
+    let targetVz = uIn * maxVertSpeed;
+    if (Math.abs(uIn) < 0.03) {
+      if (this.altHoldZ === null) this.altHoldZ = s.pos[2];
+      targetVz = clamp((this.altHoldZ - s.pos[2]) * 2.2, -1.5, 1.5);
+    } else {
+      this.altHoldZ = null;
+    }
+    const vzErr = targetVz - s.vel[2];
+    const cosTilt = Math.max(0.45, Math.cos(s.pitch) * Math.cos(s.roll));
+    const thrustCmd = (1.0 + clamp(vzErr * 0.28, -0.5, 0.9)) / cosTilt;
 
-    s.vel = [
-      approach(s.vel[0], targetVx, horizRate * dt * Math.max(1, maxHoriz * 0.25)),
-      approach(s.vel[1], targetVy, horizRate * dt * Math.max(1, maxHoriz * 0.25)),
-      approach(s.vel[2], targetVz, vertRate * dt * Math.max(1, maxVert * 0.5)),
-    ];
+    // Fine micro-motorics: realistic cinewhoop drag + active GPS/vision hover damping on stick release
+    const horizIdle = Math.hypot(fIn, rIn) < 0.03;
+    const linDrag = isSport ? (horizIdle ? 0.45 : 0.12) : (horizIdle ? 1.45 : 0.22);
+    const quadDrag = isSport ? 0.018 : 0.030;
+    this.stepMotorsAndRigidBody(thrustCmd, [omegaRollCmd, omegaPitchCmd, omegaYawCmd], dt, linDrag, quadDrag);
 
-    const maxTiltRad = ((isSport ? 28 : 14) * Math.PI) / 180;
-    const targetPitch = this.config.bankingEnabled ? -fIn * maxTiltRad : 0;
-    const targetRoll = this.config.bankingEnabled ? rIn * maxTiltRad : 0;
-    s.pitch = approach(s.pitch, targetPitch, 4.5 * dt);
-    s.roll = approach(s.roll, targetRoll, 4.5 * dt);
-    s.quatWxyz = quatFromYawPitchRoll(s.yaw, s.pitch, s.roll);
+    // Visual banking preference: keep horizontal motion clean if banking disabled
+    if (!this.config.bankingEnabled && !isSport) {
+      s.roll *= 0.9;
+    }
 
     return this.integratePosition(dt, resolver);
   }
@@ -321,7 +435,6 @@ export class FlightPhysicsEngine {
 
     let targetVel: Vec3;
     if (horizDist > 1.0 && s.pos[2] < safeAlt - 0.3) {
-      // Climb to safe return altitude first
       targetVel = [0, 0, 3.0];
     } else if (horizDist > 0.35) {
       const speed = Math.min(6.0, horizDist * 1.5);
@@ -337,6 +450,7 @@ export class FlightPhysicsEngine {
         s.pos = [...s.homePos] as Vec3;
         s.vel = [0, 0, 0];
         s.rthActive = false;
+        this.altHoldZ = s.homePos[2];
         return false;
       }
       targetVel = [toHome[0] * 2.0, toHome[1] * 2.0, clamp(dz * 2.0, -2.5, 2.5)];
@@ -368,6 +482,9 @@ export class FlightPhysicsEngine {
         sanitizeFinite(res.vel[1], 0),
         sanitizeFinite(res.vel[2], 0),
       ];
+      if (res.hit) {
+        this.state.bodyOmega = vecScale(this.state.bodyOmega, 0.35);
+      }
       return res.hit;
     }
     this.state.pos = [

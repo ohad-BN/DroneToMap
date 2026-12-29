@@ -384,6 +384,7 @@ export interface HitboxesFile {
 }
 
 export type CoursePreset = "path_gates" | "hover_box" | "slalom" | "custom";
+export type CourseAssetType = "yellow_ring" | "start_arch" | "finish_arch" | "boost_ring" | "pylon";
 
 export interface CourseGate {
   id: string;
@@ -391,6 +392,14 @@ export interface CourseGate {
   pos: [number, number, number];
   normal: [number, number, number];
   radius_m: number;
+  asset_type?: CourseAssetType;
+  color?: string;
+}
+
+export interface GhostSample {
+  t_s: number;
+  pos: [number, number, number];
+  quat_wxyz: [number, number, number, number];
 }
 
 export interface CourseFile {
@@ -400,7 +409,9 @@ export interface CourseFile {
   title: string;
   preset: CoursePreset;
   hover_dwell_s: number;
+  best_time_s?: number | null;
   gates: CourseGate[];
+  ghost_samples?: GhostSample[];
 }
 
 export interface ViewerFrameItem {

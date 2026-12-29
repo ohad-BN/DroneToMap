@@ -1,5 +1,6 @@
 import { motion } from "framer-motion";
 import {
+  Camera,
   Map,
   Pause,
   Play,
@@ -32,6 +33,7 @@ export interface PlaybackDockProps {
   cameraMode: CameraMode;
   showRoute: boolean;
   showMap3D: boolean;
+  hasFrames?: boolean;
   onTogglePlay: () => void;
   onPlayForward: () => void;
   onPlayReverse: () => void;
@@ -42,6 +44,7 @@ export interface PlaybackDockProps {
   onReset: () => void;
   onToggleRoute: () => void;
   onToggleMap3D: () => void;
+  onInspect360?: () => void;
 }
 
 const CAMERA_MODES: Array<{ key: CameraMode; label: string; hint?: string }> = [
@@ -64,6 +67,7 @@ export function PlaybackDock({
   cameraMode,
   showRoute,
   showMap3D,
+  hasFrames = false,
   onTogglePlay,
   onPlayForward,
   onPlayReverse,
@@ -74,6 +78,7 @@ export function PlaybackDock({
   onReset,
   onToggleRoute,
   onToggleMap3D,
+  onInspect360,
 }: PlaybackDockProps) {
   const elapsed = Math.max(0, tS - tStart);
   const duration = Math.max(0, tEnd - tStart);
@@ -269,6 +274,18 @@ export function PlaybackDock({
             <Map className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Map</span>
           </button>
+          {hasFrames && onInspect360 && (
+            <button
+              type="button"
+              onClick={onInspect360}
+              aria-label="Inspect real 360 footage"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-2.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/25"
+              title="Pause & View Real 360° Footage (V)"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">360°</span>
+            </button>
+          )}
         </div>
       </div>
     </motion.section>

@@ -22,11 +22,14 @@ export interface SimControlsDrawerProps {
   showHitboxes: boolean;
   onToggleHitboxes: () => void;
   coursePreset: CoursePreset;
-  showCourse: boolean;
+  courseActive: boolean;
+  builderMode: boolean;
   showHud: boolean;
+  onLoadSavedRace: () => void;
   onCoursePresetChange: (preset: CoursePreset) => void;
-  onToggleCourse: () => void;
-  onResetCourse: () => void;
+  onToggleBuilder: () => void;
+  onClearCourse: () => void;
+  onStartRace: () => void;
   onToggleHud: () => void;
 }
 
@@ -85,11 +88,14 @@ export function SimControlsDrawer({
   showHitboxes,
   onToggleHitboxes,
   coursePreset,
-  showCourse,
+  courseActive,
+  builderMode,
   showHud,
+  onLoadSavedRace,
   onCoursePresetChange,
-  onToggleCourse,
-  onResetCourse,
+  onToggleBuilder,
+  onClearCourse,
+  onStartRace,
   onToggleHud,
 }: SimControlsDrawerProps) {
   if (!open) return null;
@@ -282,36 +288,64 @@ export function SimControlsDrawer({
         </label>
         <div className="font-mono text-[10px] text-zinc-400">Collision: {collisionStatus}</div>
 
-        <div className="flex items-center justify-between pt-1">
-          <span className="text-[11px] text-zinc-400">Virtual Course</span>
-          <div className="flex items-center gap-1.5">
+        <div className="space-y-1.5 border-t border-white/10 pt-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">Course & Race Builder</span>
+            <label className="flex items-center gap-1.5 text-[11px] text-zinc-300">
+              <input type="checkbox" checked={showHud} onChange={onToggleHud} className="accent-cyan-400" />
+              <span>DJI HUD</span>
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onLoadSavedRace}
+              className="rounded-lg border border-yellow-400/40 bg-yellow-500/15 px-2 py-1 font-mono text-[11px] text-yellow-200 hover:bg-yellow-500/25"
+            >
+              Load Saved Race
+            </button>
+            <button
+              type="button"
+              onClick={onToggleBuilder}
+              className={`rounded-lg border px-2 py-1 font-mono text-[11px] ${
+                builderMode
+                  ? "border-cyan-400 bg-cyan-500/25 text-cyan-200"
+                  : "border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10"
+              }`}
+            >
+              {builderMode ? "Exit Builder" : "Course Builder"}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-1.5">
             <select
               value={coursePreset}
               onChange={(e) => onCoursePresetChange(e.target.value as CoursePreset)}
-              className="rounded border border-white/15 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+              className="flex-1 rounded border border-white/15 bg-zinc-900 px-1.5 py-1 font-mono text-[11px] text-zinc-100"
             >
-              <option value="path_gates">Path Gates</option>
-              <option value="hover_box">Hover Box</option>
-              <option value="slalom">Slalom</option>
+              <option value="custom">Custom / Saved</option>
+              <option value="path_gates">Preset: Path Gates</option>
+              <option value="hover_box">Preset: Hover Box</option>
+              <option value="slalom">Preset: Slalom</option>
             </select>
-            <button
-              type="button"
-              onClick={onResetCourse}
-              className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200 hover:bg-white/10"
-            >
-              Reset
-            </button>
+            {courseActive && (
+              <>
+                <button
+                  type="button"
+                  onClick={onStartRace}
+                  className="rounded border border-cyan-400/50 bg-cyan-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/30"
+                >
+                  Play
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearCourse}
+                  className="rounded border border-white/15 bg-white/5 px-2 py-1 font-mono text-[10px] text-zinc-300 hover:bg-white/10"
+                >
+                  Hide
+                </button>
+              </>
+            )}
           </div>
-        </div>
-        <div className="flex items-center justify-between text-[11px] text-zinc-300">
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={showCourse} onChange={onToggleCourse} className="accent-cyan-400" />
-            <span>Show Course</span>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={showHud} onChange={onToggleHud} className="accent-cyan-400" />
-            <span>DJI HUD</span>
-          </label>
         </div>
       </div>
 
@@ -321,7 +355,13 @@ export function SimControlsDrawer({
           <div className="flex items-center gap-1.5 font-mono text-[11px]">
             <Gamepad2 className={`h-3.5 w-3.5 ${gamepad.connected ? "text-emerald-400" : "text-zinc-500"}`} />
             <span className={gamepad.connected ? "text-emerald-300" : "text-zinc-400"}>
-              {gamepad.connected ? "Controller Ready" : "No Gamepad (Keyboard Active)"}
+              {gamepad.connected
+                ? gamepad.profile === "ps5"
+                  ? "PS5 DualSense Ready"
+                  : gamepad.profile === "xbox"
+                    ? "Xbox Controller Ready"
+                    : "Gamepad Ready"
+                : "No Gamepad (Keyboard Active)"}
             </span>
           </div>
         </div>

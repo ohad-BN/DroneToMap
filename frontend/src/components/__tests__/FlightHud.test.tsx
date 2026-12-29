@@ -17,7 +17,7 @@ describe("FlightHud (M3.4)", () => {
       <FlightHud
         visible
         simState={simState}
-        gamepad={{ connected: true, id: "Xbox", axes: [0, 0, 0, 0] }}
+        gamepad={{ connected: true, id: "Xbox", profile: "xbox", axes: [0, 0, 0, 0] }}
         probes={{ front: 2.1, back: 12, left: 4.5, right: 0.9, up: 12, down: 5, minDist: 0.9 }}
         courseProgress={{
           courseId: "c1",
