@@ -1126,12 +1126,7 @@ class JobOrchestrator:
         if done_job is None:
             return
         if not done_job.mock_mode:
-            self._remove_haze(done_job)  # first: the other steps read the cleaned model
-            self._build_collision_grid(done_job)
-            self._build_reliability_map(done_job)
-            self._build_floor_plan(done_job)
-            self._plan_reflight(done_job)  # uses the grid, the reliability map and the floor plan
-            self._make_video(done_job)
+            self._add_extras(done_job)
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1145,6 +1140,21 @@ class JobOrchestrator:
 
         self.store.update(job_id, _mark_job_done)
         self.store.append_log(job_id, f"[done] Job {job_id} completed successfully.")
+
+    def _add_extras(self, job: JobRecord) -> None:
+        """What a trained model gets on top. Cancelling now skips the rest and keeps the model."""
+        for step in (
+            self._remove_haze,  # first: the other steps read the cleaned model
+            self._build_collision_grid,
+            self._build_reliability_map,
+            self._build_floor_plan,
+            self._plan_reflight,  # uses the grid, the reliability map and the floor plan
+            self._make_video,
+        ):
+            if self._should_cancel(job.job_id):
+                self.store.append_log(job.job_id, "[cancel] The model is finished and kept; the remaining extras were skipped.")
+                return
+            step(job)
 
     def _remove_haze(self, job: JobRecord) -> None:
         """Take out faint splats that hang in the air. Without it the model is only hazier."""

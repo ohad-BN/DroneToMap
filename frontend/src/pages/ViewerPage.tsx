@@ -148,7 +148,7 @@ export function ViewerPage() {
   const [reflight, setReflight] = useState<ReflightPlan | null>(null);
   const [floorPlanOpen, setFloorPlanOpen] = useState(false);
   const [tool, setTool] = useState<ViewerTool | null>(null);
-  const [notes, setNotes] = useState<SceneNote[]>([]);
+  const [notes, setNotes] = useState<SceneNote[] | null>(null); // null until loaded: saving replaces the whole file
   const [noteDraft, setNoteDraft] = useState<Vec3 | null>(null);
   const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
   const pressRef = useRef({ x: 0, y: 0 });
@@ -357,7 +357,7 @@ export function ViewerPage() {
         mode: foveaRef.current,
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
-      reliability: reliabilityRef.current,
+        reliability: reliabilityRef.current,
         fmt: "jpeg",
         quality: 95,
       };
@@ -373,7 +373,7 @@ export function ViewerPage() {
         mode: foveaRef.current,
         gaze_xy: gazeRef.current,
         debug_ring: ringRef.current,
-      reliability: reliabilityRef.current,
+        reliability: reliabilityRef.current,
         fmt: "jpeg",
         quality: 95,
       };
@@ -462,8 +462,11 @@ export function ViewerPage() {
         setHasFrames(false);
         setHasReliability(false);
         setHasFloorPlan(false);
+        setHasVideo(false);
+        setReflight(null);
       });
 
+    setNotes(null);
     getViewerNotes(jobId)
       .then((found) => {
         if (active) setNotes(found);
@@ -1006,12 +1009,12 @@ export function ViewerPage() {
       } else if (ev.code === "KeyF") {
         setFoveatedMode((m) => FOVEA_CYCLE[(FOVEA_CYCLE.indexOf(m) + 1) % FOVEA_CYCLE.length]);
       } else if (ev.code === "KeyT") {
-          setReliability((v) => !v);
-        } else if (ev.code === "KeyX") {
-          toggleTool("measure");
-        } else if (ev.code === "KeyN") {
-          toggleTool("notes");
-        } else if (ev.code === "KeyG") {
+        setReliability((v) => !v);
+      } else if (ev.code === "KeyX") {
+        toggleTool("measure");
+      } else if (ev.code === "KeyN") {
+        toggleTool("notes");
+      } else if (ev.code === "KeyG") {
         setDebugRing((v) => !v);
       } else if (ev.code === "KeyC") {
         setCameraMode("chase");
@@ -1097,7 +1100,7 @@ export function ViewerPage() {
 
   // A click that did not turn the camera marks a point. When measuring, the third one starts a new line.
   const handleToolClick = async (ev: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!tool || tool === "reflight" || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
+    if (!tool || tool === "reflight" || !jobId || (tool === "notes" && !notes) || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
     const { width, height } = alignedRenderSize(resRef.current);
     const viewmat =
       viewerModeRef.current === "simulator"
@@ -1245,7 +1248,7 @@ export function ViewerPage() {
         </div>
       )}
       {floorPlanOpen && jobId && <FloorPlanModal jobId={jobId} onClose={closeFloorPlan} />}
-      {tool === "notes" && !showMap3D && (
+      {tool === "notes" && notes && !showMap3D && (
         <NotesPanel
           notes={notes}
           draft={noteDraft}

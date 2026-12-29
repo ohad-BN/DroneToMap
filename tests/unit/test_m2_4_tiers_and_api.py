@@ -145,6 +145,24 @@ def test_a_failed_collision_grid_only_warns(tmp_path: Path, monkeypatch) -> None
     assert "fly through walls" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
 
 
+def test_cancelling_after_training_keeps_the_model_and_skips_the_other_extras(tmp_path: Path, monkeypatch) -> None:
+    app, osv = _app(tmp_path)
+    orch: JobOrchestrator = app.state.orchestrator
+    job = orch.enqueue(JobCreateRequest(dataset_name="clip.OSV"), dataset_path=osv)
+    ran: list[str] = []
+
+    def run(_id: str, cmd: list[str]) -> int:
+        ran.append(cmd[-2] if "build" in cmd else "defog")
+        if ran[-1] == "build":
+            orch._cancel_requested.add(job.job_id)
+        return 0
+
+    monkeypatch.setattr(orch, "_run_subprocess", run)
+    orch._add_extras(job)
+    assert ran == ["defog", "build"]
+    assert "kept" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
+
+
 def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:
     runs = tmp_path / "runs"
     run_sky = runs / "m2_demo_sky"

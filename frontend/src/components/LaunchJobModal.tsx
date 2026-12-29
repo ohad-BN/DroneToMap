@@ -13,7 +13,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { ApiError, createJob, getTiers } from "../api/client";
+import { ApiError, createJob, getTiers, listJobs } from "../api/client";
 import type { EngineVersion, JobRecord, RepairBackend, TierId, TierSpec } from "../api/types";
 import { useToast } from "./ToastProvider";
 
@@ -131,10 +131,42 @@ function nativeDiskGb(durS: number, workRes: number): number {
   return (durS * 3 * 10 * workRes * workRes * 3) / 1024 ** 3;
 }
 
-/** From a 120 s flight on an RTX 4070 Laptop: 4.3 min of training for 23,500 steps at 1024 px. */
-function nativeEtaS(iters: number, durS: number, workRes: number): number {
-  const trainS = 260 * (iters / 23_500) * Math.pow(workRes / 1024, 1.35);
-  return Math.round((345 * durS) / 120 + (75 * durS) / 120 + trainS + 60);
+interface NativeRun {
+  iters: number;
+  durS: number;
+  workRes: number;
+  maxGs: number;
+}
+
+/** From a 120 s flight on an RTX 4070 Laptop: 4.3 min of training for 23,500 steps at 1024 px and 1.5 million splats. */
+function nativeSeconds({ iters, durS, workRes, maxGs }: NativeRun) {
+  return {
+    train: 260 * (iters / 23_500) * Math.pow(workRes / 1024, 1.35) * Math.max(1, maxGs / 1_500_000),
+    rest: (420 * durS) / 120 + 60,
+  };
+}
+
+/** How many times slower this computer was than the formula in its last finished job of the C++ engine; null without one. */
+export function measuredSlowdown(jobs: JobRecord[]): { train: number; rest: number } | null {
+  const done = jobs
+    .filter((j) => j.status === "completed" && !j.mock_mode && j.request?.engine_version === "native" && j.started_ts && j.finished_ts)
+    .sort((a, b) => (b.finished_ts ?? 0) - (a.finished_ts ?? 0));
+  for (const { request, stages, started_ts, finished_ts } of done) {
+    const trainS = stages.find((s) => s.name === "train" && s.status === "completed")?.elapsed_s ?? 0;
+    const { iters, work_res, max_gaussians } = request ?? {};
+    const durS = (request?.slice_end_s ?? 0) - (request?.slice_start_s ?? 0);
+    const restS = (finished_ts ?? 0) - (started_ts ?? 0) - trainS;
+    if (trainS > 0 && restS > 0 && durS > 0 && iters && work_res && max_gaussians) {
+      const expected = nativeSeconds({ iters, durS, workRes: work_res, maxGs: max_gaussians });
+      return { train: trainS / expected.train, rest: restS / expected.rest };
+    }
+  }
+  return null;
+}
+
+function nativeEtaS(run: NativeRun, slowdown: { train: number; rest: number } | null): number {
+  const { train, rest } = nativeSeconds(run);
+  return Math.round(train * (slowdown?.train ?? 1) + rest * (slowdown?.rest ?? 1));
 }
 
 function estimateKfs(tier: TierSpec, durS: number): number {
@@ -223,6 +255,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [slowdown, setSlowdown] = useState<{ train: number; rest: number } | null>(null);
 
   const applyTier = (spec: TierSpec, durS = Math.max(1, sliceEnd - sliceStart)) => {
     setSelectedTierId(spec.id);
@@ -262,6 +295,11 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
       })
       .catch(() => {
         // Keep built-in defaults if /api/tiers is temporarily unavailable
+      });
+    void listJobs(ctrl.signal)
+      .then((jobs) => active && setSlowdown(measuredSlowdown(jobs)))
+      .catch(() => {
+        // The estimate is then the one of the reference computer
       });
 
     const onKey = (ev: KeyboardEvent) => {
@@ -308,9 +346,9 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
       mockMode
         ? 1
         : isNative
-          ? nativeEtaS(native.iters, Math.max(1, sliceDurationS), effectiveRes)
+          ? nativeEtaS({ iters: native.iters, durS: Math.max(1, sliceDurationS), workRes: effectiveRes, maxGs: native.maxGs }, slowdown)
           : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, native.iters]
+    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, native.iters, native.maxGs, slowdown]
   );
 
   const applyClassHeroWindow = () => {
@@ -457,6 +495,11 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                     {mockMode
                       ? "ETA: ~1 s (mock)"
                       : `Est. ${formatEta(activeEtaS)} for ${Math.max(0, sliceDurationS).toFixed(0)} s`}
+                    {!mockMode && (
+                      <span className="block text-[10px] font-normal text-[#9aa0a8]">
+                        {slowdown ? "From the last job on this computer" : "For an RTX 4070; other computers differ"}
+                      </span>
+                    )}
                   </span>
                   <div className="flex w-full flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-3 text-xs text-[#e2e8f0]">
                     <label className="flex items-center gap-2">

@@ -113,24 +113,30 @@ def plan(
     A cell counts in full when the new place halves that distance, and a tenth when it comes no closer: there only a
     slower flight can help.
     """
+    from scipy.sparse import csr_array
     from scipy.spatial import cKDTree
 
     if len(cells) == 0 or len(places) == 0:
         return []
-    worth = np.zeros((len(places), len(cells)), dtype=np.float32)
+    seen, value = [], []
     tree = cKDTree(cells)
-    for i, place in enumerate(places):
+    for place in places:
         near = np.array(tree.query_ball_point(place, FAR_M), dtype=int)
         near = near[np.linalg.norm(cells[near] - place, axis=1) >= NEAR_M]
-        if len(near):
-            near = near[in_sight(grid, origin, voxel_m, place, cells[near])]
-            closer = before[near] / np.linalg.norm(cells[near] - place, axis=1) - 1.0
-            worth[i, near] = np.maximum(np.clip(closer, 0.0, 1.0), 0.1)
+        near = near[in_sight(grid, origin, voxel_m, place, cells[near])]
+        closer = before[near] / np.linalg.norm(cells[near] - place, axis=1) - 1.0
+        seen.append(near)
+        value.append(np.maximum(np.clip(closer, 0.0, 1.0), 0.1))
+    # Each place sees few of the cells, so only those are stored: a long flight has far too many pairs.
+    ends = np.cumsum([0, *map(len, seen)])
+    worth = csr_array((np.concatenate(value), np.concatenate(seen), ends), shape=(len(places), len(cells)))
+    left = np.ones(len(cells))
     found = []
     while len(found) < MAX_PLACES:
-        gain = worth.sum(1)
-        at = int(gain.argmax())
-        covered = worth[at] > 0
+        at = int((worth @ left).argmax())
+        covered = np.zeros(len(cells), dtype=bool)
+        covered[seen[at]] = True
+        covered &= left > 0
         if covered.sum() < MIN_CELLS:
             break
         distance = float(np.median(np.linalg.norm(cells[covered] - places[at], axis=1)))
@@ -144,7 +150,7 @@ def plan(
             "distance_m": round(distance, 1),
             "filmed_from_m": round(was, 1),
         })
-        worth[:, covered] = 0.0
+        left[covered] = 0.0
     return found
 
 

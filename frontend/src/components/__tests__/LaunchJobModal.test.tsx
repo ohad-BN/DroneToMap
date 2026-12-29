@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { LaunchJobModal } from "../LaunchJobModal";
+import type { JobRecord } from "../../api/types";
+import { LaunchJobModal, measuredSlowdown } from "../LaunchJobModal";
 import { ToastProvider } from "../ToastProvider";
 
 const mockGetTiers = vi.fn();
@@ -13,6 +14,25 @@ vi.mock("../../api/client", async (importOriginal) => {
     getTiers: () => mockGetTiers(),
     createJob: (payload: unknown) => mockCreateJob(payload),
   };
+});
+
+describe("time estimate", () => {
+  const job = (over: object) =>
+    ({
+      status: "completed",
+      mock_mode: false,
+      started_ts: 1000,
+      finished_ts: 1000 + 1300 + 540,
+      request: { engine_version: "native", iters: 23_500, work_res: 1024, max_gaussians: 1_500_000, slice_start_s: 150, slice_end_s: 210 },
+      stages: [{ name: "train", status: "completed", elapsed_s: 1300 }],
+      ...over,
+    }) as unknown as JobRecord;
+
+  it("learns the speed of this computer from its last finished native job", () => {
+    expect(measuredSlowdown([job({})])).toEqual({ train: 5, rest: 2 });
+    expect(measuredSlowdown([job({}), job({ started_ts: 0, finished_ts: 10, mock_mode: true })])?.train).toBe(5);
+    expect(measuredSlowdown([job({ status: "failed" }), job({ request: null })])).toBeNull();
+  });
 });
 
 const BASE_TIERS = [

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +37,11 @@ _FACES = [
 
 def floor_height(means: torch.Tensor, opacities: torch.Tensor, path: torch.Tensor) -> float:
     """Height of the floor: the level under the flight path that holds the most solid splats."""
-    distance, at = torch.cdist(means[:, :2], path[:, :2]).min(dim=1)
-    z = means[(distance < 1.0) & (opacities > 0.5) & (means[:, 2] < path[at, 2] - 0.2), 2]
+    levels = []
+    for part in means[opacities > 0.5].split(100_000):  # all at once would not fit for a long flight
+        distance, at = torch.cdist(part[:, :2], path[:, :2]).min(dim=1)
+        levels.append(part[(distance < 1.0) & (part[:, 2] < path[at, 2] - 0.2), 2])
+    z = torch.cat(levels)
     if len(z) < 100:
         raise ValueError("No floor was found under the flight path.")
     low, high = float(path[:, 2].min()) - 5.0, float(path[:, 2].max())
@@ -46,8 +50,8 @@ def floor_height(means: torch.Tensor, opacities: torch.Tensor, path: torch.Tenso
 
 
 @torch.no_grad()
-def _seen_surfaces(scene: Any, path: torch.Tensor) -> list[torch.Tensor]:
-    """Surfaces around each position of the path: world points and their depth spread, ``[N, 4]``."""
+def _seen_surfaces(scene: Any, path: torch.Tensor) -> Iterator[torch.Tensor]:
+    """Surfaces around one position of the path after the other: world points and their depth spread, ``[N, 4]``."""
     import gsplat
 
     dev, half = scene.means.device, _FACE_PX / 2
@@ -56,7 +60,6 @@ def _seen_surfaces(scene: Any, path: torch.Tensor) -> list[torch.Tensor]:
     v, u = torch.meshgrid(grid, grid, indexing="ij")
     rays = torch.stack([u, v, torch.ones_like(u)], dim=-1)
     faces = torch.tensor(_FACES, dtype=torch.float32, device=dev)
-    found = []
     for position in path:
         view = torch.eye(4, device=dev).repeat(len(faces), 1, 1)
         view[:, :3, :3], view[:, :3, 3] = faces, -faces @ position
@@ -73,8 +76,7 @@ def _seen_surfaces(scene: Any, path: torch.Tensor) -> list[torch.Tensor]:
             spread = (squared - depth * depth).clamp_min(0).sqrt()
             ok = (alpha[0, :, :, 0] > 0.8) & (spread < OPEN_SPREAD_M) & (local.norm(dim=-1) < REACH_M)
             points.append(torch.cat([local[ok] @ face + position, spread[ok][:, None]], dim=1))
-        found.append(torch.cat(points))
-    return found
+        yield torch.cat(points)
 
 
 def draw(scene: Any, path: np.ndarray, *, metres_per_px: float = 0.02) -> tuple[np.ndarray, dict[str, Any]]:
@@ -87,30 +89,29 @@ def draw(scene: Any, path: np.ndarray, *, metres_per_px: float = 0.02) -> tuple[
     steps = torch.cat([torch.zeros(1, device=dev), (track[1:] - track[:-1]).norm(dim=1).cumsum(0)])
     every_half_metre = torch.arange(0.0, float(steps[-1]) + 0.5, 0.5, device=dev)
     stops = track[torch.searchsorted(steps, every_half_metre).clamp(max=len(track) - 1).unique()]
-    seen = _seen_surfaces(scene, stops)
 
     corner_low, corner_high = track[:, :2].amin(0) - REACH_M, track[:, :2].amax(0) + REACH_M
     metres_per_px = max(metres_per_px, float((corner_high - corner_low).max()) / MAX_SIDE_PX)
     cell = max(0.05, metres_per_px)
     size = ((corner_high - corner_low) / cell).ceil().int().tolist()
 
-    def cells(per_stop: list[torch.Tensor]) -> torch.Tensor:
-        """How many stops have a point in each cell. The first row is the north edge."""
-        count = torch.zeros(size[1], size[0], device=dev)
-        for points in per_stop:
-            at = ((points[:, :2] - corner_low) / cell).long()
-            hit = torch.zeros_like(count)
-            hit[at[:, 1].clamp(0, size[1] - 1), at[:, 0].clamp(0, size[0] - 1)] = 1.0
-            count += hit
-        return count.flip(0)
+    def cells(points: torch.Tensor) -> torch.Tensor:
+        """1 in each cell that has a point."""
+        at = ((points[:, :2] - corner_low) / cell).long()
+        hit = torch.zeros(size[1], size[0], device=dev)
+        hit[at[:, 1].clamp(0, size[1] - 1), at[:, 0].clamp(0, size[0] - 1)] = 1.0
+        return hit
 
     # Whatever lies between the drone and a surface it saw is open space, also where a shiny floor has no clear depth.
     along = torch.linspace(0.0, 1.0, int(REACH_M / cell) + 1, device=dev)[:, None, None]
-    crossed = [(stop + (p[:: max(1, len(p) // 6000), :3] - stop) * along).reshape(-1, 3) for stop, p in zip(stops, seen, strict=True)]
-    band = [p[(p[:, 3] < WALL_SPREAD_M) & (p[:, 2] > floor + WALL_BAND_M[0]) & (p[:, 2] < floor + WALL_BAND_M[1])] for p in seen]
+    crossed, band = torch.zeros(size[1], size[0], device=dev), torch.zeros(size[1], size[0], device=dev)
+    for stop, p in zip(stops, _seen_surfaces(scene, stops), strict=True):
+        crossed += cells((stop + (p[:: max(1, len(p) // 6000), :3] - stop) * along).reshape(-1, 3))
+        band += cells(p[(p[:, 3] < WALL_SPREAD_M) & (p[:, 2] > floor + WALL_BAND_M[0]) & (p[:, 2] < floor + WALL_BAND_M[1])])
 
-    walls = (cells(band) >= 3).float()[None, None]
-    area = torch.maximum((cells(crossed) >= 3).float()[None, None], walls)
+    # Seen from at least three stops. The first row of the image is the north edge.
+    walls = (band.flip(0) >= 3).float()[None, None]
+    area = torch.maximum((crossed.flip(0) >= 3).float()[None, None], walls)
     area = F.max_pool2d(area, 7, 1, 3)
     area = 1.0 - F.max_pool2d(1.0 - area, 7, 1, 3)  # closes gaps up to about 30 cm
 
