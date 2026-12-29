@@ -151,7 +151,7 @@ export function FoveatedHud({
       </div>
 
       {/* Top-right Foveation & Telemetry HUD */}
-      <div className="pointer-events-auto fixed right-4 top-4 z-30 flex flex-col items-end gap-2">
+      <div className="pointer-events-auto fixed right-4 top-[4.25rem] z-30 flex flex-col items-end gap-2 min-[1500px]:top-4">
         <div className="glass-pill flex flex-wrap items-center justify-end gap-2 rounded-2xl px-3 py-2">
           {/* Foveated segmented toggle */}
           <div
