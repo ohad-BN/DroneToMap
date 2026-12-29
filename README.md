@@ -49,18 +49,24 @@ flowchart LR
 
 - Windows 10 or 11 and an NVIDIA RTX GPU with at least 6 GB
 - Python 3.10-3.12, Node.js LTS, and `ffmpeg` on the `PATH`
-- A `.OSV` recording in `..\data\`, or in the folder named by `D2M_DATA_DIR`
+- A `.OSV` recording in `..\data\` or `data\`, or in the folder named by `D2M_DATA_DIR`
 - For the C++ engine: CUDA Toolkit 12.8, Visual Studio 2022 Build Tools (C++), CMake and Ninja
 
 Clone into a path of plain English characters: the CUDA compiler fails on others.
 
 ### Install and open
 
+Double-click `start.bat` in the project folder. The first time, it offers to install what is missing; after that it
+starts the servers and opens the website. Keep its window open while you work. The C++ engine is built separately, with
+`native\build.ps1`.
+
+The same steps by hand:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_env.ps1    # environment in C:\d2m_cache\venv
 powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1    # checks the GPU and the tools
 native\build.ps1                                                  # the C++ engine; repeat after updating the code
-scripts\launch_app.bat                                            # website and server
+.\start.bat                                                       # website and server
 ```
 
 The website opens at http://127.0.0.1:5173 and the API documentation at http://127.0.0.1:8000/docs. Upload a

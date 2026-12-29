@@ -222,5 +222,5 @@ if (-not $SkipFrontend) {
     }
 }
 
-Write-Host "=== Setup complete. Run scripts\check_env.ps1 or double-click scripts\launch_app.bat next. ==="
+Write-Host "=== Setup complete. Run scripts\check_env.ps1 or double-click start.bat next. ==="
 exit 0

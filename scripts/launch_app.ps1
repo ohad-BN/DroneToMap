@@ -4,6 +4,7 @@
 .DESCRIPTION
     Runs check_env.ps1, prints a GPU/RAM/disk banner, checks ports 8000/5173 for
     stale listeners (supports -StopExisting), starts both servers, opens your browser,
+    or only opens the browser when both servers already run,
     and cleanly shuts down both process trees on exit / Ctrl+C.
 #>
 param(
@@ -34,6 +35,26 @@ if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
 
 $env:HF_HOME = Join-Path $CacheDir "hf_cache"
 $env:D2M_CACHE_DIR = $CacheDir
+# Run the code of this folder, also when the venv was installed from another copy of the project
+$env:PYTHONPATH = Join-Path $RepoRoot "src"
+# Tools installed after this session opened (npm, ffmpeg) are only on the registry PATH
+$env:Path = @($env:Path, [Environment]::GetEnvironmentVariable("Path", "Machine"), [Environment]::GetEnvironmentVariable("Path", "User")) -join ";"
+# Recordings: D2M_DATA_DIR, else ..\data, else data\ inside the project
+if (-not $env:D2M_DATA_DIR -and -not (Test-Path (Join-Path $RepoRoot "..\data")) -and (Test-Path (Join-Path $RepoRoot "data"))) {
+    $env:D2M_DATA_DIR = Join-Path $RepoRoot "data"
+}
+
+if (-not $StopExisting) {
+    try {
+        $health = Invoke-WebRequest -Uri "$ApiUrl/api/health" -UseBasicParsing -TimeoutSec 2
+        $page = Invoke-WebRequest -Uri $SiteUrl -UseBasicParsing -TimeoutSec 2
+        if ($health.StatusCode -eq 200 -and $page.Content -match "DroneToMap") {
+            Write-Host "[DroneToMap] Already running at $SiteUrl." -ForegroundColor Green
+            if (-not $NoBrowser) { Start-Process $SiteUrl | Out-Null }
+            exit 0
+        }
+    } catch {}
+}
 
 Write-Host "=== DroneToMap 360 Studio Launcher ===" -ForegroundColor Cyan
 
@@ -90,7 +111,10 @@ foreach ($port in @($ApiPort, $UiPort)) {
     foreach ($ownerPid in $pids) {
         $procObj = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
         $pname = if ($procObj) { $procObj.ProcessName } else { "unknown" }
-        if ($StopExisting -and ($pname -match "^(d2m-api|python|node|vite)$")) {
+        # Left over from a run of this project that did not close completely
+        $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid").CommandLine
+        $ours = $cmdLine -and ($cmdLine -like "*d2m-api*" -or $cmdLine -like "*$FrontendDir*")
+        if ($ours -or ($StopExisting -and ($pname -match "^(d2m-api|python|node|vite)$"))) {
             Write-Host "[DroneToMap] Stopping stale listener '$pname' (PID $ownerPid) on port $port..." -ForegroundColor Yellow
             Stop-ProcessTreeByPid $ownerPid
             Start-Sleep -Milliseconds 400
