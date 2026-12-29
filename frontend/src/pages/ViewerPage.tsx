@@ -6,6 +6,8 @@ import {
   getNearestViewerFrame,
   getViewerBundle,
   getViewerNotes,
+  getViewerReflight,
+  viewerReflightMapUrl,
   pickViewerPoint,
   putViewerNotes,
   getViewerCollisionGrid,
@@ -25,6 +27,8 @@ import type {
   FlightMode,
   FoveatedMode,
   JobRecord,
+  ReflightPlace,
+  ReflightPlan,
   SceneNote,
   SimCameraView,
   ViewerFrameItem,
@@ -37,6 +41,7 @@ import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FloorPlanModal } from "../components/FloorPlanModal";
 import { NotesPanel } from "../components/NotesPanel";
+import { ReflightPanel } from "../components/ReflightPanel";
 import { FoveatedHud, type ViewerTool } from "../components/FoveatedHud";
 import { MeasureOverlay, type MeasurePoint } from "../components/MeasureOverlay";
 import { PlaybackDock } from "../components/PlaybackDock";
@@ -48,6 +53,7 @@ import {
   chaseViewmat,
   dollyFreeCamera,
   freeCameraFromViewmat,
+  freeCameraLookingAt,
   losViewmat,
   moveFreeCamera,
   rotateFreeCamera,
@@ -137,6 +143,7 @@ export function ViewerPage() {
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
   const [offPathM, setOffPathM] = useState(0);
+  const [reflight, setReflight] = useState<ReflightPlan | null>(null);
   const [floorPlanOpen, setFloorPlanOpen] = useState(false);
   const [tool, setTool] = useState<ViewerTool | null>(null);
   const [notes, setNotes] = useState<SceneNote[]>([]);
@@ -436,6 +443,16 @@ export function ViewerPage() {
         setHasFrames(b.has_frames);
         setHasReliability(b.has_reliability ?? false);
         setHasFloorPlan(b.has_floor_plan ?? false);
+        setReflight(null);
+        if (b.has_reflight) {
+          getViewerReflight(jobId)
+            .then((plan) => {
+              if (active) setReflight(plan);
+            })
+            .catch((err) => {
+              if (active) toast.push("error", "The re-flight plan could not be loaded", err instanceof Error ? err.message : String(err));
+            });
+        }
       })
       .catch(() => {
         if (!active) return;
@@ -917,6 +934,14 @@ export function ViewerPage() {
     dirtyRef.current = true;
   }, [trajectory]);
 
+  const goToPlace = (place: ReflightPlace) => {
+    freeCamRef.current = freeCameraLookingAt(place.pos, place.look_at);
+    setCameraMode("free");
+    setViewerMode("free");
+    setPlaying(false);
+    dirtyRef.current = true;
+  };
+
   // Free flight stops at walls: behind them nothing was filmed and the picture is noise.
   const stopAtWalls = (from: FreeCameraState, to: FreeCameraState): FreeCameraState => {
     const world = collisionWorldRef.current;
@@ -1069,7 +1094,7 @@ export function ViewerPage() {
 
   // A click that did not turn the camera marks a point. When measuring, the third one starts a new line.
   const handleToolClick = async (ev: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!tool || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
+    if (!tool || tool === "reflight" || !jobId || Math.hypot(ev.clientX - pressRef.current.x, ev.clientY - pressRef.current.y) > 4) return;
     const { width, height } = alignedRenderSize(resRef.current);
     const viewmat =
       viewerModeRef.current === "simulator"
@@ -1164,7 +1189,7 @@ export function ViewerPage() {
         onPointerCancel={handlePointerUp}
         onClick={(ev) => void handleToolClick(ev)}
         onWheel={handleWheel}
-        className={`fixed inset-0 z-0 h-full w-full object-fill ${tool ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"} ${
+        className={`fixed inset-0 z-0 h-full w-full object-fill ${tool && tool !== "reflight" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"} ${
           showMap3D ? "invisible" : "visible"
         }`}
       />
@@ -1228,6 +1253,9 @@ export function ViewerPage() {
           onCancel={() => setNoteDraft(null)}
           onDelete={(id) => void saveNotes(notes.filter((n) => n.id !== id))}
         />
+      )}
+      {tool === "reflight" && reflight && jobId && !showMap3D && (
+        <ReflightPanel places={reflight.places} mapUrl={reflight.has_map ? viewerReflightMapUrl(jobId) : null} onGo={goToPlace} />
       )}
       {tool === "measure" && !showMap3D && (
         <MeasureOverlay points={measurePoints} viewmat={activeViewmat} {...alignedRenderSize(resPreset)} fovDeg={FOV_DEG} />
@@ -1357,6 +1385,7 @@ export function ViewerPage() {
         reliability={reliability && hasReliability}
         hasReliability={hasReliability}
         hasFloorPlan={hasFloorPlan}
+        hasReflight={reflight !== null}
         onOpenFloorPlan={() => setFloorPlanOpen(true)}
         tool={tool}
         onToggleTool={toggleTool}

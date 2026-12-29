@@ -1,6 +1,7 @@
 """Notes and the floor plan of a scene, through the server."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -51,3 +52,17 @@ def test_floor_plan_is_served_once_it_exists(client: TestClient, tmp_path: Path)
     assert client.get(url + "bundle").json()["has_floor_plan"] is True
     served = client.get(url + "floor-plan")
     assert (served.status_code, served.headers["content-type"], served.content) == (200, "image/png", b"\x89PNG")
+
+
+def test_the_reflight_plan_is_served_when_it_was_built(client: TestClient, tmp_path: Path) -> None:
+    url, run = "/api/viewer/run-scene/reflight", tmp_path / "cache" / "runs" / "scene"
+    missing = client.get(url)
+    assert missing.status_code == 404 and "d2m-train reflight" in missing.json()["detail"]
+    assert client.get(f"{url}/map").status_code == 404
+    place = {"pos": [1, 2, 3], "look_at": [1, 3, 3], "weak_cells": 8, "reason": "blurred", "advice": "closer", "distance_m": 1.0, "filmed_from_m": 2.4}
+    (run / "reflight.json").write_text(json.dumps({"schema_version": "1.0", "weak_cells": 9, "places": [place]}), encoding="utf-8")
+    assert client.get("/api/viewer/run-scene/bundle").json()["has_reflight"] is True
+    assert client.get(url).json() == {"places": [{**place, "pos": [1.0, 2.0, 3.0], "look_at": [1.0, 3.0, 3.0]}], "has_map": False}
+    (run / "reflight.png").write_bytes(b"png")
+    assert client.get(url).json()["has_map"] is True
+    assert client.get(f"{url}/map").content == b"png"

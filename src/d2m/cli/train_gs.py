@@ -820,6 +820,18 @@ def cmd_floor_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reflight(args: argparse.Namespace) -> int:
+    from d2m.gs import reflight
+
+    try:
+        result = reflight.build(args.run_dir)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[reflight] ERROR: {exc}", flush=True)
+        return 2
+    print(f"[reflight] {len(result['places'])} places to fly again", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-train",
@@ -963,6 +975,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_fog.add_argument("--drone-mask-path", default=None, help="drone_mask.npz (default: next to poses.json)")
     p_fog.add_argument("--device", default="cuda:0")
     p_fog.set_defaults(func=cmd_defog)
+
+    p_again = sub.add_parser("reflight", help="Suggest where to fly again; needs the reliability map and the collision grid")
+    p_again.add_argument("run_dir", help="Folder of a finished run")
+    p_again.set_defaults(func=cmd_reflight)
 
     p_plan = sub.add_parser("floor-plan", help="Draw an indoor model from above, without its ceiling, to floor_plan.png")
     p_plan.add_argument("run_dir", help="Folder of a finished run (splat.ply, path.json)")

@@ -18,6 +18,7 @@ function show(props: Partial<FoveatedHudProps>) {
         reliability={false}
         hasReliability
         hasFloorPlan={false}
+        hasReflight={false}
         onOpenFloorPlan={vi.fn()}
         tool={null}
         onToggleTool={vi.fn()}

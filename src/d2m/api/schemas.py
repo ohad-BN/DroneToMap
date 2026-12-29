@@ -276,7 +276,27 @@ class ViewerBundleResponse(BaseModel):
     has_course: bool = False
     has_reliability: bool = False
     has_floor_plan: bool = False
+    has_reflight: bool = False
     synthesized_fallback: bool = False
+
+
+class ReflightPlace(BaseModel):
+    """A place worth flying to again. Positions are the scene's east, north, up metres."""
+
+    pos: tuple[float, float, float]
+    look_at: tuple[float, float, float]
+    weak_cells: int
+    reason: Literal["blurred", "barely_filmed"]
+    advice: Literal["closer", "slower"]
+    distance_m: float
+    filmed_from_m: float
+
+
+class ReflightResponse(BaseModel):
+    """Contents of ``reflight.json``, the most useful place first."""
+
+    places: list[ReflightPlace]
+    has_map: bool = False
 
 
 class CollisionMetaResponse(BaseModel):

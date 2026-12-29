@@ -20,6 +20,7 @@ from d2m.api.schemas import (
     CoursePreset,
     HitboxesPayload,
     JobRecord,
+    ReflightResponse,
     ViewerBundleResponse,
     ViewerPickRequest,
     ViewerPickResponse,
@@ -34,8 +35,9 @@ from d2m.api.store import JobStore
 from d2m.notes import NotesFile, load_notes, write_notes
 from d2m.vram import release_cuda_cache, vram_snapshot
 
-# Written by d2m.gs.reliability and d2m.gs.floor_plan, which need torch.
+# Written by d2m.gs.reliability, floor_plan and reflight, which need torch.
 RELIABILITY_FILE, FLOOR_PLAN_FILE = "reliability.npz", "floor_plan.png"
+REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
 
 router = APIRouter(prefix="/api/viewer", tags=["viewer"])
 
@@ -342,6 +344,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_course=has_course,
             has_reliability=has_splat and (b_dir / RELIABILITY_FILE).is_file(),
             has_floor_plan=(b_dir / FLOOR_PLAN_FILE).is_file(),
+            has_reflight=(b_dir / REFLIGHT_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -395,6 +398,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         has_reliability=scene_path is not None and scene_path.name == "splat.ply"
         and (scene_path.parent / RELIABILITY_FILE).is_file(),
         has_floor_plan=base_dir is not None and (base_dir / FLOOR_PLAN_FILE).is_file(),
+        has_reflight=base_dir is not None and (base_dir / REFLIGHT_FILE).is_file(),
         synthesized_fallback=True,
     )
 
@@ -500,6 +504,32 @@ def get_viewer_floor_plan(request: Request, job_id: str) -> Response:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No floor plan for job '{clean_id}'. Build it with: d2m-train floor-plan <run folder>",
         )
+    return Response(content=path.read_bytes(), media_type="image/png")
+
+
+@router.get("/{job_id}/reflight", response_model=ReflightResponse)
+def get_viewer_reflight(request: Request, job_id: str) -> ReflightResponse:
+    """Where to fly again to improve the weak parts of a scene."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    run = _resolve_job_run_dir(store, job, clean_id)
+    if not (run / REFLIGHT_FILE).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No re-flight plan for job '{clean_id}'. Build it with: d2m-train reflight <run folder>",
+        )
+    saved = json.loads((run / REFLIGHT_FILE).read_text(encoding="utf-8"))
+    return ReflightResponse(places=saved["places"], has_map=(run / REFLIGHT_MAP).is_file())
+
+
+@router.get("/{job_id}/reflight/map")
+def get_viewer_reflight_map(request: Request, job_id: str) -> Response:
+    """The floor plan with the numbered places, as PNG."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    path = _resolve_job_run_dir(store, job, clean_id) / REFLIGHT_MAP
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No re-flight map for job '{clean_id}'.")
     return Response(content=path.read_bytes(), media_type="image/png")
 
 

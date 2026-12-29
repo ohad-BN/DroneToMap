@@ -365,6 +365,7 @@ export interface ViewerBundleResponse {
   has_course: boolean;
   has_reliability?: boolean;
   has_floor_plan?: boolean;
+  has_reflight?: boolean;
   synthesized_fallback: boolean;
 }
 
@@ -458,4 +459,20 @@ export interface NearestFrameResponse {
   distance_m: number;
   prev_frame_id: string | null;
   next_frame_id: string | null;
+}
+
+/** A place worth flying to again, from GET /api/viewer/{id}/reflight. */
+export interface ReflightPlace {
+  pos: [number, number, number];
+  look_at: [number, number, number];
+  weak_cells: number;
+  reason: "blurred" | "barely_filmed";
+  advice: "closer" | "slower";
+  distance_m: number;
+  filmed_from_m: number;
+}
+
+export interface ReflightPlan {
+  places: ReflightPlace[];
+  has_map: boolean;
 }

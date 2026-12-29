@@ -230,6 +230,12 @@ export function dollyFreeCamera(cam: FreeCameraState, deltaMeters: number): Free
   };
 }
 
+/** A free camera at `pos` that looks at `target`. */
+export function freeCameraLookingAt(pos: Vec3, target: Vec3): FreeCameraState {
+  const d = vecNormalize([target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]], [0, 1, 0]);
+  return { pos: [...pos], yaw: Math.atan2(d[0], d[1]), pitch: clampPitch(Math.asin(clamp(d[2], -1, 1))) };
+}
+
 export function pinholeIntrinsics(
   width: number,
   height: number,

@@ -18,6 +18,7 @@ import type {
   ViewerFramesResponse,
   ViewerBundleResponse,
   ViewerReleaseResponse,
+  ReflightPlan,
   SceneNote,
   ViewerPick,
   ViewerRenderRequest,
@@ -288,6 +289,14 @@ export function putViewerCourse(
 
 export function viewerFloorPlanUrl(jobId: string): string {
   return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/floor-plan`);
+}
+
+export function getViewerReflight(jobId: string, signal?: AbortSignal): Promise<ReflightPlan> {
+  return requestJson<ReflightPlan>(`/api/viewer/${encodeURIComponent(jobId)}/reflight`, { signal });
+}
+
+export function viewerReflightMapUrl(jobId: string): string {
+  return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/reflight/map`);
 }
 
 export async function getViewerNotes(jobId: string, signal?: AbortSignal): Promise<SceneNote[]> {

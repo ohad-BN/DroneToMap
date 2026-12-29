@@ -9,6 +9,7 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-train run` | Train, evaluate and export a model |
 | `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
 | `d2m-train defog` | Remove the haze of a finished model |
+| `d2m-train reflight` | Suggest where to fly again |
 | `d2m-train reliability` | Mark which parts of a model match the photos |
 | `d2m-train floor-plan` | Draw an indoor model from above, without its ceiling |
 | `d2m-blindspots` | Find and repair areas the flight did not see |
@@ -98,6 +99,19 @@ Website jobs do this by themselves, and the map button in the viewer opens the r
 floor and drawn from above at 2 cm per pixel, with the flight path and a scale bar. Only places the drone could see from
 its path are drawn, so rooms behind closed doors are missing. Dark lines are surfaces at head height: walls, but also
 tall cupboards. It expects one floor level and is meant for indoor flights.
+
+## Where to fly again
+
+```powershell
+d2m-train reflight "C:\d2m_cache\runs\clip"
+```
+
+Website jobs do this by themselves. It takes the parts that the reliability map marks as weak and looks for open places,
+in sight of the old flight and half a metre from walls, that bring the drone closer to them. The circular arrow in the
+viewer lists up to eight places, the most useful first; a click shows the weak part from there, and "Map" opens the
+floor plan with the numbers. "Fly slower" means that the old flight already passed close by. The list holds only
+surfaces that are in the model: a room that was never filmed is not suggested. No second flight has tested the
+suggestions yet. Check every place yourself before flying there: glass, cables and people are not in the wall map.
 
 ## Notes
 

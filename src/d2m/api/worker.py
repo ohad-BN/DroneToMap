@@ -1128,6 +1128,7 @@ class JobOrchestrator:
             self._build_collision_grid(done_job)
             self._build_reliability_map(done_job)
             self._build_floor_plan(done_job)
+            self._plan_reflight(done_job)  # last: it uses the grid, the reliability map and the floor plan
         final_metrics = self._finalize_metrics(done_job)
         finished = time.time()
 
@@ -1175,6 +1176,15 @@ class JobOrchestrator:
         code = self._run_subprocess(job.job_id, cmd)
         if code != 0:
             self.store.append_log(job.job_id, f"[warn] No floor plan (exit code {code}).")
+
+    def _plan_reflight(self, job: JobRecord) -> None:
+        """Suggest where to film again. Models without a reliability map have no suggestions."""
+        if job.request is None or job.request.camera_mode != "single_lens":
+            return
+        cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["reflight", str(self._active_scene_dir(job))]
+        code = self._run_subprocess(job.job_id, cmd)
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] No re-flight suggestions (exit code {code}).")
 
     def _run_subprocess(self, job_id: str, cmd: list[str]) -> int:
         creationflags = 0

@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Home,
   Map as MapIcon,
+  RefreshCw,
   Ruler,
   StickyNote,
   ShieldCheck,
@@ -22,7 +23,7 @@ const FOVEA_MODES: Array<{ key: FoveatedMode; label: string }> = [
 ];
 
 /** What a click in the scene does. */
-export type ViewerTool = "measure" | "notes";
+export type ViewerTool = "measure" | "notes" | "reflight";
 
 const TOOLS = [
   { key: "measure", Icon: Ruler, label: "Measure a distance", shortcut: "X" },
@@ -43,6 +44,7 @@ export interface FoveatedHudProps {
   tool: ViewerTool | null;
   hasReliability: boolean;
   hasFloorPlan: boolean;
+  hasReflight: boolean;
   resPreset: "720p" | "1080p";
   showHelp: boolean;
   onFoveatedModeChange: (mode: FoveatedMode) => void;
@@ -91,6 +93,7 @@ export function FoveatedHud({
   tool,
   hasReliability,
   hasFloorPlan,
+  hasReflight,
   resPreset,
   showHelp,
   onFoveatedModeChange,
@@ -252,6 +255,22 @@ export function FoveatedHud({
             aria-label="Open floor plan"
           >
             <MapIcon className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleTool("reflight")}
+            disabled={!hasReflight}
+            aria-pressed={tool === "reflight"}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed disabled:opacity-35 ${
+              tool === "reflight"
+                ? "border-[#f2c230]/60 bg-[#f2c230]/20 text-[#f2c230]"
+                : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
+            }`}
+            title={hasReflight ? "Where to fly again" : "This model has no re-flight plan"}
+            aria-label="Where to fly again"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
           </button>
 
           <button

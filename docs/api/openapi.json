@@ -802,6 +802,90 @@
         }
       }
     },
+    "/api/viewer/{job_id}/reflight": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Reflight",
+        "description": "Where to fly again to improve the weak parts of a scene.",
+        "operationId": "get_viewer_reflight_api_viewer__job_id__reflight_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflightResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/reflight/map": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Reflight Map",
+        "description": "The floor plan with the numbered places, as PNG.",
+        "operationId": "get_viewer_reflight_map_api_viewer__job_id__reflight_map_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/notes": {
       "get": {
         "tags": [
@@ -2549,6 +2633,106 @@
         "title": "OSVStreamSummary",
         "description": "Normalized summary for a single container stream reported by ``ffprobe``."
       },
+      "ReflightPlace": {
+        "properties": {
+          "pos": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Pos"
+          },
+          "look_at": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Look At"
+          },
+          "weak_cells": {
+            "type": "integer",
+            "title": "Weak Cells"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "blurred",
+              "barely_filmed"
+            ],
+            "title": "Reason"
+          },
+          "advice": {
+            "type": "string",
+            "enum": [
+              "closer",
+              "slower"
+            ],
+            "title": "Advice"
+          },
+          "distance_m": {
+            "type": "number",
+            "title": "Distance M"
+          },
+          "filmed_from_m": {
+            "type": "number",
+            "title": "Filmed From M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pos",
+          "look_at",
+          "weak_cells",
+          "reason",
+          "advice",
+          "distance_m",
+          "filmed_from_m"
+        ],
+        "title": "ReflightPlace",
+        "description": "A place worth flying to again. Positions are the scene's east, north, up metres."
+      },
+      "ReflightResponse": {
+        "properties": {
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/ReflightPlace"
+            },
+            "type": "array",
+            "title": "Places"
+          },
+          "has_map": {
+            "type": "boolean",
+            "title": "Has Map",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "places"
+        ],
+        "title": "ReflightResponse",
+        "description": "Contents of ``reflight.json``, the most useful place first."
+      },
       "StageCheckpoint": {
         "properties": {
           "name": {
@@ -2830,6 +3014,11 @@
           "has_floor_plan": {
             "type": "boolean",
             "title": "Has Floor Plan",
+            "default": false
+          },
+          "has_reflight": {
+            "type": "boolean",
+            "title": "Has Reflight",
             "default": false
           },
           "synthesized_fallback": {
