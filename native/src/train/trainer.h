@@ -17,8 +17,9 @@ struct TrainConfig {
     float lambda_ssim = 0.5f;
 
     // Learning rates. Position rates are per metre of the camera path's radius.
+    // The opacity rate trades 0.2 dB for solid surfaces: the simulator's collision grid ignores splats under 0.5.
     float lr_mean = 1.6e-4f, lr_mean_end = 1.6e-6f;
-    float lr_quaternion = 1e-3f, lr_scale = 5e-3f, lr_opacity = 2.5e-2f, lr_sh0 = 2.5e-3f, lr_sh_rest = 1.25e-4f;
+    float lr_quaternion = 1e-3f, lr_scale = 5e-3f, lr_opacity = 0.1f, lr_sh0 = 2.5e-3f, lr_sh_rest = 1.25e-4f;
     float lr_exposure = 1e-4f;    // faster, and exposures drift instead of the splats learning the colour
     float lr_pose = 5e-5f;
     float lr_decay = 1.0f;        // factor all other rates reach, exponentially, by the last step
@@ -37,7 +38,7 @@ struct TrainConfig {
     float score_power = 1.0f;
     int inherit_state = 2;        // RefineSettings::state
     float split_offset = 0.5f, split_long = 0.6f, split_short = 0.95f, split_opacity = 0.8f;
-    float camera_clearance = 0.3f;
+    float camera_clearance = 0.5f;
 
     // Pruning at `prune_at` keeps splats that at least prune_views of the preceding support_steps images need.
     int prune_at = 0;             // 0: never
