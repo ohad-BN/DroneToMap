@@ -795,6 +795,20 @@ def cmd_reliability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_defog(args: argparse.Namespace) -> int:
+    from d2m.gs import defog, reliability
+
+    started = time.perf_counter()
+    try:
+        dataset = reliability.open_dataset(args.run_dir, args.poses, args.drone_mask_path)
+        result = defog.clean(args.run_dir, dataset, device=args.device)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[defog] ERROR: {exc}", flush=True)
+        return 2
+    print(f"[defog] {result} in {time.perf_counter() - started:.1f}s", flush=True)
+    return 0
+
+
 def cmd_floor_plan(args: argparse.Namespace) -> int:
     from d2m.gs import floor_plan
 
@@ -942,6 +956,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rel.add_argument("--drone-mask-path", default=None, help="drone_mask.npz (default: next to poses.json)")
     p_rel.add_argument("--device", default="cuda:0")
     p_rel.set_defaults(func=cmd_reliability)
+
+    p_fog = sub.add_parser("defog", help="Remove the faint splats that hang in front of the surfaces of a finished model")
+    p_fog.add_argument("run_dir", help="Folder of a finished run (splat.ply, train_summary.json, frames_index.json)")
+    p_fog.add_argument("--poses", default=None, help="poses.json the run was trained with (default: poses/<extracted folder name>)")
+    p_fog.add_argument("--drone-mask-path", default=None, help="drone_mask.npz (default: next to poses.json)")
+    p_fog.add_argument("--device", default="cuda:0")
+    p_fog.set_defaults(func=cmd_defog)
 
     p_plan = sub.add_parser("floor-plan", help="Draw an indoor model from above, without its ceiling, to floor_plan.png")
     p_plan.add_argument("run_dir", help="Folder of a finished run (splat.ply, path.json)")

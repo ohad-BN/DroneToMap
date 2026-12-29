@@ -1124,6 +1124,7 @@ class JobOrchestrator:
         if done_job is None:
             return
         if not done_job.mock_mode:
+            self._remove_haze(done_job)  # first: the other steps read the cleaned model
             self._build_collision_grid(done_job)
             self._build_reliability_map(done_job)
             self._build_floor_plan(done_job)
@@ -1140,6 +1141,16 @@ class JobOrchestrator:
 
         self.store.update(job_id, _mark_job_done)
         self.store.append_log(job_id, f"[done] Job {job_id} completed successfully.")
+
+    def _remove_haze(self, job: JobRecord) -> None:
+        """Take out faint splats that hang in the air. Without it the model is only hazier."""
+        if job.request is None or job.request.camera_mode != "single_lens":
+            return
+        poses = self.store.stage_dir(job.job_id, "pose") / "poses.json"
+        cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["defog", str(self._active_scene_dir(job)), "--poses", str(poses)]
+        code = self._run_subprocess(job.job_id, cmd)
+        if code != 0:
+            self.store.append_log(job.job_id, f"[warn] Haze was not removed (exit code {code}).")
 
     def _build_collision_grid(self, job: JobRecord) -> None:
         """Give the simulator walls to hit. The scene is worth keeping without them, so a failure only warns."""

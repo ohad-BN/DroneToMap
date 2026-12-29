@@ -478,6 +478,28 @@ class StreamingSingleLensCropDataset:
             "skipped_reason": reason,
         }
 
+    @property
+    def crop_masks(self) -> list[np.ndarray]:
+        """Per crop, which pixels show the scene and not the drone."""
+        return self._crop_masks_np
+
+    def crop_w2c(self, kf_pos: int, crop_id: int, lens_w2c: np.ndarray | None = None) -> np.ndarray:
+        """World-to-camera matrix of one crop, from the refined lens pose if there is one, or from *lens_w2c*."""
+        wkey = (int(kf_pos), int(crop_id))
+        cached = self._w2c_crops.get(wkey) if lens_w2c is None else None
+        if cached is not None:
+            return cached
+        lid = CROP_LENS_IDS[wkey[1]]
+        lens = lens_w2c if lens_w2c is not None else self._refined_lens_w2c.get((wkey[0], lid))
+        if lens is None:
+            lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
+        w2c = np.eye(4, dtype=np.float32)
+        w2c[:3, :3] = self._R_crops[wkey[1]] @ lens[:3, :3]
+        w2c[:3, 3] = self._R_crops[wkey[1]] @ lens[:3, 3]
+        if lens_w2c is None:
+            self._w2c_crops[wkey] = w2c
+        return w2c
+
     def get_view(
         self,
         kf_pos: int,
@@ -508,21 +530,7 @@ class StreamingSingleLensCropDataset:
         else:
             rgb_t = torch.from_numpy(rgb_u8).to(device=dev, dtype=torch.float32).mul_(1.0 / 255.0)
 
-        wkey = (int(kf_pos), cid)
-        w2c_crop = self._w2c_crops.get(wkey) if lens_w2c_override is None else None
-        if w2c_crop is None:
-            lid = CROP_LENS_IDS[cid]
-            w2c_lens = lens_w2c_override
-            if w2c_lens is None:
-                w2c_lens = self._refined_lens_w2c.get((int(kf_pos), lid))
-            if w2c_lens is None:
-                w2c_lens = self.cameras.w2c_top[kf_pos] if lid == 0 else self.cameras.w2c_bot[kf_pos]
-            r_crop = self._R_crops[cid]
-            w2c_crop = np.eye(4, dtype=np.float32)
-            w2c_crop[:3, :3] = r_crop @ w2c_lens[:3, :3]
-            w2c_crop[:3, 3] = r_crop @ w2c_lens[:3, 3]
-            if lens_w2c_override is None:
-                self._w2c_crops[wkey] = w2c_crop
+        w2c_crop = self.crop_w2c(kf_pos, cid, lens_w2c_override)
 
         dkey = str(dev)
         static = self._dev_static.get(dkey)

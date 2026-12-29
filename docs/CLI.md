@@ -8,6 +8,7 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-pose solve` | Camera positions and lens calibration |
 | `d2m-train run` | Train, evaluate and export a model |
 | `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
+| `d2m-train defog` | Remove the haze of a finished model |
 | `d2m-train reliability` | Mark which parts of a model match the photos |
 | `d2m-train floor-plan` | Draw an indoor model from above, without its ceiling |
 | `d2m-blindspots` | Find and repair areas the flight did not see |
@@ -48,6 +49,19 @@ Build it with `native\build.ps1`, then add `--engine native`. It needs `--camera
 `--max-gaussians` change that. Growth cuts long splats in two where the image error is largest; `--native-setting split=0`
 with `--native-setting error_score=0` restores the earlier opacity-based growth. `--native-setting NAME=VALUE` overrides any field of `TrainConfig` in
 [trainer.h](../native/src/train/trainer.h).
+
+## Removing haze
+
+```powershell
+d2m-train defog "C:\d2m_cache\runs\clip"
+```
+
+Website jobs do this by themselves. A few thousand nearly transparent splats hang in the air in front of the surfaces and
+look like a veil from outside the flight path. This removes them from `splat.ply` and `scene.splat`, without training again,
+and keeps them in `fog.ply`. On two indoor models the light blocked in front of the surfaces, seen 1 m beside the path, fell
+by about half (0.037 to 0.017 and 0.019 to 0.010) for 0.07-0.08 dB on hidden photos. An outdoor model had little haze and
+did not change. Blurred surfaces that were filmed from too few places stay blurred. Rebuild the collision grid and the floor
+plan after cleaning a model by hand.
 
 ## Reliability map
 
