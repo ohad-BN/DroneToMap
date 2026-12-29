@@ -49,7 +49,7 @@ splat budget that does not depend on image gradients. Measured and not needed:
 
 1. **Blur.** Growth now splits the splats with the most total image error (`error_score=2`, `split=1`): 24.77 dB / 0.838
    on the 60 s indoor clip instead of 24.61 / 0.832, 23.86 / 0.781 outdoors instead of 23.63 / 0.770, in the same time.
-   Within 1 m of the camera, 53% of the fine contrast survives instead of 43%. Without splitting, choosing by error
+   In the training images, 53% of the fine contrast within 1 m survives instead of 43%. Without splitting, choosing by error
    ruins the model. Next: a 3M cap, 1536 px crops (1024 px uses about half of the sensor's resolution), and twice the keyframes.
 2. **Missing walls close to the drone.** Not caused by `camera_clearance`: 0.2 m instead of 0.5 m gave 24.67 dB and the
    same wall coverage. Drone movement during the sensor readout was ruled out too: under a pixel, and uncorrelated.
