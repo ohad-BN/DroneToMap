@@ -110,7 +110,17 @@ d2m-render bench --ply "C:\d2m_cache\runs\clip_v2\splat.ply" --path "C:\d2m_cach
 | **`ultra`** | `8+ GB RTX` | `3200 / 1024 / 1024` | `nvdec`, `mcmc`, `skybox`, `bilagrid` | `~2.1–3.0 GB` |
 | **`ultra_plus` ★** | `8+ GB RTX` (`>=16 GB` RAM) | `3200 / 1024 / 1536` (`<=35 s`) | `+ neighbor_dedup`, `auto_polish`, `--save-chunks-dir` | `~2.6–4.5 GB` |
 
-- **Key Endpoints (`/docs`):** `GET /api/health`, `GET /api/tiers`, `POST /api/jobs` (`engine_version: "v2" | "v1"`), `GET /api/viewer/{id}/skybox`, `POST/WS /api/viewer/{id}/render` (auto-loads `skybox.npz`).
+- **Key Endpoints (`/docs`):** `GET /api/health`, `GET /api/tiers`, `POST /api/jobs` (`engine_version: "v2" | "v1"`), `GET /api/viewer/{id}/skybox`, `POST/WS /api/viewer/{id}/render` (auto-loads `skybox.npz`), `GET /api/viewer/{id}/bundle`, `/collision/*`, `/hitboxes`, `/course`, `/frames/*`.
+
+---
+
+## `V3` Interactive Flight Simulator (`M3.1`–`M3.6`)
+
+Built on top of `DroneToMap V2` (`d2m_v2`) via the engine-agnostic `scene_bundle.json` contract — see [V3_ROADMAP.md](docs/milestones/V3_ROADMAP.md) and [V3_DEMO_PLAYBOOK.md](docs/milestones/V3_DEMO_PLAYBOOK.md):
+- **6DOF Flight Physics & Xbox Controller:** `N` (Normal), `S` (Sport), and `M` (Manual/Acro) modes, continuous `yaw`/`pitch`/`roll`, `FPV`/`Chase`/`LOS` views, `Hover Brake`, `RTH`, and Xbox Gamepad API (`Mode 1/2/3`, deadzone, EXP curves, haptics).
+- **Real Voxel & Hitbox Collisions (`d2m-collision`):** Automatic 3D voxel occupancy grid (`collision_grid.bin`) + explicit `hitboxes.json` (`aabb`/`obb`), wall-sliding physics, 6-direction proximity raycasts, and debug wireframe overlay.
+- **Virtual Courses & DJI-Style Flight HUD:** `path_gates`, `hover_box`, and `slalom` drills with 3D rings, heading compass tape, SVG artificial horizon, `H`/`H.S`/`V.S`/`D`, and 360° obstacle radar.
+- **Pause & Real 360° Footage Inspector ("Street View"):** Press `V` / Xbox `A` anywhere to inspect the nearest real captured dual-fisheye `.OSV` photo in Three.js (`pano360.ts`), pan/tilt/zoom, step `Prev/Next`, and A/B compare vs. 3DGS.
 
 ---
 

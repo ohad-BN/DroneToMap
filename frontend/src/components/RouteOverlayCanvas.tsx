@@ -1,11 +1,18 @@
 import { useEffect, useRef } from "react";
+import type { CourseGate } from "../api/types";
 import {
   clipSegmentToNearPlane,
   pinholeIntrinsics,
   projectCameraPoint,
+  quatRotateVec,
+  vecCross,
+  vecNorm,
+  vecNormalize,
   worldToCamera,
   type Mat4,
+  type Vec3,
 } from "../viewer/cameraMath";
+import type { DebugWireBox } from "../viewer/collisionWorld";
 import type { TrajectoryController } from "../viewer/trajectory";
 
 export interface RouteOverlayCanvasProps {
@@ -15,6 +22,9 @@ export interface RouteOverlayCanvasProps {
   tS: number;
   fovDeg: number;
   showDroneMarker?: boolean;
+  debugBoxes?: DebugWireBox[];
+  courseGates?: CourseGate[];
+  activeGateIdx?: number;
 }
 
 function drawBadge(
@@ -62,6 +72,9 @@ export function RouteOverlayCanvas({
   tS,
   fovDeg,
   showDroneMarker = true,
+  debugBoxes,
+  courseGates,
+  activeGateIdx = 0,
 }: RouteOverlayCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -82,12 +95,141 @@ export function RouteOverlayCanvas({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    if (!visible || !trajectory || !viewmat) return;
+    if (!trajectory || !viewmat) return;
+    const hasBoxes = Boolean(debugBoxes && debugBoxes.length > 0);
+    const hasGates = Boolean(courseGates && courseGates.length > 0);
+    if (!visible && !hasBoxes && !hasGates) return;
+
+    const intr = pinholeIntrinsics(width, height, fovDeg);
+
+    // M3.4 Virtual Course 3D Checkpoint Rings & Off-screen Active Gate Pointer
+    if (hasGates && courseGates) {
+      const RING_SEGS = 16;
+      for (let gIdx = 0; gIdx < courseGates.length; gIdx++) {
+        const g = courseGates[gIdx];
+        const isPassed = gIdx < activeGateIdx;
+        const isActive = gIdx === activeGateIdx;
+        const n = vecNormalize(g.normal, [0, 1, 0]);
+        const refUp: Vec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+        const u = vecNormalize(vecCross(n, refUp), [1, 0, 0]);
+        const v = vecNormalize(vecCross(n, u), [0, 0, 1]);
+
+        const ringCam: Vec3[] = [];
+        for (let s = 0; s <= RING_SEGS; s++) {
+          const ang = (s / RING_SEGS) * Math.PI * 2;
+          const ca = Math.cos(ang) * g.radius_m;
+          const sa = Math.sin(ang) * g.radius_m;
+          const wp: Vec3 = [
+            g.pos[0] + u[0] * ca + v[0] * sa,
+            g.pos[1] + u[1] * ca + v[1] * sa,
+            g.pos[2] + u[2] * ca + v[2] * sa,
+          ];
+          ringCam.push(worldToCamera(wp, viewmat));
+        }
+
+        ctx.save();
+        ctx.strokeStyle = isActive
+          ? "#22d3ee"
+          : isPassed
+            ? "rgba(52, 211, 153, 0.35)"
+            : "rgba(255, 255, 255, 0.25)";
+        ctx.lineWidth = isActive ? 3.5 : 1.5;
+        if (isActive) {
+          ctx.shadowColor = "rgba(34, 211, 238, 0.7)";
+          ctx.shadowBlur = 12;
+        }
+        ctx.beginPath();
+        for (let s = 0; s < RING_SEGS; s++) {
+          const seg = clipSegmentToNearPlane(ringCam[s], ringCam[s + 1], 0.15);
+          if (!seg) continue;
+          const pa = projectCameraPoint(seg[0], intr, 0.15);
+          const pb = projectCameraPoint(seg[1], intr, 0.15);
+          if (!pa.visible || !pb.visible) continue;
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        const centerCam = worldToCamera(g.pos, viewmat);
+        const centerProj = projectCameraPoint(centerCam, intr, 0.2);
+        if (
+          centerProj.visible &&
+          centerProj.x >= 0 &&
+          centerProj.x <= width &&
+          centerProj.y >= 0 &&
+          centerProj.y <= height
+        ) {
+          if (isActive || g.label === "FINISH") {
+            drawBadge(ctx, centerProj.x, centerProj.y, g.label, isActive ? "#22d3ee" : "#fb7185");
+          }
+        } else if (isActive) {
+          // Off-screen edge chevron pointing toward active gate
+          const dirX = centerCam[0];
+          const dirY = centerCam[1];
+          const ang = Math.atan2(dirY, dirX);
+          const margin = 44;
+          const ex = width * 0.5 + Math.cos(ang) * (width * 0.5 - margin);
+          const ey = height * 0.5 + Math.sin(ang) * (height * 0.5 - margin);
+          const clampedX = Math.max(margin, Math.min(width - margin, ex));
+          const clampedY = Math.max(margin, Math.min(height - margin, ey));
+          drawBadge(ctx, clampedX, clampedY, `${g.label} (${vecNorm(centerCam).toFixed(0)}m)`, "#22d3ee");
+        }
+      }
+    }
+
+    // M3.3 Debug Hitbox / Voxel Wireframe Overlay
+    if (hasBoxes && debugBoxes) {
+      const BOX_EDGES: Array<[number, number]> = [
+        [0, 1], [1, 3], [3, 2], [2, 0],
+        [4, 5], [5, 7], [7, 6], [6, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (const box of debugBoxes) {
+        const hx = box.size[0] * 0.5;
+        const hy = box.size[1] * 0.5;
+        const hz = box.size[2] * 0.5;
+        const corners: Vec3[] = [];
+        for (const sx of [-hx, hx]) {
+          for (const sy of [-hy, hy]) {
+            for (const sz of [-hz, hz]) {
+              const local: Vec3 = [sx, sy, sz];
+              const rot = box.quatWxyz ? quatRotateVec(box.quatWxyz, local) : local;
+              corners.push([box.center[0] + rot[0], box.center[1] + rot[1], box.center[2] + rot[2]]);
+            }
+          }
+        }
+        const camCorners = corners.map((c) => worldToCamera(c, viewmat));
+        ctx.strokeStyle =
+          box.kind === "nofly"
+            ? "rgba(244, 63, 94, 0.75)"
+            : box.kind === "building"
+              ? "rgba(251, 146, 60, 0.75)"
+              : box.kind === "obstacle"
+                ? "rgba(250, 204, 21, 0.75)"
+                : "rgba(34, 211, 238, 0.35)";
+        ctx.beginPath();
+        for (const [aIdx, bIdx] of BOX_EDGES) {
+          const seg = clipSegmentToNearPlane(camCorners[aIdx], camCorners[bIdx], 0.15);
+          if (!seg) continue;
+          const pa = projectCameraPoint(seg[0], intr, 0.15);
+          const pb = projectCameraPoint(seg[1], intr, 0.15);
+          if (!pa.visible || !pb.visible) continue;
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (!visible) return;
 
     const pts = trajectory.getRoutePoints();
     if (pts.length < 2) return;
 
-    const intr = pinholeIntrinsics(width, height, fovDeg);
     const camPts = pts.map((p) => worldToCamera(p, viewmat));
 
     // Remaining full path (subtle dashed light line)
@@ -200,7 +342,7 @@ export function RouteOverlayCanvas({
         ctx.restore();
       }
     }
-  }, [visible, trajectory, viewmat, tS, fovDeg, showDroneMarker]);
+  }, [visible, trajectory, viewmat, tS, fovDeg, showDroneMarker, debugBoxes, courseGates, activeGateIdx]);
 
   return (
     <canvas

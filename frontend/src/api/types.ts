@@ -15,12 +15,18 @@ export type StageStatus = "pending" | "running" | "completed" | "failed" | "skip
 export type RepairBackend = "telea_depth" | "none" | "auto" | "difix";
 export type FoveatedMode = "off" | "balanced" | "aggressive";
 export type CameraMode = "fpv" | "chase" | "overview" | "free";
+export type FlightMode = "N" | "S" | "M";
+export type StickMode = "mode1" | "mode2" | "mode3";
+export type SimCameraView = "fpv" | "chase" | "los";
+export type ViewerMode = "playback" | "free" | "simulator";
 export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
 export type TierId = "quick" | "standard" | "ultra" | "ultra_plus";
 export type EngineVersion = "v1" | "v2";
 export type AppearanceMode = "none" | "affine" | "bilagrid";
 export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
+export type BundleEngine = "d2m_v1" | "d2m_v2" | "devenav";
+export type FrameFormat = "dual_fisheye" | "equirect";
 export type DatasetSource = "uploads" | "data_dir";
 
 export interface HealthResponse {
@@ -323,4 +329,104 @@ export interface ViewerReleaseResponse {
   released: boolean;
   job_id: string;
   vram_allocated_mb: number;
+}
+
+export interface ViewerBundleResponse {
+  job_id: string;
+  bundle_version: string;
+  scene_id: string;
+  engine: BundleEngine;
+  coordinate_frame: string;
+  has_splat: boolean;
+  has_skybox: boolean;
+  has_path: boolean;
+  has_frames: boolean;
+  frame_count: number;
+  frame_format: FrameFormat | null;
+  has_rig_extrinsics: boolean;
+  has_collision: boolean;
+  has_hitboxes: boolean;
+  has_course: boolean;
+  synthesized_fallback: boolean;
+}
+
+export interface CollisionMeta {
+  schema_version: string;
+  encoding: string;
+  origin: [number, number, number];
+  voxel_m: number;
+  dims: [number, number, number];
+  stats?: {
+    solid_voxels?: number;
+    path_blocked_pct?: number;
+    ray_hit_pct?: number;
+    [key: string]: unknown;
+  };
+}
+
+export type HitboxType = "aabb" | "obb";
+export type HitboxKind = "building" | "obstacle" | "nofly";
+
+export interface HitboxItem {
+  id: string;
+  label: string;
+  type: HitboxType;
+  kind: HitboxKind;
+  center: [number, number, number];
+  size: [number, number, number];
+  quat_wxyz?: [number, number, number, number];
+}
+
+export interface HitboxesFile {
+  schema_version: "1.0";
+  coordinate_frame: "ENU_right_handed_meters";
+  boxes: HitboxItem[];
+}
+
+export type CoursePreset = "path_gates" | "hover_box" | "slalom" | "custom";
+
+export interface CourseGate {
+  id: string;
+  label: string;
+  pos: [number, number, number];
+  normal: [number, number, number];
+  radius_m: number;
+}
+
+export interface CourseFile {
+  schema_version: "1.0";
+  coordinate_frame: "ENU_right_handed_meters";
+  id: string;
+  title: string;
+  preset: CoursePreset;
+  hover_dwell_s: number;
+  gates: CourseGate[];
+}
+
+export interface ViewerFrameItem {
+  frame_id: string;
+  frame_idx: number;
+  t_s: number;
+  pos: [number, number, number];
+  quat_wxyz: [number, number, number, number];
+  format: FrameFormat;
+  has_front: boolean;
+  has_rear: boolean;
+  has_equirect: boolean;
+}
+
+export interface ViewerFramesResponse {
+  job_id: string;
+  coordinate_frame: string;
+  frame_count: number;
+  rig_extrinsics?: Record<string, unknown> | null;
+  frames: ViewerFrameItem[];
+}
+
+export interface NearestFrameResponse {
+  job_id: string;
+  frame: ViewerFrameItem;
+  distance_m: number;
+  prev_frame_id: string | null;
+  next_frame_id: string | null;
 }

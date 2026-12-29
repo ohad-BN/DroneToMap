@@ -5,6 +5,7 @@
  */
 
 export type Vec3 = [number, number, number];
+export type Quat4 = [number, number, number, number]; // [w, x, y, z] body-to-ENU
 export type Mat4 = number[][];
 
 export interface FreeCameraState {
@@ -317,4 +318,155 @@ export function clipSegmentToNearPlane(
     nearPlane,
   ];
   return in0 ? [p0, clipped] : [clipped, p1];
+}
+
+// ============================================================================
+// M3.2: 3-Axis Quaternion Attitude & Simulator Camera Views (FPV / Chase / LOS)
+// ENU world: +X East, +Y North, +Z Up. Identity quat [1,0,0,0] faces +Y (North),
+// body +X right (East), body +Z up.
+// ============================================================================
+
+export function quatNormalize(q: Quat4): Quat4 {
+  const w = sanitizeFinite(q[0], 1);
+  const x = sanitizeFinite(q[1], 0);
+  const y = sanitizeFinite(q[2], 0);
+  const z = sanitizeFinite(q[3], 0);
+  const n = Math.hypot(w, x, y, z);
+  if (!Number.isFinite(n) || n < 1e-8) return [1, 0, 0, 0];
+  return [w / n, x / n, y / n, z / n];
+}
+
+export function quatMultiply(a: Quat4, b: Quat4): Quat4 {
+  const [aw, ax, ay, az] = a;
+  const [bw, bx, by, bz] = b;
+  return [
+    aw * bw - ax * bx - ay * by - az * bz,
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+  ];
+}
+
+export function quatFromAxisAngle(axis: Vec3, angleRad: number): Quat4 {
+  const a = vecNormalize(axis, [0, 0, 1]);
+  const half = sanitizeFinite(angleRad, 0) * 0.5;
+  const s = Math.sin(half);
+  return quatNormalize([Math.cos(half), a[0] * s, a[1] * s, a[2] * s]);
+}
+
+export function quatRotateVec(q: Quat4, v: Vec3): Vec3 {
+  const [w, x, y, z] = quatNormalize(q);
+  const [vx, vy, vz] = [sanitizeFinite(v[0]), sanitizeFinite(v[1]), sanitizeFinite(v[2])];
+  // t = 2 * (q_xyz x v)
+  const tx = 2 * (y * vz - z * vy);
+  const ty = 2 * (z * vx - x * vz);
+  const tz = 2 * (x * vy - y * vx);
+  return [
+    vx + w * tx + (y * tz - z * ty),
+    vy + w * ty + (z * tx - x * tz),
+    vz + w * tz + (x * ty - y * tx),
+  ];
+}
+
+/**
+ * Build body-to-ENU quaternion from yaw (0 = +Y North, + turns clockwise toward +X East),
+ * pitch (+ noses up toward +Z), and roll (+ banks right wing down around forward +Y).
+ */
+export function quatFromYawPitchRoll(yaw: number, pitch: number, roll = 0): Quat4 {
+  const qYaw = quatFromAxisAngle([0, 0, 1], -sanitizeFinite(yaw, 0));
+  const qPitch = quatFromAxisAngle([1, 0, 0], sanitizeFinite(pitch, 0));
+  const qRoll = quatFromAxisAngle([0, 1, 0], sanitizeFinite(roll, 0));
+  return quatNormalize(quatMultiply(qYaw, quatMultiply(qPitch, qRoll)));
+}
+
+export function yawPitchRollFromQuat(q: Quat4): { yaw: number; pitch: number; roll: number } {
+  const nq = quatNormalize(q);
+  const fwd = quatRotateVec(nq, [0, 1, 0]);
+  const right = quatRotateVec(nq, [1, 0, 0]);
+  const up = quatRotateVec(nq, [0, 0, 1]);
+
+  const yaw = Math.atan2(fwd[0], fwd[1]);
+  const pitch = Math.asin(clamp(fwd[2], -1, 1));
+  const horizRight = vecCross(fwd, WORLD_UP);
+  let roll = 0;
+  if (vecNorm(horizRight) > 1e-5) {
+    const hr = vecNormalize(horizRight);
+    const hu = vecNormalize(vecCross(hr, fwd));
+    roll = Math.atan2(-vecDot(right, hu), vecDot(right, hr));
+    if (vecDot(up, hu) < 0 && Math.abs(roll) < 1e-6) {
+      roll = Math.PI;
+    }
+  }
+  return {
+    yaw: sanitizeFinite(yaw, 0),
+    pitch: sanitizeFinite(pitch, 0),
+    roll: sanitizeFinite(roll, 0),
+  };
+}
+
+/**
+ * Gimbal-lock-free body-rate integration (used in M / Acro flight mode).
+ */
+export function quatApplyBodyRates(
+  q: Quat4,
+  rollRate: number,
+  pitchRate: number,
+  yawRate: number,
+  dtS: number
+): Quat4 {
+  const dt = clamp(sanitizeFinite(dtS, 0), 0, 0.25);
+  const dqRoll = quatFromAxisAngle([0, 1, 0], sanitizeFinite(rollRate, 0) * dt);
+  const dqPitch = quatFromAxisAngle([1, 0, 0], sanitizeFinite(pitchRate, 0) * dt);
+  const dqYaw = quatFromAxisAngle([0, 0, 1], -sanitizeFinite(yawRate, 0) * dt);
+  return quatNormalize(quatMultiply(q, quatMultiply(dqYaw, quatMultiply(dqPitch, dqRoll))));
+}
+
+/**
+ * Build right-handed OpenCV world-to-camera [4, 4] matrix (det(R) === +1)
+ * directly from drone ENU position + body-to-ENU quaternion.
+ */
+export function viewmatFromPose(pos: Vec3, quatWxyz: Quat4): Mat4 {
+  const e: Vec3 = [sanitizeFinite(pos[0]), sanitizeFinite(pos[1]), sanitizeFinite(pos[2])];
+  const nq = quatNormalize(quatWxyz);
+  const right = vecNormalize(quatRotateVec(nq, [1, 0, 0]), [1, 0, 0]);
+  const fwd = vecNormalize(quatRotateVec(nq, [0, 1, 0]), [0, 1, 0]);
+  const down = vecNormalize(vecCross(fwd, right), [0, 0, -1]);
+
+  return [
+    [right[0], right[1], right[2], -vecDot(right, e)],
+    [down[0], down[1], down[2], -vecDot(down, e)],
+    [fwd[0], fwd[1], fwd[2], -vecDot(fwd, e)],
+    [0, 0, 0, 1],
+  ];
+}
+
+export function chaseViewmat(
+  dronePos: Vec3,
+  droneQuat: Quat4,
+  distM = 3.2,
+  heightM = 1.0
+): Mat4 {
+  const nq = quatNormalize(droneQuat);
+  const fwd = vecNormalize(quatRotateVec(nq, [0, 1, 0]), [0, 1, 0]);
+  const horizFwd = vecNormalize([fwd[0], fwd[1], 0], [0, 1, 0]);
+  const eye: Vec3 = [
+    dronePos[0] - horizFwd[0] * distM,
+    dronePos[1] - horizFwd[1] * distM,
+    dronePos[2] + heightM,
+  ];
+  const target: Vec3 = [
+    dronePos[0] + horizFwd[0] * 1.5,
+    dronePos[1] + horizFwd[1] * 1.5,
+    dronePos[2],
+  ];
+  return lookAtW2C(eye, target, WORLD_UP);
+}
+
+export function losViewmat(homePos: Vec3, dronePos: Vec3): Mat4 {
+  const observer: Vec3 = [
+    sanitizeFinite(homePos[0]),
+    sanitizeFinite(homePos[1]),
+    sanitizeFinite(homePos[2]) + 1.6,
+  ];
+  return lookAtW2C(observer, dronePos, WORLD_UP);
 }

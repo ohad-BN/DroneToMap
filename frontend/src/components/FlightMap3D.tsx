@@ -1,10 +1,13 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import type { CourseGate } from "../api/types";
 import type { TrajectoryController } from "../viewer/trajectory";
 
 export interface FlightMap3DProps {
   trajectory: TrajectoryController;
   tS: number;
+  simPos?: [number, number, number] | null;
+  courseGates?: CourseGate[];
   bannerText?: string | null;
   onRetryLive?: () => void;
 }
@@ -13,7 +16,14 @@ export interface FlightMap3DProps {
  * Zero-GPU-backend Three.js WebGL2 interactive 3D flight trajectory orbit map.
  * Used both as toggleable 3D overview (`M`) and automatic `409 Conflict` fallback.
  */
-export function FlightMap3D({ trajectory, tS, bannerText, onRetryLive }: FlightMap3DProps) {
+export function FlightMap3D({
+  trajectory,
+  tS,
+  simPos,
+  courseGates,
+  bannerText,
+  onRetryLive,
+}: FlightMap3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const droneMeshRef = useRef<THREE.Mesh | null>(null);
   const trajectoryRef = useRef(trajectory);
@@ -64,6 +74,16 @@ export function FlightMap3D({ trajectory, tS, bannerText, onRetryLive }: FlightM
     const endMesh = new THREE.Mesh(startGeo, endMat);
     endMesh.position.copy(pts[pts.length - 1]);
     scene.add(endMesh);
+
+    if (courseGates && courseGates.length > 0) {
+      const gateGeo = new THREE.TorusGeometry(Math.max(0.4, extent * 0.018), Math.max(0.06, extent * 0.003), 8, 20);
+      const gateMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      for (const g of courseGates) {
+        const gm = new THREE.Mesh(gateGeo, gateMat);
+        gm.position.copy(toThree(g.pos));
+        scene.add(gm);
+      }
+    }
 
     const droneGeo = new THREE.ConeGeometry(Math.max(0.32, extent * 0.014), Math.max(0.85, extent * 0.032), 12);
     droneGeo.rotateX(Math.PI / 2);
@@ -160,12 +180,16 @@ export function FlightMap3D({ trajectory, tS, bannerText, onRetryLive }: FlightM
   useEffect(() => {
     const mesh = droneMeshRef.current;
     if (!mesh) return;
+    if (simPos) {
+      mesh.position.set(simPos[0], simPos[2], -simPos[1]);
+      return;
+    }
     const tc = trajectoryRef.current;
     const { pos } = tc.interpPosQuat(tS);
     const fwd = tc.tangentAt(tS);
     mesh.position.set(pos[0], pos[2], -pos[1]);
     mesh.lookAt(pos[0] + fwd[0], pos[2] + fwd[2], -(pos[1] + fwd[1]));
-  }, [tS]);
+  }, [tS, simPos]);
 
   return (
     <div className="fixed inset-0 z-0 h-full w-full">

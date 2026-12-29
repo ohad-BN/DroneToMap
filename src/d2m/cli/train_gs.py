@@ -34,7 +34,7 @@ from d2m.gs.chunked import (
 from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
-from d2m.gs.export import export_frames_index, export_path_json, export_ply, export_splat
+from d2m.gs.export import export_path_json, export_ply, export_scene_bundle_artifacts, export_splat
 from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS
 from d2m.gs.native_engine import recipe as native_recipe
 from d2m.gs.native_engine import train_native
@@ -418,7 +418,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     save_pose_state(out_dir, train_res.pose_state, dataset.cameras)
     splat_meta = export_splat(train_res.model, out_dir / "scene.splat", min_opacity=eff_min_opa)
     path_meta = export_path_json(pm, out_dir / "path.json")
-    export_frames_index(pm, m1, out_dir / "frames_index.json")
     skybox_meta: dict[str, Any] | None = None
     if eval_skybox is not None:
         sb_npz = eval_skybox.save_npz(out_dir / "skybox.npz")
@@ -430,6 +429,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             "npz": str(sb_npz),
             "equirect_png": str(sb_png),
         }
+    export_scene_bundle_artifacts(
+        out_dir,
+        pm,
+        engine="devenav" if use_native else "d2m_v2" if str(args.strategy) == "mcmc" or bool(args.skybox) else "d2m_v1",
+        manifest_path=manifest_path,
+    )
     export_s = round(time.perf_counter() - t_exp, 3)
 
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
@@ -687,6 +692,12 @@ def cmd_prune(args: argparse.Namespace) -> int:
     save_pose_state(out_dir, pose_state, dataset.cameras)
     splat_meta = export_splat(model, out_dir / "scene.splat", min_opacity=float(args.min_opacity))
     path_meta = export_path_json(pm, out_dir / "path.json")
+    export_scene_bundle_artifacts(
+        out_dir,
+        pm,
+        engine="d2m_v2",
+        manifest_path=manifest_path,
+    )
     export_size_mb = round((int(ply_meta["size_bytes"]) + int(splat_meta["size_bytes"])) / (1024 ** 2), 3)
     total_s = round(time.perf_counter() - t0, 3)
 

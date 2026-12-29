@@ -11,7 +11,6 @@ import torch
 
 from d2m.gs.init_points import GaussianModel
 from d2m.gs.rasterizer import SH_C0
-from d2m.osv.schema import OSVManifest
 from d2m.pose.schema import PoseRigManifest, load_pose_manifest
 
 
@@ -202,34 +201,28 @@ def export_path_json(
     return payload
 
 
-def export_frames_index(
-    pose_manifest: PoseRigManifest,
-    osv_manifest: OSVManifest,
-    out_path: Path | str,
-) -> list[dict[str, Any]]:
-    """Write ``frames_index.json``: the captured frame behind every pose of ``path.json``.
+def export_scene_bundle_artifacts(
+    out_dir: Path | str,
+    pose_manifest: PoseRigManifest | Path | str | None = None,
+    *,
+    engine: str = "d2m_v2",
+    manifest_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Emit ``frames_index.json`` and ``scene_bundle.json`` alongside splat exports (M3.1)."""
+    from d2m.bundle import build_and_write_bundle
 
-    Contract: ``docs/V2_SIMULATOR_AGENDA.md`` section 4 on ``devohad``. ``quat_wxyz`` rotates drone body to ENU, and
-    the image locations are relative to the directory of the extraction manifest.
-    """
-    images = {kf.frame_idx: kf for kf in osv_manifest.keyframes}
-    frames: list[dict[str, Any]] = []
-    for p in pose_manifest.poses:
-        kf = images.get(p.frame_idx)
-        if kf is None or not kf.front_path or not kf.rear_path:
-            continue
-        frames.append(
-            {
-                "frame_id": int(p.frame_idx),
-                "t_s": float(p.t_s),
-                "pos": [float(v) for v in p.local_pos_m],
-                "quat_wxyz": [float(v) for v in p.att_wxyz],
-                "format": "dual_fisheye",
-                "url_front": Path(kf.front_path).as_posix(),
-                "url_rear": Path(kf.rear_path).as_posix(),
-            }
-        )
-    out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(frames, indent=2, allow_nan=False), encoding="utf-8")
-    return frames
+    eff_pm: Any = pose_manifest
+    if eff_pm is not None and not isinstance(eff_pm, (str, Path, dict)) and not hasattr(eff_pm, "model_dump"):
+        eff_pm = None
+
+    bundle, frames_idx = build_and_write_bundle(
+        out_dir,
+        engine=engine,  # type: ignore[arg-type]
+        pose_manifest=eff_pm,
+        manifest_path=manifest_path,
+    )
+    return {
+        "scene_id": bundle.scene_id,
+        "engine": bundle.engine,
+        "frame_count": frames_idx.frame_count if frames_idx is not None else 0,
+    }
