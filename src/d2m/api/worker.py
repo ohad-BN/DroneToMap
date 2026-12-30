@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ from d2m.api.tiers import (
     resolve_ultra_plus_params,
     should_use_nvme_cache,
 )
+from d2m.vram import server_draws
 
 DEFAULT_MIN_FREE_DISK_GB = 2.0
 DEFAULT_WARN_FREE_DISK_GB = 15.0
@@ -288,7 +290,11 @@ def kill_process_tree(proc: subprocess.Popen[str]) -> None:
                 pass
     else:
         try:
-            proc.kill()
+            # The stage runs in a session of its own, so this also reaches the engine it started.
+            if os.getpgid(proc.pid) == proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
         except OSError:
             pass
     try:
@@ -299,6 +305,17 @@ def kill_process_tree(proc: subprocess.Popen[str]) -> None:
             proc.wait(timeout=2.0)
         except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+def remove_folder(folder: Path, tries: int = 10) -> bool:
+    """Windows may hold the files of a program for a moment after it was stopped, so try again for a few seconds."""
+    for attempt in range(tries):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return True
+        if attempt < tries - 1:
+            time.sleep(0.5)
+    return False
 
 
 def _compute_progress(stages: list[StageCheckpoint]) -> float:
@@ -564,7 +581,7 @@ class JobOrchestrator:
         blindspots_dir = self.store.stage_dir(job.job_id, "blindspots")
         render_dir = self.store.stage_dir(job.job_id, "render_bench")
 
-        native = req.engine_version == "native"
+        native = req.engine_version in ("native", "spirula")  # both start from the same photos and poses
 
         if stage_name == "extract":
             if dataset_path is None:
@@ -621,6 +638,21 @@ class JobOrchestrator:
                 cmd += ["--max-features", "4000", "--dense-landmarks-cap", "120000"]
             if depth_manifest.is_file():
                 cmd += ["--depth", str(depth_manifest)]
+            return cmd
+        if stage_name == "train" and req.engine_version == "spirula":
+            cmd = resolve_cli_command("d2m-spirula", "d2m.cli.spirula") + [
+                "train",
+                str(extract_dir / "manifest.json"),
+                "--poses",
+                str(pose_dir / "poses.json"),
+                "--out",
+                str(train_dir),
+                "--quality",
+                req.spirula_quality,
+            ]
+            drone_mask_path = pose_dir / "drone_mask.npz"
+            if drone_mask_path.is_file():
+                cmd += ["--drone-mask-path", str(drone_mask_path)]
             return cmd
         if stage_name == "train" and native:
             cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + [
@@ -1062,13 +1094,11 @@ class JobOrchestrator:
                 exit_code = self._run_subprocess(job_id, cmd)
             finally:
                 if stage_name == "train":
-                    crop_cache = stage_dir / "crop_cache"
-                    if crop_cache.exists():
-                        shutil.rmtree(crop_cache, ignore_errors=True)
-                        self.store.append_log(
-                            job_id,
-                            f"[stage:train] Cleaned temporary NVMe crop_cache at {crop_cache}",
-                        )
+                    # Several GB, left behind when the stage was cancelled or crashed.
+                    for temporary in (stage_dir / "crop_cache", stage_dir / "spirula_work"):
+                        if temporary.exists():
+                            result = "Removed" if remove_folder(temporary) else "[warn] Could not remove all"
+                            self.store.append_log(job_id, f"[stage:train] {result} temporary files at {temporary}")
             stage_end = time.time()
             elapsed_s = round(stage_end - stage_start, 3)
 
@@ -1143,14 +1173,20 @@ class JobOrchestrator:
 
     def _add_extras(self, job: JobRecord) -> None:
         """What a trained model gets on top. Cancelling now skips the rest and keeps the model."""
-        for step in (
+        steps = (
             self._remove_haze,  # first: the other steps read the cleaned model
             self._build_collision_grid,
             self._build_reliability_map,
             self._build_floor_plan,
             self._plan_reflight,  # uses the grid, the reliability map and the floor plan
             self._make_video,
-        ):
+        )
+        if not server_draws():
+            steps = (self._build_collision_grid,)
+            self.store.append_log(
+                job.job_id, "[extras] The reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped."
+            )
+        for step in steps:
             if self._should_cancel(job.job_id):
                 self.store.append_log(job.job_id, "[cancel] The model is finished and kept; the remaining extras were skipped.")
                 return
@@ -1159,6 +1195,8 @@ class JobOrchestrator:
     def _remove_haze(self, job: JobRecord) -> None:
         """Take out faint splats that hang in the air. Without it the model is only hazier."""
         if job.request is None or job.request.camera_mode != "single_lens":
+            return
+        if job.request.engine_version == "spirula":  # its result stays exactly as Spirula made it
             return
         poses = self.store.stage_dir(job.job_id, "pose") / "poses.json"
         cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["defog", str(self._active_scene_dir(job)), "--poses", str(poses)]
@@ -1225,6 +1263,7 @@ class JobOrchestrator:
             errors="replace",
             bufsize=1,
             creationflags=creationflags,
+            start_new_session=os.name != "nt",
             env=env,
         )
         with self._state_lock:

@@ -8,9 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CACHE_DIR = Path(r"C:\d2m_cache")
+DEFAULT_CACHE_DIR = Path(r"C:\d2m_cache") if os.name == "nt" else Path.home() / "d2m_cache"
 CACHE_SUBDIRS = ("tmp", "extracted", "depth", "runs", "reports")
 DEFAULT_MIN_FREE_DISK_GB = 20.0
+
+
+def default_cache_dir() -> Path:
+    """Where recordings, models and downloads are kept; D2M_CACHE_DIR overrides it."""
+    return Path(os.environ.get("D2M_CACHE_DIR") or DEFAULT_CACHE_DIR)
 
 
 def _default_project_root() -> Path:

@@ -168,6 +168,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
 
 
 def _solve(args: argparse.Namespace, pool: ThreadPoolExecutor) -> int:
+    if args.device.startswith("cuda") and not torch.cuda.is_available():
+        print("[M3] No NVIDIA card: solving on the processor.")
+        args.device = "cpu"
     t0 = time.perf_counter()
     manifest_path = Path(args.manifest).resolve()
     src_root = manifest_path.parent

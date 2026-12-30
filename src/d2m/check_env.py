@@ -197,9 +197,13 @@ def collect_env_report(cfg: D2MConfig | None = None, *, run_smoke: bool = True) 
         "gsplat_smoke_ok": bool(smoke["ok"]),
     }
 
+    # Our own engine and the server's live drawing need these. Without them Spirula trains and the browser draws.
+    nvidia_only = {"nvidia_smi_ok", "torch_cuda_ok", "gsplat_opacity_reset_ok", "gsplat_smoke_ok"}
     return {
-        "ok": all(checks.values()),
+        "ok": all(passed for name, passed in checks.items() if name not in nvidia_only),
+        "nvidia_ok": all(checks[name] for name in nvidia_only),
         "checks": checks,
+        "nvidia_only": sorted(nvidia_only),
         "python": {
             "executable": sys.executable,
             "version": platform.python_version(),
@@ -248,15 +252,17 @@ def _print_summary(report: dict[str, Any]) -> None:
     print(f"Cache   : {report['paths']['cache_dir']}")
     print("--- Checks ---")
     for name, passed in report["checks"].items():
-        tag = "PASS" if passed else "FAIL"
+        tag = "PASS" if passed else "NONE" if name in report["nvidia_only"] else "FAIL"
         print(f"  [{tag}] {name}")
     if report["gsplat_opacity_reset"]["status"] == "bug_present":
         print(f"  NOTE: {report['gsplat_opacity_reset']['detail']}")
+    if not report["nvidia_ok"]:
+        print("  NOTE: no working NVIDIA setup. Models are trained by Spirula, and scenes are drawn by your browser.")
     print(f"OVERALL : {'PASS' if report['ok'] else 'FAIL'}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify DroneToMap(360MoreBetter) CUDA & gsplat environment.")
+    parser = argparse.ArgumentParser(description="Check that this computer has what DroneToMap needs.")
     parser.add_argument("--json", dest="json_out", type=Path, default=None, help="Write JSON report to this path.")
     parser.add_argument("--no-smoke", action="store_true", help="Skip the synthetic gsplat CUDA smoke test.")
     args = parser.parse_args(argv)

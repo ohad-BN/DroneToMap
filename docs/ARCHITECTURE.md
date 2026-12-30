@@ -20,8 +20,10 @@ flowchart LR
         PO --> TR["d2m-train"]
         TR -. "--engine python" .-> PY["PyTorch + gsplat trainer"]
         TR -. "--engine native" .-> NA["C++/CUDA engine"]
+        PO --> SP["d2m-spirula<br/>Spirula Studio, a separate program"]
         PY --> OUT["splat.ply<br/>scene_bundle.json"]
         NA --> OUT
+        SP --> OUT
         OUT --> CO["d2m-collision<br/>voxel grid"]
     end
     subgraph app["Application"]
@@ -38,6 +40,7 @@ flowchart LR
 | Extraction | `src/d2m/osv` | Demux the recording, decode telemetry, choose keyframes |
 | Poses | `src/d2m/pose` | Features, matching, bundle adjustment, rolling shutter |
 | Training | `src/d2m/gs`, `src/d2m/cuda_ops` | Image crops, Python trainer, evaluation, export |
+| Spirula engine | `src/d2m/spirula` | Downloads the official Spirula Studio, checks the graphics card, hands over photos and cameras, runs it, saves its model as ours |
 | Native engine | `native/` | The same training in C++/CUDA; see [its README](../native/README.md) |
 | Blind spots | `src/d2m/blindspots` | Find and repair areas the flight did not see (optional) |
 | Collisions | `src/d2m/collision` | Voxel grid and hitboxes for the simulator |
@@ -473,8 +476,8 @@ sequenceDiagram
     W->>A: open the viewer
 ```
 
-A failed or cancelled job resumes from its last completed stage. The website trains with the native
-engine when it is built. After the last stage the server also removes the haze of the model and builds the collision grid, the reliability map, the floor plan, the re-flight plan and a video; if any of them fails, the scene stays usable.
+A failed or cancelled job resumes from its last completed stage. The website offers the native
+engine when it is built and Spirula on every suitable computer. After the last stage the server also removes the haze of the model (not of a Spirula one, which stays as Spirula made it) and builds the collision grid, the reliability map, the floor plan, the re-flight plan and a video; if any of them fails, the scene stays usable.
 
 ### One frame in the simulator
 
@@ -520,6 +523,8 @@ not the controls.
 | Python stays the reference for the C++ engine | Tests compare results number by number, so an optimisation cannot silently change the result | Two implementations to maintain |
 | Render on the server, simulate in the browser | Models of a million splats run on the GPU, with instant controls | The website needs a computer with an NVIDIA GPU behind it |
 | Voxel grid for collisions | Constant-time lookup, small file, independent of the splats | Walls are accurate only to about 20 cm |
+| Spirula Studio runs as its own program | It works on every graphics card, and its GPL-3.0 code stays out of ours | We depend on its releases; a new one needs a test run |
+| Without NVIDIA the browser draws the scene | The server draws with CUDA; WebGL works everywhere (`browserRenderer.ts` answers the same requests as `ViewerWsClient`) | The whole model is loaded into the browser, and focus modes and reliability colours are missing |
 | One GPU owner at a time | Laptop GPUs with 6-8 GB cannot train and render together | The viewer closes while a job runs |
 
 Older planning documents, including the original [architecture specification](ARCHITECTURE_SPEC.md), are listed

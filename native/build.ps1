@@ -1,7 +1,7 @@
 # Configure and build the native engine. Usage: native\build.ps1 [-Clean]
 param(
     [string]$BuildDir = 'C:\d2m_cache\native_build',
-    [string]$Architectures = '86;89',   # RTX 30xx; RTX 40xx
+    [string]$Architectures = 'native',   # the card in this computer; '86;89' for RTX 30xx and 40xx
     [switch]$Clean
 )
 $ErrorActionPreference = 'Stop'

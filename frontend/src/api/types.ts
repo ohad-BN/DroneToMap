@@ -21,7 +21,7 @@ export type SimCameraView = "fpv" | "chase" | "los";
 export type ViewerMode = "playback" | "free" | "simulator";
 export type TrainCameraMode = "single_lens" | "cubemap" | "fisheye";
 export type TierId = "quick" | "standard" | "ultra" | "ultra_plus";
-export type EngineVersion = "v1" | "v2" | "native";
+export type EngineVersion = "v1" | "v2" | "native" | "spirula";
 export type AppearanceMode = "none" | "affine" | "bilagrid";
 export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
@@ -32,6 +32,8 @@ export type DatasetSource = "uploads" | "data_dir";
 export interface HealthResponse {
   status: "ok";
   cuda_available: boolean;
+  /** Who draws the scenes: the server (NVIDIA only) or this browser. */
+  viewer?: "server" | "browser";
   gpu_name: string | null;
   vram_total_mb: number;
   vram_allocated_mb: number;
@@ -93,6 +95,20 @@ export interface TierSpec {
   native_max_gaussians?: number;
 }
 
+export type SpirulaQuality = "fast" | "standard" | "best" | "maximum";
+
+/** What this computer can train with (engines_payload in tiers.py). */
+export interface EnginesInfo {
+  nvidia: boolean;
+  native: { available: boolean; reason: string | null };
+  spirula: {
+    level: "ok" | "slow" | "unsupported" | "unknown";
+    message: string;
+    installed: boolean;
+    levels: Record<SpirulaQuality, { image_size: number; steps: number; max_splats: number; train_s: number }>;
+  };
+}
+
 export interface TiersResponse {
   recommended_tier: TierId;
   vram_total_mb: number;
@@ -100,6 +116,7 @@ export interface TiersResponse {
   avail_ram_mb: number;
   nvme_cache_free_gb: number;
   native_engine_ready?: boolean;
+  engines?: EnginesInfo;
   tiers: TierSpec[];
 }
 
@@ -188,6 +205,7 @@ export interface JobCreateRequest {
   chunk_overlap_kfs?: number;
   importance_sampling?: boolean;
   engine_version?: EngineVersion;
+  spirula_quality?: SpirulaQuality;
   skybox?: boolean;
   appearance_mode?: AppearanceMode;
   merge_mode?: MergeMode;

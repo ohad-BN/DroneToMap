@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from d2m.config import DEFAULT_CACHE_DIR, default_cache_dir
+
 DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -29,7 +31,7 @@ class APISettings:
     """Runtime paths and limits for the FastAPI backend."""
 
     repo_root: Path = field(default_factory=_default_repo_root)
-    cache_dir: Path = field(default_factory=lambda: Path(r"C:\d2m_cache"))
+    cache_dir: Path = DEFAULT_CACHE_DIR
     data_dir: Path | None = None
     uploads_dir: Path | None = None
     jobs_dir: Path | None = None
@@ -64,7 +66,7 @@ class APISettings:
     def from_env(cls) -> "APISettings":
         """Build settings from ``D2M_*`` environment variables with safe defaults."""
         repo_root = _default_repo_root()
-        cache_dir = Path(os.environ.get("D2M_CACHE_DIR", r"C:\d2m_cache"))
+        cache_dir = default_cache_dir()
         data_raw = os.environ.get("D2M_DATA_DIR")
         uploads_raw = os.environ.get("D2M_UPLOADS_DIR")
         jobs_raw = os.environ.get("D2M_JOBS_DIR")

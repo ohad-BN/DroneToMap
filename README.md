@@ -3,11 +3,13 @@
 [![Tests](https://github.com/ohad-BN/DroneToMap/actions/workflows/tests.yml/badge.svg)](https://github.com/ohad-BN/DroneToMap/actions/workflows/tests.yml)
 
 DroneToMap turns a 360° video from a DJI Avata 360 drone into a 3D scene, and lets you fly through it in a
-browser-based flight simulator. It works from the drone's raw `.OSV` file on a single laptop GPU.
+browser-based flight simulator. It works from the drone's raw `.OSV` file, on your own Windows, Linux or Mac computer.
 
 - **Reconstruction.** Finds the camera positions from both fisheye lenses and the flight data, without DJI Studio
   or COLMAP, and trains a [3D Gaussian Splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) model.
-- **Two training engines.** A Python reference (PyTorch and gsplat) and a C++/CUDA engine written for this project.
+- **Two engines to choose from.** Our own C++/CUDA engine, which is faster and needs an NVIDIA card, or the official
+  [Spirula Studio](https://github.com/harry7557558/spirula-studio), which takes longer, aims for the highest quality and
+  runs on NVIDIA, AMD, Intel and Apple graphics. An older Python engine stays as a reference.
 - **Flight simulator.** Drone physics, collisions with the real walls, race courses, and Xbox and DualSense controllers.
 - **Honest comparison.** Pause anywhere and turn the original 360° photo and the 3D model side by side.
 
@@ -36,7 +38,7 @@ The method, more measurements and a comparison with Spirula Studio are in the
 flowchart LR
     A[".OSV recording"] --> B["Extract keyframes<br/>and flight data"]
     B --> C["Solve camera<br/>positions"]
-    C --> D["Train the 3D model<br/>Python or C++/CUDA"]
+    C --> D["Train the 3D model<br/>C++/CUDA or Spirula"]
     D --> E["Build the<br/>collision grid"]
     E --> F["View and fly<br/>in the browser"]
 ```
@@ -45,37 +47,69 @@ flowchart LR
 
 ## Getting started
 
-### Requirements
+### Can my computer run it?
 
-- Windows 10 or 11 and an NVIDIA RTX GPU with at least 6 GB
-- Python 3.10-3.12, Node.js LTS, and `ffmpeg` on the `PATH`
-- A `.OSV` recording in `..\data\` or `data\`, or in the folder named by `D2M_DATA_DIR`
-- For the C++ engine: CUDA Toolkit 12.8, Visual Studio 2022 Build Tools (C++), CMake and Ninja
+| Computer | Our engine (fast) | Spirula engine (best quality) | Viewing and flying |
+|---|:---:|:---:|:---:|
+| Windows 10 or 11, NVIDIA card | Yes | Yes | Yes |
+| Windows 10 or 11, AMD or Intel graphics | No | Yes | Yes |
+| Linux, NVIDIA card | Yes | Yes | Yes |
+| Linux, AMD or Intel graphics | No | Yes | Yes |
+| Mac with an Apple chip (M1 or newer), macOS 13 or newer | No | Yes | Yes |
+| Mac with an Intel processor | No | No | No |
+| Windows on an ARM processor | No | No | Not tested |
 
-Clone into a path of plain English characters: the CUDA compiler fails on others.
+Spirula's Linux version is built on Ubuntu 24.04; older systems may lack libraries it needs. Every computer trains by itself:
+nothing is sent to a server. Complete trainings have been run on Windows so far; on Linux and Mac, automatic tests
+check the installation, the camera solving code and the website, but not yet a full training on a real graphics card.
+Our engine's own tests also pass on Linux with an NVIDIA card (Ubuntu 24.04 inside Windows).
+
+### Minimum requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| Graphics card | One that supports Vulkan 1.2, with 4 GB | Separate card with 6 GB or more, or an Apple chip |
+| For our C++/CUDA engine | NVIDIA RTX with 6 GB | |
+| Memory | 8 GB | 16 GB |
+| Free disk space | 20 GB | 50 GB |
+| Browser | A current Chrome, Edge, Firefox or Safari | |
+
+Update the graphics driver before the first use. The website checks the computer and says so when it is too weak to train,
+or will be slow. Graphics built into an Intel or AMD processor work, but take many times longer.
 
 ### Install and open
 
-Double-click `start.bat` in the project folder. The first time, it offers to install what is missing; after that it
-starts the servers and opens the website. Keep its window open while you work. The C++ engine is built separately, with
-`native\build.ps1`.
+Clone into a path of plain English characters, and put the `.OSV` recording in `data/` inside the project
+(or in the folder named by `D2M_DATA_DIR`), or upload it on the website. Then:
 
-The same steps by hand:
+| System | What to do |
+|---|---|
+| Windows | Install Python 3.12, Node.js LTS and ffmpeg (commands below), then double-click `start.bat` |
+| Linux | Run `./start.sh` in a terminal; it shows the command that installs what is missing |
+| Mac | Install [Homebrew](https://brew.sh), then double-click `start.command` |
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup_env.ps1    # environment in C:\d2m_cache\venv
-powershell -ExecutionPolicy Bypass -File scripts\check_env.ps1    # checks the GPU and the tools
-native\build.ps1                                                  # the C++ engine; repeat after updating the code
-.\start.bat                                                       # website and server
+winget install Python.Python.3.12
+winget install OpenJS.NodeJS.LTS
+winget install Gyan.FFmpeg
 ```
 
-The website opens at http://127.0.0.1:5173 and the API documentation at http://127.0.0.1:8000/docs. Upload a
-recording, choose a time range, and follow the job until its scene can be opened. The website
-trains with the C++ engine when it is built, and otherwise says so and uses the slower Python one.
+The first start offers to install the rest, including Spirula Studio, which is downloaded from its official release and checked
+against its published checksum. After that it starts the servers and opens the website at http://127.0.0.1:5173. Keep its window
+open while you work. If a Mac refuses to open `start.command`, run `bash start.sh` in a terminal.
+
+The C++ engine is built separately, on computers with an NVIDIA card. It needs the CUDA Toolkit 12.8 and CMake; on Windows also
+Visual Studio 2022 Build Tools (C++) and Ninja. Run `native\build.ps1` on Windows or `native/build.sh` on Linux, again after updating
+the code. Until it is built, the website trains with Spirula.
+
+Upload a recording, choose a time range, an engine and a quality, and follow the job until its scene can be opened.
+Without an NVIDIA card, scenes are drawn by the browser, and haze removal, the reliability map, floor plan, re-flight plan and
+fly-through video are skipped.
 
 ### From the command line
 
-The commands are in `C:\d2m_cache\venv\Scripts`.
+The commands are in `C:\d2m_cache\venv\Scripts`, or `~/d2m_cache/venv/bin` on Linux and Mac. For Spirula, use
+`d2m-spirula train` instead of `d2m-train run`, and `d2m-spirula check` to see which graphics cards it can use.
 
 ```powershell
 $clip = "C:\d2m_cache\extracted\clip"; $poses = "C:\d2m_cache\poses\clip"; $run = "C:\d2m_cache\runs\clip"
@@ -125,5 +159,9 @@ To work on the code, see [contributing](CONTRIBUTING.md).
 - **Ohad Ben Nun** ([@ohad-BN](https://github.com/ohad-BN)): Python pipeline, server, website and simulator
 - **Einav Shlomov** ([@EinavSlomov](https://github.com/EinavSlomov)): C++/CUDA engine and reconstruction quality
 
-The code is original and follows published methods, cited in the reports. [Spirula Studio](https://github.com/harry7557558/spirula-studio)
-(GPL-3.0) inspired the C++ engine's design and serves as a benchmark; none of its code is used here.
+## Third-party engine
+
+[Spirula Studio](https://github.com/harry7557558/spirula-studio) by harry7557558 is free software under the GPL-3.0 licence. It is
+offered here as it is: the installer downloads the official program to your computer, and DroneToMap starts it as a separate
+program. None of its code is part of this repository. Its design also inspired our C++ engine, whose code is original and follows
+published methods, cited in the reports. The browser draws scenes with [Spark](https://sparkjs.dev) (MIT licence).

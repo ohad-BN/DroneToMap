@@ -1,12 +1,14 @@
 # Command reference
 
-The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.ps1`. Each accepts `--help`.
+The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.ps1`, or in `~/d2m_cache/venv/bin` by `scripts/setup_env.sh` on Linux and Mac. Each accepts `--help`.
 
 | Command | Purpose |
 |---|---|
 | `osv-extract inspect` / `extract` | Show what a recording contains; extract keyframes and telemetry |
 | `d2m-pose solve` | Camera positions and lens calibration |
 | `d2m-train run` | Train, evaluate and export a model |
+| `d2m-spirula install` / `check` | Download Spirula Studio; show which graphics cards it can use here |
+| `d2m-spirula train` | Train with Spirula: `--quality fast`, `standard`, `best` or `maximum`; anything after `--` is passed on to it |
 | `d2m-train merge-chunks` | Merge the parts of a long flight again, without training |
 | `d2m-train defog` | Remove the haze of a finished model |
 | `d2m-train reflight` | Suggest where to fly again |
@@ -18,6 +20,15 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-render video` | Make a video of a flight through the model |
 | `d2m-render bench` / `preview` | Rendering speed; a single image |
 | `d2m-api serve` / `openapi` | Start the server; export the API schema |
+
+## Spirula Studio
+
+Settings for unusual cases, as environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `D2M_SPIRULA` | Path of another Spirula program, such as one built from source |
+| `D2M_SPIRULA_DEVICE` | The graphics card to use, by part of its name, or by the number or `uuid:` that `spirula sam devices` prints |
 
 ## Python engine
 

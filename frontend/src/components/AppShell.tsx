@@ -38,7 +38,7 @@ function buildNavItems(viewerHref: string): NavItem[] {
 }
 
 function shortGpuName(name: string | null): string {
-  if (!name) return "CPU Mode";
+  if (!name) return "No NVIDIA card";
   return name
     .replace("NVIDIA GeForce ", "")
     .replace(" Laptop GPU", "")
@@ -160,9 +160,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="hidden font-medium text-[#f1efe9] md:inline">
                   {shortGpuName(health.gpu_name)}
                 </span>
-                <span className="mono-num text-[#9aa0a8]">
-                  {Math.round(health.vram_allocated_mb)}/{Math.round(health.vram_total_mb)} MB
-                </span>
+                {health.vram_total_mb > 0 && (
+                  <span className="mono-num text-[#9aa0a8]">
+                    {Math.round(health.vram_allocated_mb)}/{Math.round(health.vram_total_mb)} MB
+                  </span>
+                )}
                 {typeof health.ram_avail_mb === "number" && health.ram_avail_mb > 0 && (
                   <span className="mono-num hidden border-l border-white/10 pl-2.5 text-[#9aa0a8] xl:inline">
                     RAM {(health.ram_avail_mb / 1024).toFixed(1)} GB free
@@ -230,7 +232,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </main>
 
       <footer className="border-t border-white/[0.06] py-4 text-center text-xs text-[#6f7680]">
-        DroneToMap 360 Studio · Native Dual-Fisheye 3DGS + CUDA Foveated Renderer ·{" "}
+        DroneToMap 360 Studio · Native Dual-Fisheye 3D Gaussian Splatting ·{" "}
         <span className="mono-num">OpenAPI 3.1</span>
       </footer>
     </div>

@@ -18,7 +18,15 @@ def _import_torch() -> Any | None:
 
 
 def _cuda_ready(torch_mod: Any | None) -> bool:
-    return bool(torch_mod is not None and torch_mod.cuda.is_available())
+    # A hidden card (CUDA_VISIBLE_DEVICES="") can still count as available.
+    return bool(torch_mod is not None and torch_mod.cuda.is_available() and torch_mod.cuda.device_count() > 0)
+
+
+def server_draws() -> bool:
+    """Whether this computer's server can draw scenes itself: needs an NVIDIA card and gsplat. Otherwise the browser does."""
+    from importlib.util import find_spec
+
+    return _cuda_ready(_import_torch()) and find_spec("gsplat") is not None
 
 
 def vram_snapshot(device: int = 0) -> dict[str, Any]:

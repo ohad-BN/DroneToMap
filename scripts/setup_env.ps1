@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Creates or updates an ASCII-safe Python virtual environment for DroneToMap(360MoreBetter)
-    with PyTorch 2.7.1+cu128, prebuilt Windows gsplat 1.5.3 (opacity-reset patched by default),
+    with PyTorch 2.7.1 (and prebuilt gsplat 1.5.3 on computers with an NVIDIA card), Spirula Studio,
     full FastAPI/OpenCV runtime dependencies, and optional frontend npm install.
 .DESCRIPTION
     Does NOT modify system PATH, registry, or global Python packages.
@@ -65,11 +65,27 @@ try {
 }
 
 # Verify NVIDIA GPU presence
-$nvidiaSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-if (-not $nvidiaSmi) {
-    throw "nvidia-smi not found. An NVIDIA driver is required."
+$HasNvidia = $false
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+    $gpuLine = & nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+    $HasNvidia = ($LASTEXITCODE -eq 0) -and [bool]$gpuLine
 }
-Write-Host ("GPU      : " + (nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader))
+if ($HasNvidia) {
+    Write-Host "GPU      : $gpuLine"
+} else {
+    Write-Host "GPU      : no NVIDIA card. Models will be trained by Spirula, and scenes drawn by your browser."
+}
+$Arm = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
+if ($Arm) {
+    Write-Warning "Windows on ARM can only view finished scenes: neither engine exists for it."
+}
+
+# The video tools are needed on every computer
+foreach ($tool in @("ffmpeg", "ffprobe")) {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        throw "$tool not found. Install it with: winget install Gyan.FFmpeg   Then open a new window and run this again."
+    }
+}
 
 # Locate Python 3.10 - 3.12 (prefer 3.12 to match prebuilt gsplat cp312 wheel)
 if (-not $PythonExe) {
@@ -87,7 +103,7 @@ if (-not $PythonExe) {
     }
 }
 if (-not $PythonExe) {
-    throw "Could not find Python 3.10-3.12. Pass -PythonExe explicitly."
+    throw "Python 3.10, 3.11 or 3.12 not found. Install it with: winget install Python.Python.3.12   Then open a new window and run this again."
 }
 $PyVer = & $PythonExe -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
 $PyTag = "cp" + ($PyVer -replace "\.", "")
@@ -123,17 +139,20 @@ function Invoke-PyProbe {
 
 # Install PyTorch 2.7.1 + CUDA 12.8 if not already installed
 $TorchProbe = Invoke-PyProbe "import torch; print(torch.__version__)"
-if ($TorchProbe.Ok -and $TorchProbe.Output -like "2.7.*+cu128") {
+$TorchBuild = if ($HasNvidia) { "cu128" } else { "cpu" }
+if ($TorchProbe.Ok -and $TorchProbe.Output -like "2.7.*+$TorchBuild") {
     Write-Host "== PyTorch already installed: $($TorchProbe.Output)"
 } else {
-    Write-Host "== Installing PyTorch 2.7.1 + CUDA 12.8 (cu128)"
-    & $VenvPy -m pip install "torch==2.7.1" --index-url "https://download.pytorch.org/whl/cu128"
-    if ($LASTEXITCODE -ne 0) { throw "PyTorch cu128 installation failed" }
+    Write-Host "== Installing PyTorch 2.7.1 ($TorchBuild)"
+    & $VenvPy -m pip install "torch==2.7.1+$TorchBuild" --index-url "https://download.pytorch.org/whl/$TorchBuild"
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch installation failed" }
 }
 
 # Install prebuilt gsplat Windows wheel from nagadomi/gsplat-windows-builds
 $GsplatProbe = Invoke-PyProbe "import gsplat; print(getattr(gsplat, '__version__', 'installed'))"
-if ($GsplatProbe.Ok) {
+if (-not $HasNvidia) {
+    Write-Host "== gsplat skipped: it needs an NVIDIA card"
+} elseif ($GsplatProbe.Ok) {
     Write-Host "== gsplat already installed: $($GsplatProbe.Output)"
 } else {
     Write-Host "== Querying nagadomi/gsplat-windows-builds for $PyTag + pt27cu128 wheel"
@@ -185,7 +204,7 @@ Write-Host "== Installing editable d2m package"
 if ($LASTEXITCODE -ne 0) { throw "Editable install of d2m failed" }
 
 # Default-enable opacity-reset patch unless -SkipOpacityPatch is passed (-PatchGsplatOpacityReset kept as alias)
-if (-not $SkipOpacityPatch -or $PatchGsplatOpacityReset) {
+if ($HasNvidia -and (-not $SkipOpacityPatch -or $PatchGsplatOpacityReset)) {
     Write-Host "== Checking / patching gsplat opacity-reset precedence bug (if present)"
     & $VenvPy -c @"
 import inspect, pathlib, gsplat.strategy.default as d
@@ -207,7 +226,9 @@ if (-not $SkipFrontend) {
     $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
     $nodeModules = Join-Path $FrontendDir "node_modules"
     if (-not $npmCmd) {
-        Write-Warning "npm.cmd not found; skipping frontend install. Install Node.js LTS to use the 3D Studio UI."
+        throw "Node.js not found. Install it with: winget install OpenJS.NodeJS.LTS   Then open a new window and run this again."
+    } elseif ([int]((& node -p "process.versions.node.split('.')[0]")) -lt 20) {
+        throw "Node.js 20 or newer is needed. Install it with: winget install OpenJS.NodeJS.LTS   Then open a new window and run this again."
     } elseif (Test-Path $nodeModules) {
         Write-Host "== Frontend node_modules already present (skipping npm ci)"
     } elseif (Test-Path (Join-Path $FrontendDir "package-lock.json")) {
@@ -220,6 +241,16 @@ if (-not $SkipFrontend) {
             Pop-Location
         }
     }
+}
+
+# The Spirula engine: the official program, checked against its published checksum
+$env:D2M_CACHE_DIR = $CacheDir
+Write-Host "== Downloading Spirula Studio and checking this computer"
+& $VenvPy -m d2m.cli.spirula install
+if ($LASTEXITCODE -ne 0) { Write-Warning "Spirula Studio was not installed (reason above). It is tried again when first used." }
+& $VenvPy -m d2m.cli.spirula check
+if ($HasNvidia -and -not (Test-Path (Join-Path $CacheDir "native_build\bin\d2m.exe"))) {
+    Write-Host "The faster C++/CUDA engine is not built yet: see native\README.md. Until then training uses Spirula."
 }
 
 Write-Host "=== Setup complete. Run scripts\check_env.ps1 or double-click start.bat next. ==="

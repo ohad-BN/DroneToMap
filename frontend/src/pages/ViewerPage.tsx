@@ -12,6 +12,7 @@ import {
   viewerFloorPlanUrl,
   viewerReflightMapUrl,
   viewerVideoUrl,
+  getHealth,
   pickViewerPoint,
   putViewerNotes,
   getViewerCollisionGrid,
@@ -109,6 +110,7 @@ import { SimOverlay3D } from "../viewer/simOverlay3d";
 import { decodeCompressedD2mmMesh, type TsdfSurfaceMesh } from "../viewer/tsdfMeshLoader";
 import { buildGreedyVoxelMeshFromGrid, type GreedyMeshResult } from "../viewer/voxelMesher";
 import { TrajectoryController } from "../viewer/trajectory";
+import { BrowserFrameClient } from "../viewer/browserRenderer";
 import { ViewerWsClient } from "../viewer/viewerWs";
 
 const FOV_DEG = 70;
@@ -136,7 +138,12 @@ export function ViewerPage() {
   const { jobId } = useParams();
   const toast = useToast();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const wsRef = useRef<ViewerWsClient | null>(null);
+  const wsRef = useRef<ViewerWsClient | BrowserFrameClient | null>(null);
+  /** Whether this browser draws the scene, because the server has no NVIDIA card. Null until known. */
+  const [inBrowser, setInBrowser] = useState<boolean | null>(() =>
+    new URLSearchParams(window.location.search).get("render") === "browser" ? true : null
+  );
+  const [loadedPart, setLoadedPart] = useState<number | null>(null);
 
   const [job, setJob] = useState<JobRecord | null>(null);
   const [trajectory, setTrajectory] = useState<TrajectoryController | null>(null);
@@ -716,32 +723,43 @@ export function ViewerPage() {
     }
   }, [jobId, toast]);
 
+  useEffect(() => {
+    if (inBrowser !== null) return;
+    let active = true;
+    getHealth().then(
+      (h) => active && setInBrowser(h.viewer === "browser"),
+      () => active && setInBrowser(false)
+    );
+    return () => {
+      active = false;
+    };
+  }, [inBrowser]);
+
   const connectWs = useCallback(() => {
-    if (!jobId) return;
+    if (!jobId || inBrowser === null) return;
     wsRef.current?.release();
     setConflictDetail(null);
 
-    const client = new ViewerWsClient(jobId, {
+    const viewmatOf = (req: ViewerRenderRequest): Mat4 | null => {
+      if (req.viewmat) return req.viewmat;
+      if (req.t_s == null || !trajRef.current) return null;
+      return trajRef.current.poseAt(req.t_s, (req.camera_mode as "fpv" | "chase" | "overview") || "fpv").viewmat;
+    };
+    const callbacks = {
       onOpen: () => {
         setConnected(true);
         dirtyRef.current = true;
         const req = buildRequest();
         if (req) client.requestFrame(req);
       },
-      onFrame: (blob, frameMeta, renderedReq) => {
+      onFrame: (picture: ImageBitmapSource, frameMeta: ViewerFrameMeta, renderedReq?: ViewerRenderRequest | null) => {
         setMeta(frameMeta);
         setHasFirstFrame(true);
         const canvas = canvasRef.current;
         if (!canvas) return;
-        let exactViewmat: Mat4 | null = null;
-        if (renderedReq?.viewmat) {
-          exactViewmat = renderedReq.viewmat;
-        } else if (renderedReq?.t_s != null && trajRef.current) {
-          const m = (renderedReq.camera_mode as "fpv" | "chase" | "overview") || "fpv";
-          exactViewmat = trajRef.current.poseAt(renderedReq.t_s, m).viewmat;
-        }
+        const exactViewmat = renderedReq ? viewmatOf(renderedReq) : null;
 
-        void createImageBitmap(blob).then((bitmap) => {
+        void createImageBitmap(picture).then((bitmap) => {
           const ctx = canvas.getContext("2d");
           if (ctx) {
             if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
@@ -793,21 +811,23 @@ export function ViewerPage() {
           bitmap.close();
         });
       },
-      onConflict409: (detail) => {
+      onProgress: setLoadedPart,
+      onConflict409: (detail: string) => {
         setConnected(false);
         setConflictDetail(detail);
         setShowMap3D(true);
       },
-      onError: (_code, detail) => {
+      onError: (_code: number, detail: string) => {
         toast.push("error", "Viewer error", detail);
       },
       onClose: () => {
         setConnected(false);
       },
-    });
+    };
+    const client = inBrowser ? new BrowserFrameClient(jobId, viewmatOf, callbacks) : new ViewerWsClient(jobId, callbacks);
     wsRef.current = client;
     client.connect();
-  }, [jobId, buildRequest, toast]);
+  }, [jobId, inBrowser, buildRequest, toast]);
 
   useEffect(() => {
     const el = overlay3dCanvasRef.current;
@@ -1455,19 +1475,28 @@ export function ViewerPage() {
     dirtyRef.current = true;
   };
 
+  const renderView = useCallback(
+    async (req: ViewerRenderRequest) =>
+      wsRef.current instanceof BrowserFrameClient
+        ? wsRef.current.snapshot(req)
+        : (await renderViewerSnapshot(jobId ?? "", req)).blob,
+    [jobId]
+  );
+
   const handleSnapshot = async () => {
     if (!jobId) return;
     const req = buildRequest();
     if (!req) return;
     try {
-      const snap = await renderViewerSnapshot(jobId, { ...req, quality: 97 });
-      const url = URL.createObjectURL(snap.blob);
+      const local = wsRef.current instanceof BrowserFrameClient ? await wsRef.current.snapshot(req) : null;
+      const snap = local ? null : await renderViewerSnapshot(jobId, { ...req, quality: 97 });
+      const url = URL.createObjectURL(local ?? snap!.blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = `${jobId}_${foveatedMode}.jpg`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.push("success", "Snapshot saved", `${snap.gpuMs.toFixed(1)} ms GPU · ${snap.vramMb.toFixed(0)} MB VRAM`);
+      toast.push("success", "Snapshot saved", snap ? `${snap.gpuMs.toFixed(1)} ms GPU · ${snap.vramMb.toFixed(0)} MB VRAM` : undefined);
     } catch (err) {
       toast.push("error", "Snapshot failed", err instanceof Error ? err.message : String(err));
     }
@@ -1528,7 +1557,11 @@ export function ViewerPage() {
       {!hasFirstFrame && !showMap3D && (
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#0e1014]/70 text-[#cbd5e1]">
           <Loader2 className="h-7 w-7 animate-spin text-[#f2c230]" />
-          <p className="text-xs">Warming CUDA foveated renderer…</p>
+          <p className="text-xs">
+            {inBrowser
+              ? `Loading the scene into your browser…${loadedPart === null ? "" : ` ${Math.round(loadedPart * 100)}%`}`
+              : "Warming CUDA foveated renderer…"}
+          </p>
         </div>
       )}
 
@@ -1727,6 +1760,7 @@ export function ViewerPage() {
         prevFrameId={streetViewPrevId}
         nextFrameId={streetViewNextId}
         rigExtrinsics={streetViewRig}
+        renderView={renderView}
         initialYaw={viewerMode === "simulator" ? simState.yaw : freeCamRef.current.yaw}
         initialPitch={viewerMode === "simulator" ? simState.pitch : freeCamRef.current.pitch}
         onStepFrame={stepStreetViewFrame}
@@ -1768,8 +1802,9 @@ export function ViewerPage() {
         foveatedMode={foveatedMode}
         debugRing={debugRing}
         gazeFollow={gazeFollow}
-        reliability={reliability && hasReliability}
-        hasReliability={hasReliability}
+        reliability={reliability && hasReliability && !inBrowser}
+        hasReliability={hasReliability && !inBrowser}
+        browserDrawn={Boolean(inBrowser)}
         hasFloorPlan={hasFloorPlan}
         hasReflight={reflight !== null}
         videoUrl={hasVideo && jobId ? viewerVideoUrl(jobId) : null}

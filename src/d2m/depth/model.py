@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from d2m.config import default_cache_dir
 from d2m.osv.schema import load_manifest
 from d2m.vram import VRAMTracker, release_cuda_cache
 
@@ -108,7 +109,7 @@ class DepthAnythingV2Runner:
     ) -> None:
         self.model_id = MODEL_IDS.get(model_key, model_key)
         self.device = device
-        self.hf_cache_dir = hf_cache_dir or Path(r"C:\d2m_cache\hf_cache")
+        self.hf_cache_dir = hf_cache_dir or default_cache_dir() / "hf_cache"
         self._processor: Any = None
         self._model: Any = None
 

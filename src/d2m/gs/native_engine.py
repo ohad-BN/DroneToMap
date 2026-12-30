@@ -152,7 +152,7 @@ def train_native(
     """Train with the native engine. *settings* are fields of TrainConfig in native/src/train/trainer.h."""
     exe = engine_path()
     if not exe.is_file():
-        raise FileNotFoundError(f"Native engine not found at {exe}; build it with native/build.ps1.")
+        raise FileNotFoundError(f"Native engine not found at {exe}; build it with native/build.ps1 (Linux: native/build.sh).")
     if dataset.sparse_xyz is None or len(dataset.sparse_xyz) == 0:
         raise ValueError("The native engine starts from landmarks, and the pose solve has none.")
     out = Path(out_dir)

@@ -35,7 +35,7 @@ from d2m.collision.hitboxes import HitboxesFile, load_hitboxes, write_hitboxes
 from d2m.course import CourseFile, generate_course_preset, load_course, write_course
 from d2m.api.store import JobStore
 from d2m.notes import NotesFile, load_notes, write_notes
-from d2m.vram import release_cuda_cache, vram_snapshot
+from d2m.vram import release_cuda_cache, server_draws, vram_snapshot
 
 # Written by d2m.gs.reliability, floor_plan, reflight and d2m.foveated.video, which need torch.
 RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE, HOLOGRAM_POINTS_FILE = (
@@ -135,6 +135,12 @@ class ViewerSessionManager:
         return self._active_session
 
     def _pick_sync(self, job_id: str, scene_path: Path, path_json: Path | None, req: ViewerPickRequest) -> dict[str, Any] | None:
+        if self._session_factory is _default_session_factory and not server_draws():
+            if scene_path.suffix != ".ply":
+                raise ValueError("Measuring needs the scene's splat.ply.")
+            from d2m.foveated.cpu_pick import pick
+
+            return pick(scene_path, _parse_viewmat(req.viewmat), width=req.width, height=req.height, fov_deg=req.fov_deg, xy=req.xy)
         with self._lock:
             if self._is_job_gpu_busy():
                 raise GPUConflictError("GPU is currently busy running a pipeline job.")
@@ -391,7 +397,7 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         or ("course.json" in artifacts)
     )
     req_engine = job.request.engine_version if job.request is not None else None
-    engine = "d2m_v1" if req_engine == "v1" else "d2m_v2"
+    engine = {"v1": "d2m_v1", "native": "devenav", "spirula": "spirula"}.get(req_engine or "", "d2m_v2")
 
     return ViewerBundleResponse(
         job_id=job.job_id,

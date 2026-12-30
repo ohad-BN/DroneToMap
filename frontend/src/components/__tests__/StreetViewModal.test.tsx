@@ -27,6 +27,7 @@ describe("StreetViewModal (M3.5)", () => {
         distanceM={0.42}
         prevFrameId="004477"
         nextFrameId="004517"
+        renderView={vi.fn().mockRejectedValue(new Error("no renderer"))}
         initialYaw={0}
         initialPitch={0}
         onStepFrame={onStep}

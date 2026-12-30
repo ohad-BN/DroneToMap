@@ -14,7 +14,8 @@ import {
   Zap,
 } from "lucide-react";
 import { ApiError, createJob, getTiers, listJobs } from "../api/client";
-import type { EngineVersion, JobRecord, RepairBackend, TierId, TierSpec } from "../api/types";
+import type { EnginesInfo, EngineVersion, JobRecord, RepairBackend, SpirulaQuality, TierId, TierSpec } from "../api/types";
+import { EnginePicker, SPIRULA_LEVELS, spirulaEtaS } from "./EnginePicker";
 import { useToast } from "./ToastProvider";
 
 const DEFAULT_TIERS: TierSpec[] = [
@@ -146,10 +147,14 @@ function nativeSeconds({ iters, durS, workRes, maxGs }: NativeRun) {
   };
 }
 
-/** How many times slower this computer was than the formula in its last finished job of the C++ engine; null without one. */
-export function measuredSlowdown(jobs: JobRecord[]): { train: number; rest: number } | null {
+/** How many times slower this computer was than expected in its last finished job of an engine; null without one. */
+export function measuredSlowdown(
+  jobs: JobRecord[],
+  engine: "native" | "spirula" = "native",
+  levels?: EnginesInfo["spirula"]["levels"]
+): { train: number; rest: number } | null {
   const done = jobs
-    .filter((j) => j.status === "completed" && !j.mock_mode && j.request?.engine_version === "native" && j.started_ts && j.finished_ts)
+    .filter((j) => j.status === "completed" && !j.mock_mode && j.request?.engine_version === engine && j.started_ts && j.finished_ts)
     .sort((a, b) => (b.finished_ts ?? 0) - (a.finished_ts ?? 0));
   for (const { request, stages, started_ts, finished_ts } of done) {
     const trainS = stages.find((s) => s.name === "train" && s.status === "completed")?.elapsed_s ?? 0;
@@ -158,6 +163,11 @@ export function measuredSlowdown(jobs: JobRecord[]): { train: number; rest: numb
     const restS = (finished_ts ?? 0) - (started_ts ?? 0) - trainS;
     if (trainS > 0 && restS > 0 && durS > 0 && iters && work_res && max_gaussians) {
       const expected = nativeSeconds({ iters, durS, workRes: work_res, maxGs: max_gaussians });
+      if (engine === "spirula") {
+        const level = levels?.[request?.spirula_quality ?? "best"];
+        if (!level) continue;
+        expected.train = level.train_s;
+      }
       return { train: trainS / expected.train, rest: restS / expected.rest };
     }
   }
@@ -248,14 +258,20 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const [nativeRes, setNativeRes] = useState(1024);
   const [nativeIters, setNativeIters] = useState<number | null>(null); // null: the recipe for this flight length
   const [nativeMaxGs, setNativeMaxGs] = useState<number | null>(null);
+  const [engines, setEngines] = useState<EnginesInfo | null>(null);
+  const [spirulaQuality, setSpirulaQuality] = useState<SpirulaQuality>("best");
+  const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [indoor, setIndoor] = useState(false);
   const [highDetail, setHighDetail] = useState(false);
   const isNative = engineVersion === "native";
+  const isSpirula = engineVersion === "spirula";
   const [mockMode, setMockMode] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [slowdown, setSlowdown] = useState<{ train: number; rest: number } | null>(null);
+  const slowdown = useMemo(() => measuredSlowdown(jobs), [jobs]);
+  const levels = engines?.spirula.levels;
+  const spirulaSlowdown = useMemo(() => measuredSlowdown(jobs, "spirula", levels), [jobs, levels]);
 
   const applyTier = (spec: TierSpec, durS = Math.max(1, sliceEnd - sliceStart)) => {
     setSelectedTierId(spec.id);
@@ -288,7 +304,13 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         setNativeReady(res.native_engine_ready ?? null);
         // The C++ engine needs so little memory that its measured recipe fits every supported GPU.
         const recommended = res.native_engine_ready ? "standard" : res.recommended_tier;
-        if (res.native_engine_ready) setEngineVersion("native");
+        setEngines(res.engines ?? null);
+        const canNative = res.engines ? res.engines.native.available : res.native_engine_ready;
+        const canSpirula = res.engines && res.engines.spirula.level !== "unsupported";
+        // Without an NVIDIA card nothing else can run, so a refusal is shown for Spirula too.
+        if (canNative) setEngineVersion("native");
+        else if (canSpirula || res.engines?.nvidia === false) setEngineVersion("spirula");
+        if (res.engines?.spirula.level === "slow") setSpirulaQuality("fast");
         setRecommendedTier(recommended);
         const recSpec = nextTiers.find((t) => t.id === recommended) ?? nextTiers[0];
         if (recSpec) applyTier(recSpec, 25);
@@ -297,7 +319,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
         // Keep built-in defaults if /api/tiers is temporarily unavailable
       });
     void listJobs(ctrl.signal)
-      .then((jobs) => active && setSlowdown(measuredSlowdown(jobs)))
+      .then((jobs) => active && setJobs(jobs))
       .catch(() => {
         // The estimate is then the one of the reference computer
       });
@@ -341,14 +363,22 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     [activeTier, sliceDurationS, effectiveRes]
   );
   const nvmeFallback = availRamMb > 0 && estRamMb > 0.25 * availRamMb;
+  const nativeEta = nativeEtaS(
+    { iters: native.iters, durS: Math.max(1, sliceDurationS), workRes: nativeRes, maxGs: native.maxGs },
+    slowdown
+  );
+  const restS = nativeSeconds({ iters: 0, durS: Math.max(1, sliceDurationS), workRes: 1024, maxGs: 0 }).rest;
+  const spirulaEta = (q: SpirulaQuality) =>
+    spirulaEtaS(levels?.[q], restS * (spirulaSlowdown ?? slowdown ?? { rest: 2 }).rest, spirulaSlowdown?.train ?? 1);
+  const cannotTrain = isSpirula && engines?.spirula.level === "unsupported";
   const activeEtaS = useMemo(
     () =>
       mockMode
         ? 1
         : isNative
-          ? nativeEtaS({ iters: native.iters, durS: Math.max(1, sliceDurationS), workRes: effectiveRes, maxGs: native.maxGs }, slowdown)
+          ? nativeEta
           : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, native.iters, native.maxGs, slowdown]
+    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, nativeEta]
   );
 
   const applyClassHeroWindow = () => {
@@ -366,6 +396,23 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
     setSubmitError(null);
     const isUp = activeTier.id === "ultra_plus";
     try {
+      if (isSpirula) {
+        const job = await createJob({
+          dataset_name: datasetName,
+          slice_start_s: sliceStart,
+          slice_end_s: sliceEnd,
+          camera_mode: "single_lens",
+          engine_version: "spirula",
+          spirula_quality: spirulaQuality,
+          indoor,
+          repair_blindspots: false,
+          repair_backend: "none",
+          mock_mode: mockMode,
+        });
+        toast.push("success", "Job queued", `${job.job_id} (Spirula, ${SPIRULA_LEVELS[spirulaQuality]}) for ${datasetName}`);
+        onCreated(job);
+        return;
+      }
       if (isNative) {
         // Steps and splat limit are left to the server's recipe unless someone typed their own.
         const job = await createJob({
@@ -450,7 +497,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Unstitched Single-Lens Pipeline ({isNative ? "C++/CUDA engine" : engineVersion === "v2" ? "V2 MCMC+Skybox+Bilagrid" : "V1 Legacy"})
+                  Launch Unstitched Single-Lens Pipeline ({isSpirula ? "Spirula engine" : isNative ? "C++/CUDA engine" : engineVersion === "v2" ? "V2 MCMC+Skybox+Bilagrid" : "V1 Legacy"})
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -467,6 +514,21 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             </div>
 
             <div className="mt-5 space-y-5">
+              {engines && (
+                <EnginePicker
+                  engines={engines}
+                  engine={engineVersion}
+                  onEngine={setEngineVersion}
+                  nativeEtaS={nativeEta}
+                  quality={spirulaQuality}
+                  onQuality={setSpirulaQuality}
+                  etaOf={spirulaEta}
+                  learned={spirulaSlowdown !== null}
+                  indoor={indoor}
+                  onIndoor={setIndoor}
+                />
+              )}
+
               {/* The C++ engine has one recipe, so there is nothing to choose between */}
               {isNative && (
                 <div
@@ -515,7 +577,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
               )}
 
               {/* Hardware-Aware Tier Presets (Python engines) */}
-              {!isNative && (
+              {!isNative && !isSpirula && (
               <div>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#9aa0a8]">Hardware-Aware Preset</p>
@@ -588,7 +650,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
               </div>
               )}
 
-              {nativeReady === false && (
+              {nativeReady === false && !isSpirula && (
                 <p role="alert" className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                   The C++ engine is not built on this computer, so this job will use the slower, blurrier Python engine. Run{" "}
                   <code>native\build.ps1</code> and reopen this window.
@@ -596,14 +658,14 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
               )}
 
               {/* RAM / NVMe Preflight Bar */}
-              {isNative ? (
+              {isNative || isSpirula ? (
                 <div
                   data-testid="preflight-bar"
                   className="flex items-center gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/8 px-3.5 py-2.5 text-xs text-emerald-200"
                 >
                   <HardDrive className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
                   <span className="mono-num">
-                    {`Up to ${nativeDiskGb(Math.max(1, sliceDurationS), nativeRes).toFixed(0)} GB of temporary disk`}
+                    {`Up to ${nativeDiskGb(Math.max(1, sliceDurationS), isSpirula ? 1024 : nativeRes).toFixed(0)} GB of temporary disk`}
                     {nvmeFreeGb > 0 ? ` / ${nvmeFreeGb.toFixed(0)} GB free` : ""}
                   </span>
                 </div>
@@ -643,6 +705,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   <button
                     type="button"
                     onClick={applyClassHeroWindow}
+                    hidden={isSpirula}
                     className="inline-flex items-center gap-1 rounded-full border border-[#f2c230]/40 bg-[#f2c230]/10 px-2.5 py-1 text-[10px] font-semibold text-[#f2c230] transition hover:bg-[#f2c230]/20"
                   >
                     <Sparkles className="h-3 w-3" />
@@ -713,7 +776,8 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                 </button>
               </div>
 
-              {/* Collapsible Advanced */}
+              {/* Collapsible Advanced: Spirula has nothing here, its levels are its own presets */}
+              {!isSpirula && (
               <div className="rounded-xl border border-white/[0.08] bg-white/[0.02]">
                 <button
                   type="button"
@@ -838,6 +902,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   )}
                 </AnimatePresence>
               </div>
+              )}
 
               {submitError && (
                 <p className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
@@ -855,7 +920,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                 </button>
                 <button
                   type="submit"
-                  disabled={Boolean(sliceError) || submitting}
+                  disabled={Boolean(sliceError) || submitting || (cannotTrain && !mockMode)}
                   className="accent-ring inline-flex items-center gap-2 rounded-xl bg-[#f2c230] px-5 py-2 text-sm font-semibold text-[#14120c] transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Rocket className="h-4 w-4" />
