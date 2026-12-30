@@ -8,12 +8,11 @@ import numpy as np
 import pytest
 import torch
 
-from conftest import DLL
+from conftest import EXE
 from rendering import gsplat_render
 
 from d2m.gs.rasterizer import masked_photometric_loss
 
-EXE = DLL.with_name("d2m.exe")
 SIZE = 128
 
 

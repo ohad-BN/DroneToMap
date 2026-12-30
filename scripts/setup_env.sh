@@ -57,12 +57,21 @@ vulkan_ok() { [ "$OS" = Darwin ] || PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/
 # Spirula Studio is one program with its window, so it needs the OpenGL library even when no window opens
 opengl_ok() { [ "$OS" = Darwin ] || PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep libOpenGL.so.0 >/dev/null; }
 
+NVIDIA=no
+if [ "$OS" = Linux ] && [ "$ARCH" = x86_64 ] && nvidia-smi -L >/dev/null 2>&1; then NVIDIA=yes; fi
+# Compiling for the NVIDIA card: our engine, and gsplat on its first use
+compiler_ok() {
+  [ "$NVIDIA" = no ] || { command -v g++ && command -v cmake &&
+    "$(find_python)" -c 'import os, sys, sysconfig; sys.exit(not os.path.exists(sysconfig.get_path("include") + "/Python.h"))'; } >/dev/null 2>&1
+}
+
 missing=()
 find_python >/dev/null || missing+=("Python 3.10, 3.11 or 3.12")
 command -v curl >/dev/null 2>&1 || missing+=("curl")
 { command -v ffmpeg && command -v ffprobe; } >/dev/null 2>&1 || missing+=("ffmpeg")
 vulkan_ok || missing+=("the Vulkan library")
 opengl_ok || missing+=("the OpenGL library")
+compiler_ok || missing+=("a C++ compiler, CMake and the Python headers (for the NVIDIA card)")
 if [ ${#missing[@]} -gt 0 ]; then
   say "Missing programs:"
   printf '   - %s\n' "${missing[@]}"
@@ -72,8 +81,10 @@ if [ ${#missing[@]} -gt 0 ]; then
     command="brew install python@3.12 ffmpeg"
   elif command -v apt-get >/dev/null 2>&1; then
     command="sudo apt-get update && sudo apt-get install -y python3 python3-venv curl ffmpeg libvulkan1 mesa-vulkan-drivers libopengl0"
+    [ "$NVIDIA" = no ] || command="$command g++ cmake python3-dev"
   elif command -v dnf >/dev/null 2>&1; then
     command="sudo dnf install -y python3.12 curl ffmpeg-free vulkan-loader mesa-vulkan-drivers libglvnd-opengl"
+    [ "$NVIDIA" = no ] || command="$command gcc-c++ cmake python3.12-devel"
   elif command -v pacman >/dev/null 2>&1; then
     stop "install them with pacman, then run this again."
   fi
@@ -99,8 +110,6 @@ if [ ! -x "$PY" ]; then
 fi
 "$PY" -m pip install --quiet --upgrade pip wheel "setuptools>=68"
 
-NVIDIA=no
-if [ "$OS" = Linux ] && [ "$ARCH" = x86_64 ] && nvidia-smi -L >/dev/null 2>&1; then NVIDIA=yes; fi
 if [ "$NVIDIA" = yes ]; then want=cuda; elif [ "$OS" = Linux ]; then want=cpu; else want=any; fi
 have="$("$PY" -c 'import torch; print("cuda" if torch.version.cuda else "cpu")' 2>/dev/null || true)"
 if [ -z "$have" ] || { [ "$want" != any ] && [ "$have" != "$want" ]; }; then

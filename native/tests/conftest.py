@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 import torch
 
-DLL = Path(os.environ.get("D2M_NATIVE_BUILD", r"C:\d2m_cache\native_build")) / "bin" / "d2m_native.dll"
+from d2m.gs.native_paths import engine_path
+
+EXE = engine_path()
+DLL = EXE.with_name("d2m_native.dll") if os.name == "nt" else EXE.parent.parent / "libd2m_native.so"
 
 
 class Native:
@@ -48,5 +51,5 @@ def native() -> Native:
     if not torch.cuda.is_available():
         pytest.skip("CUDA required")
     if not DLL.is_file():
-        pytest.skip(f"{DLL} not built; run native/build.ps1")
+        pytest.skip(f"{DLL} not built; run native/build.ps1 or native/build.sh")
     return Native(DLL)
