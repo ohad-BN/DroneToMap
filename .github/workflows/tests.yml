@@ -3,7 +3,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, devenav, devohad, unified-engine]
+    branches: [main, demo, features, unified-engine]
   pull_request:
   workflow_dispatch:
 
