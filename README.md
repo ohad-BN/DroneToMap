@@ -53,7 +53,7 @@ flowchart LR
 |---|:---:|:---:|:---:|
 | Windows 10 or 11, NVIDIA card | Yes | Yes | Yes |
 | Windows 10 or 11, AMD or Intel graphics | No | Yes | Yes |
-| Linux, NVIDIA card | Not tested yet | Yes | Yes |
+| Linux, NVIDIA card | Yes | Yes | Yes |
 | Linux, AMD or Intel graphics | No | Yes | Yes |
 | Mac with an Apple chip (M1 or newer), macOS 13 or newer | No | Yes | Yes |
 | Mac with an Intel processor | No | No | No |
@@ -61,7 +61,8 @@ flowchart LR
 
 Spirula's Linux version is built on Ubuntu 24.04; older systems may lack libraries it needs. Every computer trains by itself:
 nothing is sent to a server. Complete trainings have been run on Windows so far; on Linux and Mac, automatic tests
-check the installation, the camera solving code and the website, but not yet a training on a real graphics card.
+check the installation, the camera solving code and the website, but not yet a full training on a real graphics card.
+Our engine's own tests also pass on Linux with an NVIDIA card (Ubuntu 24.04 inside Windows).
 
 ### Minimum requirements
 
