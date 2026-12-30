@@ -9,11 +9,21 @@
  */
 
 import * as THREE from "three";
-import type { CourseGate } from "../api/types";
+import type { CourseGate, HitboxItem } from "../api/types";
 import type { Mat4, Vec3 } from "./cameraMath";
 import type { CollisionWorld } from "./collisionWorld";
+import {
+  createCreaseEdgeMaterial,
+  createHitboxFillMaterial,
+  updateHitboxUniforms,
+  type HitboxRenderStyle,
+  type HitboxScope,
+  type HitboxSemanticKind,
+  type HitboxVisibility,
+} from "./hitboxShaders";
 import type { GhostPose } from "./raceManager";
 import type { RacingSplinePoint } from "./racingLine";
+import type { GreedyMeshResult, VoxelMeshGroupBuffers } from "./voxelMesher";
 
 const MAX_OCCLUDER_INSTANCES = 4500;
 
@@ -292,6 +302,15 @@ export class SimOverlay3D {
   private readonly hitboxGroup = new THREE.Group();
   private lastOccluderPos: Vec3 = [1e9, 1e9, 1e9];
 
+  // M4.3 Polygonic physical hitbox & wall mesh layers
+  private readonly hitboxVisualGroup = new THREE.Group();
+  private readonly hitboxWallsGroup = new THREE.Group();
+  private readonly hitboxFloorCeilGroup = new THREE.Group();
+  private readonly hitboxBoxesGroup = new THREE.Group();
+  private hitboxFillEntries: Array<{ kind: HitboxSemanticKind; mat: THREE.ShaderMaterial; mesh: THREE.Mesh }> = [];
+  private hitboxEdgeEntries: Array<{ kind: HitboxSemanticKind; mat: THREE.LineBasicMaterial; lines: THREE.LineSegments }> = [];
+  private hitboxDisposables: Array<{ dispose: () => void }> = [];
+
   private readonly gatesGroup = new THREE.Group();
   private readonly animGroup = new THREE.Group();
   private readonly racingGroup = new THREE.Group();
@@ -354,11 +373,21 @@ export class SimOverlay3D {
     this.scene.add(this.voxelMesh);
 
     this.hitboxGroup.renderOrder = 0;
+    this.hitboxVisualGroup.renderOrder = 1;
+    this.hitboxVisualGroup.visible = false;
+    this.hitboxVisualGroup.add(this.hitboxWallsGroup, this.hitboxFloorCeilGroup, this.hitboxBoxesGroup);
     this.gatesGroup.renderOrder = 1;
     this.animGroup.renderOrder = 1;
     this.racingGroup.renderOrder = 1;
     this.reticleGroup.renderOrder = 1;
-    this.scene.add(this.hitboxGroup, this.gatesGroup, this.animGroup, this.racingGroup, this.reticleGroup);
+    this.scene.add(
+      this.hitboxGroup,
+      this.hitboxVisualGroup,
+      this.gatesGroup,
+      this.animGroup,
+      this.racingGroup,
+      this.reticleGroup
+    );
 
     this.chevronGeo = createChevronGeometry(0.68, 0.52, 0.16);
     this.avata = buildAvataDroneMesh();
@@ -704,11 +733,125 @@ export class SimOverlay3D {
     }
   }
 
+  private clearHitboxVisuals(): void {
+    this.hitboxWallsGroup.clear();
+    this.hitboxFloorCeilGroup.clear();
+    this.hitboxBoxesGroup.clear();
+    for (const d of this.hitboxDisposables) d.dispose();
+    this.hitboxDisposables = [];
+    this.hitboxFillEntries = [];
+    this.hitboxEdgeEntries = [];
+  }
+
+  public setHitboxGeometry(meshResult: GreedyMeshResult | null, boxes: HitboxItem[]): void {
+    this.clearHitboxVisuals();
+
+    const addVoxelGroup = (
+      buffers: VoxelMeshGroupBuffers,
+      kind: HitboxSemanticKind,
+      parent: THREE.Group
+    ) => {
+      if (buffers.triCount <= 0) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
+      geo.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
+      geo.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
+
+      const fillMat = createHitboxFillMaterial(kind, "xray");
+      const mesh = new THREE.Mesh(geo, fillMat);
+      mesh.renderOrder = 1;
+      parent.add(mesh);
+
+      const edgeGeo = new THREE.EdgesGeometry(geo, 30);
+      const edgeMat = createCreaseEdgeMaterial(kind, kind === "wall" ? 0.72 : 0.35);
+      const lines = new THREE.LineSegments(edgeGeo, edgeMat);
+      lines.renderOrder = 2;
+      parent.add(lines);
+
+      this.hitboxFillEntries.push({ kind, mat: fillMat, mesh });
+      this.hitboxEdgeEntries.push({ kind, mat: edgeMat, lines });
+      this.hitboxDisposables.push(geo, fillMat, edgeGeo, edgeMat);
+    };
+
+    if (meshResult) {
+      addVoxelGroup(meshResult.walls, "wall", this.hitboxWallsGroup);
+      addVoxelGroup(meshResult.floor, "floor", this.hitboxFloorCeilGroup);
+      addVoxelGroup(meshResult.ceiling, "ceiling", this.hitboxFloorCeilGroup);
+    }
+
+    for (const b of boxes) {
+      const kind: HitboxSemanticKind =
+        b.kind === "nofly" ? "nofly" : b.kind === "building" ? "building" : "obstacle";
+      const boxGeo = new THREE.BoxGeometry(b.size[0], b.size[2], b.size[1]);
+      const fillMat = createHitboxFillMaterial(kind, "xray");
+      const edgeGeo = new THREE.EdgesGeometry(boxGeo, 25);
+      const edgeMat = createCreaseEdgeMaterial(kind, 0.92);
+
+      const holder = new THREE.Group();
+      holder.position.copy(enuToThree(b.center));
+      if (b.type === "obb" && b.quat_wxyz) {
+        const [w, x, y, z] = b.quat_wxyz;
+        // Convert ENU quaternion (x, y, z) -> Three.js Y-up (x, z, -y)
+        holder.quaternion.set(x, z, -y, w).normalize();
+      }
+      const mesh = new THREE.Mesh(boxGeo, fillMat);
+      mesh.renderOrder = 1;
+      const lines = new THREE.LineSegments(edgeGeo, edgeMat);
+      lines.renderOrder = 2;
+      holder.add(mesh, lines);
+      this.hitboxBoxesGroup.add(holder);
+
+      this.hitboxFillEntries.push({ kind, mat: fillMat, mesh });
+      this.hitboxEdgeEntries.push({ kind, mat: edgeMat, lines });
+      this.hitboxDisposables.push(boxGeo, fillMat, edgeGeo, edgeMat);
+    }
+  }
+
+  public updateHitboxState(
+    visible: boolean,
+    visibility: HitboxVisibility,
+    style: HitboxRenderStyle,
+    scope: HitboxScope,
+    dronePosEnu: Vec3,
+    nowS: number
+  ): void {
+    this.hitboxVisualGroup.visible = visible;
+    if (!visible) return;
+    this.hitboxWallsGroup.visible = visibility.walls;
+    this.hitboxFloorCeilGroup.visible = visibility.floorCeil;
+    this.hitboxBoxesGroup.visible = visibility.boxes;
+
+    const dronePosThree = enuToThree(dronePosEnu);
+    const useBubbleFade = scope === "local";
+    for (const entry of this.hitboxFillEntries) {
+      entry.mesh.visible = style !== "edges";
+      updateHitboxUniforms(entry.mat, entry.kind, {
+        dronePosThree,
+        useBubbleFade,
+        style,
+        nowS,
+      });
+    }
+  }
+
+  public triggerHitRipple(pointEnu: Vec3, severity: "touch" | "crash", nowS: number): void {
+    const hitPosThree = enuToThree(pointEnu);
+    const hitColorHex = severity === "crash" ? 0xfb7185 : 0xfbbf24;
+    for (const entry of this.hitboxFillEntries) {
+      updateHitboxUniforms(entry.mat, entry.kind, {
+        hitPosThree,
+        hitTimeS: nowS,
+        hitColorHex,
+      });
+    }
+  }
+
   public render(): void {
     this.renderer.render(this.scene, this.camera);
   }
 
   public dispose(): void {
+    this.clearHitboxVisuals();
     this.occluderGeo.dispose();
     this.occluderMat.dispose();
     this.chevronGeo.dispose();

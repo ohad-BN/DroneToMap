@@ -44,6 +44,7 @@ import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
 import { FlightMap3D } from "../components/FlightMap3D";
 import { FloorPlanModal } from "../components/FloorPlanModal";
+import { HitboxLegend } from "../components/HitboxLegend";
 import { NotesPanel } from "../components/NotesPanel";
 import { ReflightPanel } from "../components/ReflightPanel";
 import { SceneMinimap } from "../components/SceneMinimap";
@@ -68,7 +69,7 @@ import {
   type Mat4,
   type Vec3,
 } from "../viewer/cameraMath";
-import { CollisionWorld, type DebugWireBox, type SixDirProbes } from "../viewer/collisionWorld";
+import { CollisionWorld, type SixDirProbes } from "../viewer/collisionWorld";
 import {
   computePlacementAhead,
   createEmptyCustomCourse,
@@ -79,6 +80,12 @@ import {
 } from "../viewer/courseBuilder";
 import { CourseEngine, type CourseProgress } from "../viewer/courseEngine";
 import { CrashTracker, type CrashSnapshot } from "../viewer/crashTracker";
+import {
+  DEFAULT_HITBOX_VISIBILITY,
+  type HitboxRenderStyle,
+  type HitboxScope,
+  type HitboxVisibility,
+} from "../viewer/hitboxShaders";
 import {
   createSimState,
   FlightPhysicsEngine,
@@ -95,6 +102,7 @@ import { RaceManager, type RaceSnapshot } from "../viewer/raceManager";
 import { sampleRacingSpline, type RacingSplinePoint } from "../viewer/racingLine";
 import { computeSceneBounds, type SceneBounds } from "../viewer/sceneBounds";
 import { SimOverlay3D } from "../viewer/simOverlay3d";
+import { buildGreedyVoxelMeshFromGrid, type GreedyMeshResult } from "../viewer/voxelMesher";
 import { TrajectoryController } from "../viewer/trajectory";
 import { ViewerWsClient } from "../viewer/viewerWs";
 
@@ -192,8 +200,16 @@ export function ViewerPage() {
     axes: [0, 0, 0, 0],
   });
   const [showHitboxes, setShowHitboxes] = useState(false);
+  const [hitboxVisibility, setHitboxVisibility] = useState<HitboxVisibility>(
+    DEFAULT_HITBOX_VISIBILITY
+  );
+  const [hitboxStyle, setHitboxStyle] = useState<HitboxRenderStyle>("xray");
+  const [hitboxScope, setHitboxScope] = useState<HitboxScope>("local");
+  const [hitboxMeshStats, setHitboxMeshStats] = useState<{
+    mergedTris: number;
+    reductionPct: number;
+  } | null>(null);
   const [collisionStatus, setCollisionStatus] = useState("Loading...");
-  const [debugBoxes, setDebugBoxes] = useState<DebugWireBox[] | undefined>(undefined);
   const [hitFlash, setHitFlash] = useState<"none" | "touch" | "crash">("none");
   const [crashSnapshot, setCrashSnapshot] = useState<CrashSnapshot>(() =>
     new CrashTracker().getSnapshot()
@@ -242,6 +258,11 @@ export function ViewerPage() {
   const courseDataRef = useRef<CourseFile | null>(null);
   const courseActiveRef = useRef(false);
   const showHitboxesRef = useRef(false);
+  const hitboxVisibilityRef = useRef<HitboxVisibility>(DEFAULT_HITBOX_VISIBILITY);
+  const hitboxStyleRef = useRef<HitboxRenderStyle>("xray");
+  const hitboxScopeRef = useRef<HitboxScope>("local");
+  const greedyMeshRef = useRef<GreedyMeshResult | null>(null);
+  const meshBuiltVersionRef = useRef<number>(-1);
   const crashTrackerRef = useRef<CrashTracker>(new CrashTracker());
   const hitFlashTimerRef = useRef<number | null>(null);
   const overlay3dCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -270,6 +291,9 @@ export function ViewerPage() {
   viewerModeRef.current = viewerMode;
   simCamViewRef.current = simCameraView;
   showHitboxesRef.current = showHitboxes;
+  hitboxVisibilityRef.current = hitboxVisibility;
+  hitboxStyleRef.current = hitboxStyle;
+  hitboxScopeRef.current = hitboxScope;
   streetViewOpenRef.current = streetViewOpen;
   courseDataRef.current = courseData;
   courseActiveRef.current = courseActive;
@@ -437,6 +461,9 @@ export function ViewerPage() {
     breadcrumbsRef.current = [];
     setBreadcrumbs([]);
     setFloorPlanMeta(null);
+    meshBuiltVersionRef.current = -1;
+    greedyMeshRef.current = null;
+    setHitboxMeshStats(null);
     let active = true;
     setLoading(true);
     setLoadError(null);
@@ -695,6 +722,14 @@ export function ViewerPage() {
               if (viewerModeRef.current === "simulator") {
                 const st = simEngineRef.current.getState();
                 ov.updateOccluders(collisionWorldRef.current, st.pos);
+                ov.updateHitboxState(
+                  showHitboxesRef.current,
+                  hitboxVisibilityRef.current,
+                  hitboxStyleRef.current,
+                  hitboxScopeRef.current,
+                  st.pos,
+                  performance.now() * 0.001
+                );
                 const cActive = courseActiveRef.current;
                 ov.updateGates(
                   cActive ? courseDataRef.current?.gates : undefined,
@@ -744,6 +779,12 @@ export function ViewerPage() {
     try {
       const ov = new SimOverlay3D(el);
       overlay3dRef.current = ov;
+      if (greedyMeshRef.current || collisionWorldRef.current?.boxes.length) {
+        ov.setHitboxGeometry(
+          greedyMeshRef.current,
+          collisionWorldRef.current?.boxes ?? []
+        );
+      }
       return () => {
         ov.dispose();
         overlay3dRef.current = null;
@@ -752,6 +793,73 @@ export function ViewerPage() {
       return;
     }
   }, [trajectory]);
+
+  // M4.3: Lazily build greedy polygonal wall mesh off-main-thread when hitboxes are toggled on
+  useEffect(() => {
+    const cw = collisionWorldRef.current;
+    if (!showHitboxes || !cw) return;
+    if (meshBuiltVersionRef.current === collisionVersion) {
+      overlay3dRef.current?.setHitboxGeometry(greedyMeshRef.current, cw.boxes);
+      return;
+    }
+    meshBuiltVersionRef.current = collisionVersion;
+    const rawGrid = cw.getRawGrid();
+    if (rawGrid.length === 0 || cw.solidVoxelsCount === 0) {
+      greedyMeshRef.current = null;
+      setHitboxMeshStats(null);
+      overlay3dRef.current?.setHitboxGeometry(null, cw.boxes);
+      return;
+    }
+
+    let cancelled = false;
+    const input = {
+      grid: rawGrid,
+      dims: cw.dims,
+      origin: cw.origin,
+      voxelM: cw.voxelM,
+    };
+
+    const applyMesh = (res: GreedyMeshResult) => {
+      if (cancelled) return;
+      greedyMeshRef.current = res;
+      setHitboxMeshStats({
+        mergedTris: res.mergedTris,
+        reductionPct: res.reductionPct,
+      });
+      overlay3dRef.current?.setHitboxGeometry(res, cw.boxes);
+      dirtyRef.current = true;
+    };
+
+    try {
+      const worker = new Worker(
+        new URL("../viewer/voxelMesher.worker.ts", import.meta.url),
+        { type: "module" }
+      );
+      worker.onmessage = (ev: MessageEvent<GreedyMeshResult>) => {
+        applyMesh(ev.data);
+        worker.terminate();
+      };
+      worker.onerror = () => {
+        worker.terminate();
+        applyMesh(buildGreedyVoxelMeshFromGrid(input));
+      };
+      worker.postMessage(input);
+      return () => {
+        cancelled = true;
+        worker.terminate();
+      };
+    } catch {
+      applyMesh(buildGreedyVoxelMeshFromGrid(input));
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [showHitboxes, collisionVersion]);
+
+  // Keep overlay dirty when hitbox visual controls change
+  useEffect(() => {
+    dirtyRef.current = true;
+  }, [showHitboxes, hitboxVisibility, hitboxStyle, hitboxScope]);
 
   useEffect(() => {
     if (!trajectory || !jobId) return;
@@ -924,6 +1032,15 @@ export function ViewerPage() {
           const hasHardCrash =
             crashTick.openedEvents.some((e) => e.severity === "crash") ||
             crashTick.upgradedEvents.some((e) => e.severity === "crash");
+          const rippleEv =
+            crashTick.upgradedEvents[0] ?? crashTick.openedEvents[0];
+          if (rippleEv) {
+            overlay3dRef.current?.triggerHitRipple(
+              rippleEv.pointEnu,
+              hasHardCrash ? "crash" : "touch",
+              nowMs * 0.001
+            );
+          }
           if (hasHardCrash) {
             inputMgrRef.current.rumble(0.85, 160);
             setHitFlash("crash");
@@ -974,11 +1091,6 @@ export function ViewerPage() {
           setRaceSnap(nextRace);
           setCrashSnapshot(crashTick.snapshot);
           setSimProbes(cw ? cw.probeSixDirections(nextSt.pos, nextSt.yaw, 12.0) : null);
-          if (showHitboxesRef.current && cw) {
-            setDebugBoxes(cw.sampleNearbyWireframeBoxes(nextSt.pos, 8.0, 160));
-          } else {
-            setDebugBoxes(undefined);
-          }
         }
       } else {
         if (playingRef.current) {
@@ -1399,7 +1511,7 @@ export function ViewerPage() {
         <MeasureOverlay points={measurePoints} viewmat={activeViewmat} {...alignedRenderSize(resPreset)} fovDeg={FOV_DEG} />
       )}
 
-      {/* Projected 2D path.json route line & debug hitbox wireframe overlay */}
+      {/* Projected 2D path.json route line (M4.3 replaces 2D wire cubes with WebGL2 polygonal walls) */}
       {!showMap3D && (
         <RouteOverlayCanvas
           visible={showRoute && !(viewerMode === "simulator" && courseActive && !builderMode)}
@@ -1408,9 +1520,21 @@ export function ViewerPage() {
           tS={tS}
           fovDeg={FOV_DEG}
           showDroneMarker={cameraMode !== "fpv"}
-          debugBoxes={viewerMode === "simulator" && showHitboxes ? debugBoxes : undefined}
         />
       )}
+
+      {/* M4.3 Polygonic Hitbox Legend & Style Controls */}
+      <HitboxLegend
+        visible={viewerMode === "simulator" && showHitboxes && !showMap3D}
+        visibility={hitboxVisibility}
+        style={hitboxStyle}
+        scope={hitboxScope}
+        mergedTris={hitboxMeshStats?.mergedTris ?? null}
+        reductionPct={hitboxMeshStats?.reductionPct ?? null}
+        onVisibilityChange={setHitboxVisibility}
+        onStyleChange={setHitboxStyle}
+        onScopeChange={setHitboxScope}
+      />
 
       {viewerMode === "simulator" && !showMap3D && (
         <FlightHud

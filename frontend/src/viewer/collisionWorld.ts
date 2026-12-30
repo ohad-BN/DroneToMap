@@ -194,6 +194,10 @@ export class CollisionWorld {
     return this.grid[(i * ny + j) * nz + k] === 1;
   }
 
+  public getRawGrid(): Uint8Array {
+    return this.grid;
+  }
+
   public isPointSolid(p: Vec3): boolean {
     if (this.grid.length > 0) {
       const i = Math.floor((p[0] - this.origin[0]) / this.voxelM);
