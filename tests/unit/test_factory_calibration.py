@@ -111,8 +111,8 @@ def test_schemas_accept_old_and_new_payloads() -> None:
 
 
 def test_crops_sample_the_factory_model(tmp_path) -> None:
-    pytest.importorskip("gsplat")
     """Paint raw frames as a smooth function of the true ray; every crop pixel must return its own ray's colour."""
+    pytest.importorskip("gsplat")
     import json
 
     import cv2
