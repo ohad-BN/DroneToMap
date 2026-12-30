@@ -26,7 +26,7 @@ from d2m.api.tiers import (
     resolve_ultra_plus_params,
     should_use_nvme_cache,
 )
-from d2m.vram import vram_snapshot
+from d2m.vram import server_draws
 
 DEFAULT_MIN_FREE_DISK_GB = 2.0
 DEFAULT_WARN_FREE_DISK_GB = 15.0
@@ -1170,7 +1170,7 @@ class JobOrchestrator:
             self._plan_reflight,  # uses the grid, the reliability map and the floor plan
             self._make_video,
         )
-        if not vram_snapshot()["cuda_available"]:
+        if not server_draws():
             steps = (self._build_collision_grid,)
             self.store.append_log(
                 job.job_id, "[extras] Haze removal, the reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped."

@@ -96,7 +96,8 @@ def _option(cmd: list[str], name: str) -> str:
 
 def _nvidia(monkeypatch, present: bool) -> None:
     """The same answer on every computer the tests run on."""
-    for module in ("d2m.api.routes_jobs", "d2m.api.worker", "d2m.api.tiers"):
+    monkeypatch.setattr("d2m.api.worker.server_draws", lambda: present)
+    for module in ("d2m.api.routes_jobs", "d2m.api.tiers"):
         monkeypatch.setattr(f"{module}.vram_snapshot", lambda *_a: {"cuda_available": present, "total_mb": 6144.0 * present})
 
 
