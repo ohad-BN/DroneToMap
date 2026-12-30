@@ -10,7 +10,7 @@
  *   6. Fine hover micro-motorics (smooth expo & micro-damping near zero velocity)
  */
 
-import type { FlightMode } from "../api/types";
+import type { FlightMode, HitboxItem } from "../api/types";
 import {
   clamp,
   quatApplyBodyRates,
@@ -36,10 +36,54 @@ export interface FlightControlInput {
   precision: number; // [0, 1]
 }
 
+export type ContactSource = "voxel" | "hitbox";
+export type SurfaceClass = "wall" | "floor" | "ceiling" | "object";
+
+export interface ContactInfo {
+  pointEnu: Vec3;
+  normalEnu: Vec3;
+  impactSpeedMps: number;
+  penetrationM: number;
+  source: ContactSource;
+  surfaceClass: SurfaceClass;
+  targetId?: string;
+  targetLabel?: string;
+  targetKind?: HitboxItem["kind"];
+}
+
 export interface ContactResult {
   pos: Vec3;
   vel: Vec3;
   hit: boolean;
+  contacts?: ContactInfo[];
+}
+
+export function contactDedupKey(c: ContactInfo): string {
+  return `${c.source}|${c.surfaceClass}|${c.targetId ?? ""}`;
+}
+
+export function mergeContactLists(
+  base: ContactInfo[],
+  incoming: ContactInfo[]
+): ContactInfo[] {
+  if (incoming.length === 0) return base;
+  if (base.length === 0) return [...incoming];
+  const byKey = new Map<string, ContactInfo>();
+  for (const c of base) {
+    byKey.set(contactDedupKey(c), c);
+  }
+  for (const c of incoming) {
+    const key = contactDedupKey(c);
+    const prev = byKey.get(key);
+    if (
+      !prev ||
+      c.impactSpeedMps > prev.impactSpeedMps ||
+      (c.impactSpeedMps === prev.impactSpeedMps && c.penetrationM > prev.penetrationM)
+    ) {
+      byKey.set(key, c);
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 export type CollisionResolver = (
@@ -75,6 +119,7 @@ export interface SimState {
   distHomeM: number;
   groundEffectFactor: number;
   lastHit: boolean;
+  lastContacts: ContactInfo[];
 }
 
 const DEFAULT_CONFIG: SimConfig = {
@@ -125,6 +170,7 @@ export function createSimState(
     distHomeM: 0,
     groundEffectFactor: 1.0,
     lastHit: false,
+    lastContacts: [],
   };
 }
 
@@ -217,6 +263,7 @@ export class FlightPhysicsEngine {
       vertSpeedMps: 0,
       groundEffectFactor: 1.0,
       lastHit: false,
+      lastContacts: [],
     };
     this.rateIntegral = [0, 0, 0];
     this.altHoldZ = this.state.pos[2];
@@ -249,13 +296,18 @@ export class FlightPhysicsEngine {
     const steps = Math.max(1, Math.ceil(totalDt / MAX_SUBSTEP_S));
     const subDt = totalDt / steps;
     let anyHit = false;
+    let frameContacts: ContactInfo[] = [];
 
     for (let i = 0; i < steps; i++) {
-      const hit = this.stepSub(rawInput, subDt, resolver);
-      if (hit) anyHit = true;
+      const subRes = this.stepSub(rawInput, subDt, resolver);
+      if (subRes.hit) anyHit = true;
+      if (subRes.contacts.length > 0) {
+        frameContacts = mergeContactLists(frameContacts, subRes.contacts);
+      }
     }
 
     this.state.lastHit = anyHit;
+    this.state.lastContacts = frameContacts;
     this.state.speedMps = Math.hypot(this.state.vel[0], this.state.vel[1]);
     this.state.vertSpeedMps = this.state.vel[2];
     this.state.distHomeM = vecNorm(vecSub(this.state.pos, this.state.homePos));
@@ -347,7 +399,7 @@ export class FlightPhysicsEngine {
     input: FlightControlInput,
     dt: number,
     resolver?: CollisionResolver
-  ): boolean {
+  ): { hit: boolean; contacts: ContactInfo[] } {
     const s = this.state;
     const scale = clamp(this.config.speedScale, 0.25, 3.0);
     const boostMul = 1.0 + clamp(input.boost, 0, 1) * 0.55 - clamp(input.precision, 0, 1) * 0.55;
@@ -427,7 +479,10 @@ export class FlightPhysicsEngine {
     return this.integratePosition(dt, resolver);
   }
 
-  private stepRth(dt: number, resolver?: CollisionResolver): boolean {
+  private stepRth(
+    dt: number,
+    resolver?: CollisionResolver
+  ): { hit: boolean; contacts: ContactInfo[] } {
     const s = this.state;
     const toHome = vecSub(s.homePos, s.pos);
     const horizDist = Math.hypot(toHome[0], toHome[1]);
@@ -451,7 +506,7 @@ export class FlightPhysicsEngine {
         s.vel = [0, 0, 0];
         s.rthActive = false;
         this.altHoldZ = s.homePos[2];
-        return false;
+        return { hit: false, contacts: [] };
       }
       targetVel = [toHome[0] * 2.0, toHome[1] * 2.0, clamp(dz * 2.0, -2.5, 2.5)];
     }
@@ -467,7 +522,10 @@ export class FlightPhysicsEngine {
     return this.integratePosition(dt, resolver);
   }
 
-  private integratePosition(dt: number, resolver?: CollisionResolver): boolean {
+  private integratePosition(
+    dt: number,
+    resolver?: CollisionResolver
+  ): { hit: boolean; contacts: ContactInfo[] } {
     const prevPos = this.state.pos;
     const nextPos = vecAdd(prevPos, vecScale(this.state.vel, dt));
     if (resolver) {
@@ -485,14 +543,14 @@ export class FlightPhysicsEngine {
       if (res.hit) {
         this.state.bodyOmega = vecScale(this.state.bodyOmega, 0.35);
       }
-      return res.hit;
+      return { hit: res.hit, contacts: res.contacts ?? [] };
     }
     this.state.pos = [
       sanitizeFinite(nextPos[0], prevPos[0]),
       sanitizeFinite(nextPos[1], prevPos[1]),
       sanitizeFinite(nextPos[2], prevPos[2]),
     ];
-    return false;
+    return { hit: false, contacts: [] };
   }
 }
 

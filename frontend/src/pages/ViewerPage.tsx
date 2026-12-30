@@ -74,6 +74,7 @@ import {
   rotateGateYaw,
 } from "../viewer/courseBuilder";
 import { CourseEngine, type CourseProgress } from "../viewer/courseEngine";
+import { CrashTracker, type CrashSnapshot } from "../viewer/crashTracker";
 import {
   createSimState,
   FlightPhysicsEngine,
@@ -177,7 +178,11 @@ export function ViewerPage() {
   const [showHitboxes, setShowHitboxes] = useState(false);
   const [collisionStatus, setCollisionStatus] = useState("Loading...");
   const [debugBoxes, setDebugBoxes] = useState<DebugWireBox[] | undefined>(undefined);
-  const [hitFlash, setHitFlash] = useState(false);
+  const [hitFlash, setHitFlash] = useState<"none" | "touch" | "crash">("none");
+  const [crashSnapshot, setCrashSnapshot] = useState<CrashSnapshot>(() =>
+    new CrashTracker().getSnapshot()
+  );
+  const [ignoreGentleLanding, setIgnoreGentleLanding] = useState(true);
 
   // M3.4 / M3.8 / M3.9 Course, Builder & Race state (OFF by default on Simulator entry)
   const [coursePreset, setCoursePreset] = useState<CoursePreset>("custom");
@@ -221,7 +226,8 @@ export function ViewerPage() {
   const courseDataRef = useRef<CourseFile | null>(null);
   const courseActiveRef = useRef(false);
   const showHitboxesRef = useRef(false);
-  const prevHitRef = useRef(false);
+  const crashTrackerRef = useRef<CrashTracker>(new CrashTracker());
+  const hitFlashTimerRef = useRef<number | null>(null);
   const overlay3dCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlay3dRef = useRef<SimOverlay3D | null>(null);
   const racingSplineRef = useRef<RacingSplinePoint[]>([]);
@@ -410,6 +416,8 @@ export function ViewerPage() {
   // Load job metadata + path.json
   useEffect(() => {
     if (!jobId) return;
+    crashTrackerRef.current.reset();
+    setCrashSnapshot(crashTrackerRef.current.getSnapshot());
     let active = true;
     setLoading(true);
     setLoadError(null);
@@ -591,6 +599,8 @@ export function ViewerPage() {
     }
     simEngineRef.current.resetToPose(spawnPos, startYaw);
     courseEngineRef.current?.reset();
+    crashTrackerRef.current.reset();
+    setCrashSnapshot(crashTrackerRef.current.getSnapshot());
     raceManagerRef.current.startRace(c, 4.5);
     setSimState({ ...simEngineRef.current.getState() });
     dirtyRef.current = true;
@@ -727,6 +737,24 @@ export function ViewerPage() {
     dirtyRef.current = true;
   }, [tS, cameraMode, viewerMode, simCameraView, foveatedMode, debugRing, reliability, hasReliability, resPreset, gazeFollow]);
 
+  const handleResetCrashes = useCallback(() => {
+    crashTrackerRef.current.reset();
+    setCrashSnapshot(crashTrackerRef.current.getSnapshot());
+  }, []);
+
+  const handleToggleIgnoreGentleLanding = useCallback((next: boolean) => {
+    setIgnoreGentleLanding(next);
+    crashTrackerRef.current.updateConfig({ ignoreGentleFloorLanding: next });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hitFlashTimerRef.current !== null) {
+        window.clearTimeout(hitFlashTimerRef.current);
+      }
+    };
+  }, []);
+
   // Main animation & input loop
   useEffect(() => {
     if (!trajectory) return;
@@ -811,10 +839,12 @@ export function ViewerPage() {
           groundClearance
         );
 
+        const crashTick = crashTrackerRef.current.recordContacts(nextSt.lastContacts, nowMs);
+
         const ce = courseEngineRef.current;
         const nextProg =
           courseActiveRef.current && ce
-            ? ce.step(prevPos, nextSt.pos, nextSt.lastHit, dtS)
+            ? ce.step(prevPos, nextSt.pos, nextSt.lastHit, dtS, crashTick.openedEvents.length)
             : null;
         const nextRace = raceManagerRef.current.step(
           dtS,
@@ -833,12 +863,31 @@ export function ViewerPage() {
           void putViewerCourse(jobId, updatedCourse).catch(() => {});
         }
 
-        if (nextSt.lastHit && !prevHitRef.current) {
-          inputMgrRef.current.rumble(0.6, 110);
-          setHitFlash(true);
-          window.setTimeout(() => setHitFlash(false), 180);
+        const triggered =
+          crashTick.openedEvents.length > 0 || crashTick.upgradedEvents.length > 0;
+        if (triggered) {
+          const hasHardCrash =
+            crashTick.openedEvents.some((e) => e.severity === "crash") ||
+            crashTick.upgradedEvents.some((e) => e.severity === "crash");
+          if (hasHardCrash) {
+            inputMgrRef.current.rumble(0.85, 160);
+            setHitFlash("crash");
+          } else {
+            inputMgrRef.current.rumble(0.3, 65);
+            setHitFlash("touch");
+          }
+          if (hitFlashTimerRef.current !== null) {
+            window.clearTimeout(hitFlashTimerRef.current);
+          }
+          hitFlashTimerRef.current = window.setTimeout(
+            () => {
+              hitFlashTimerRef.current = null;
+              setHitFlash("none");
+            },
+            hasHardCrash ? 200 : 120
+          );
+          setCrashSnapshot(crashTick.snapshot);
         }
-        prevHitRef.current = nextSt.lastHit;
 
         if (
           Math.hypot(nextSt.pos[0] - prevPos[0], nextSt.pos[1] - prevPos[1], nextSt.pos[2] - prevPos[2]) > 1e-5 ||
@@ -857,6 +906,7 @@ export function ViewerPage() {
           setGamepadSnap(polled.gamepad);
           if (nextProg) setCourseProgress(nextProg);
           setRaceSnap(nextRace);
+          setCrashSnapshot(crashTick.snapshot);
           setSimProbes(cw ? cw.probeSixDirections(nextSt.pos, nextSt.yaw, 12.0) : null);
           if (showHitboxesRef.current && cw) {
             setDebugBoxes(cw.sampleNearbyWireframeBoxes(nextSt.pos, 8.0, 160));
@@ -1291,6 +1341,10 @@ export function ViewerPage() {
           collisionWorld={collisionWorldRef.current}
           course={courseActive ? courseData : null}
           racingSpline={courseActive ? racingSplineRef.current : undefined}
+          crashSnapshot={crashSnapshot}
+          ignoreGentleLanding={ignoreGentleLanding}
+          onToggleIgnoreGentleLanding={handleToggleIgnoreGentleLanding}
+          onResetCrashes={handleResetCrashes}
           onInspect360={() => void openStreetView()}
         />
       )}
@@ -1370,8 +1424,12 @@ export function ViewerPage() {
         }}
       />
 
-      {hitFlash && (
-        <div className="pointer-events-none fixed inset-0 z-20 ring-4 ring-inset ring-rose-500/70" />
+      {hitFlash !== "none" && (
+        <div
+          className={`pointer-events-none fixed inset-0 z-20 ring-4 ring-inset ${
+            hitFlash === "crash" ? "ring-rose-500/75" : "ring-amber-400/65"
+          }`}
+        />
       )}
 
       <FoveatedHud

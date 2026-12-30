@@ -58,4 +58,19 @@ describe("CourseEngine (M3.4)", () => {
     p = eng.step([0.1, 2, 2], [0.1, 2, 2], false, 1.1);
     expect(p.completed).toBe(true);
   });
+
+  it("uses debounced penaltyDelta when provided without double-counting scrapes (M4.1)", () => {
+    const eng = new CourseEngine(SAMPLE_COURSE);
+    // Start run
+    eng.step([0, 0, 2], [0, 0.2, 2], false, 0.1, 0);
+    // First contact opens 1 episode
+    let p = eng.step([0, 0.2, 2], [0, 0.3, 2], true, 0.1, 1);
+    // Subsequent scrape frames still have hit=true, penaltyDelta=0
+    p = eng.step([0, 0.3, 2], [0, 0.4, 2], false, 0.1, 0);
+    p = eng.step([0, 0.4, 2], [0, 0.5, 2], true, 0.1, 0);
+    expect(p.penalties).toBe(1);
+    // New distinct impact opens another episode
+    p = eng.step([0, 0.5, 2], [0, 0.6, 2], true, 0.1, 2);
+    expect(p.penalties).toBe(3);
+  });
 });

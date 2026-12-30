@@ -45,4 +45,28 @@ describe("FlightHud (M3.4)", () => {
     expect(screen.getByText("0.9m")).toBeInTheDocument();
     expect(screen.getByText("XBOX READY")).toBeInTheDocument();
   });
+
+  it("renders optional CrashBadge when crashSnapshot is provided (M4.1)", () => {
+    const simState = createSimState([0, 0, 2], 0, "N");
+    render(
+      <FlightHud
+        visible
+        simState={simState}
+        gamepad={{ connected: false, id: null, profile: "generic", axes: [0, 0, 0, 0] }}
+        probes={null}
+        courseProgress={null}
+        crashSnapshot={{
+          totalCount: 2,
+          touchCount: 1,
+          crashCount: 1,
+          bySurface: { wall: 2, floor: 0, ceiling: 0, object: 0 },
+          events: [],
+          lastEvent: null,
+        }}
+        onInspect360={vi.fn()}
+      />
+    );
+    expect(screen.getByText("CONTACTS 2")).toBeInTheDocument();
+    expect(screen.getByText("(1C · 1T)")).toBeInTheDocument();
+  });
 });

@@ -18,7 +18,12 @@ import {
   type Quat4,
   type Vec3,
 } from "./cameraMath";
-import type { ContactResult } from "./flightPhysics";
+import {
+  mergeContactLists,
+  type ContactInfo,
+  type ContactResult,
+  type SurfaceClass,
+} from "./flightPhysics";
 
 export interface DebugWireBox {
   center: Vec3;
@@ -62,6 +67,17 @@ export function unpackXMajorBits(packed: Uint8Array, dims: [number, number, numb
   return out;
 }
 
+function classifyVoxelSurface(nz: number): SurfaceClass {
+  if (nz > 0.7) return "floor";
+  if (nz < -0.7) return "ceiling";
+  return "wall";
+}
+
+function normalizeUnitNormal(nx: number, ny: number, nz: number): Vec3 {
+  const n = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(n) || n < 1e-8) return [0, 0, 1];
+  return [nx / n, ny / n, nz / n];
+}
 function closestPointOnBox(
   p: Vec3,
   box: HitboxItem
@@ -205,9 +221,14 @@ export class CollisionWorld {
     let curPos: Vec3 = [prevPos[0], prevPos[1], prevPos[2]];
     let curVel: Vec3 = [vel[0], vel[1], vel[2]];
     let anyHit = false;
+    let contacts: ContactInfo[] = [];
     const stepDelta = vecScale(move, 1 / substeps);
 
     for (let s = 0; s < substeps; s++) {
+      // Snapshot pre-slide velocity so simultaneous multi-voxel/box hits record true closing speed
+      const inVel: Vec3 = [curVel[0], curVel[1], curVel[2]];
+      const subContacts: ContactInfo[] = [];
+
       curPos = [
         curPos[0] + stepDelta[0],
         curPos[1] + stepDelta[1],
@@ -259,11 +280,37 @@ export class CollisionWorld {
                   ny = oy / on;
                   nz = oz / on;
                 }
-                const pen = radiusM - dist + 1e-4;
-                curPos = [curPos[0] + nx * pen, curPos[1] + ny * pen, curPos[2] + nz * pen];
-                const vn = curVel[0] * nx + curVel[1] * ny + curVel[2] * nz;
+                const normalEnu = normalizeUnitNormal(nx, ny, nz);
+                const penRaw = Math.max(0, radiusM - dist);
+                const impactSpeedMps = Math.max(
+                  0,
+                  -(inVel[0] * normalEnu[0] + inVel[1] * normalEnu[1] + inVel[2] * normalEnu[2])
+                );
+                subContacts.push({
+                  pointEnu: [cx, cy, cz],
+                  normalEnu,
+                  impactSpeedMps: Number.isFinite(impactSpeedMps) ? impactSpeedMps : 0,
+                  penetrationM: Number.isFinite(penRaw) ? penRaw : 0,
+                  source: "voxel",
+                  surfaceClass: classifyVoxelSurface(normalEnu[2]),
+                });
+
+                const pen = penRaw + 1e-4;
+                curPos = [
+                  curPos[0] + normalEnu[0] * pen,
+                  curPos[1] + normalEnu[1] * pen,
+                  curPos[2] + normalEnu[2] * pen,
+                ];
+                const vn =
+                  curVel[0] * normalEnu[0] +
+                  curVel[1] * normalEnu[1] +
+                  curVel[2] * normalEnu[2];
                 if (vn < 0) {
-                  curVel = [curVel[0] - vn * nx, curVel[1] - vn * ny, curVel[2] - vn * nz];
+                  curVel = [
+                    curVel[0] - vn * normalEnu[0],
+                    curVel[1] - vn * normalEnu[1],
+                    curVel[2] - vn * normalEnu[2],
+                  ];
                 }
               }
             }
@@ -276,21 +323,43 @@ export class CollisionWorld {
         const res = closestPointOnBox(curPos, box);
         if (res.dist < radiusM) {
           anyHit = true;
-          const pen = radiusM - res.dist + 1e-4;
+          const normalEnu = normalizeUnitNormal(res.normal[0], res.normal[1], res.normal[2]);
+          const penRaw = Math.max(0, radiusM - res.dist);
+          const impactSpeedMps = Math.max(
+            0,
+            -(inVel[0] * normalEnu[0] + inVel[1] * normalEnu[1] + inVel[2] * normalEnu[2])
+          );
+          subContacts.push({
+            pointEnu: [res.closest[0], res.closest[1], res.closest[2]],
+            normalEnu,
+            impactSpeedMps: Number.isFinite(impactSpeedMps) ? impactSpeedMps : 0,
+            penetrationM: Number.isFinite(penRaw) ? penRaw : 0,
+            source: "hitbox",
+            surfaceClass: "object",
+            targetId: box.id,
+            targetLabel: box.label,
+            targetKind: box.kind,
+          });
+
+          const pen = penRaw + 1e-4;
           curPos = [
-            curPos[0] + res.normal[0] * pen,
-            curPos[1] + res.normal[1] * pen,
-            curPos[2] + res.normal[2] * pen,
+            curPos[0] + normalEnu[0] * pen,
+            curPos[1] + normalEnu[1] * pen,
+            curPos[2] + normalEnu[2] * pen,
           ];
-          const vn = vecDot(curVel, res.normal);
+          const vn = vecDot(curVel, normalEnu);
           if (vn < 0) {
-            curVel = vecSub(curVel, vecScale(res.normal, vn));
+            curVel = vecSub(curVel, vecScale(normalEnu, vn));
           }
         }
       }
+
+      if (subContacts.length > 0) {
+        contacts = mergeContactLists(contacts, subContacts);
+      }
     }
 
-    return { pos: curPos, vel: curVel, hit: anyHit };
+    return { pos: curPos, vel: curVel, hit: anyHit, contacts };
   }
 
   public raycast(origin: Vec3, dir: Vec3, maxDistM = 12.0): number {

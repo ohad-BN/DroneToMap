@@ -65,7 +65,8 @@ export class CourseEngine {
     prevPos: Vec3,
     nextPos: Vec3,
     hit: boolean,
-    dtS: number
+    dtS: number,
+    penaltyDelta?: number
   ): CourseProgress {
     const moveDist = vecNorm(vecSub(nextPos, prevPos));
     if (!this.started && moveDist > 0.01) {
@@ -73,7 +74,9 @@ export class CourseEngine {
     }
     if (this.started && !this.completed) {
       this.elapsedS += Math.max(0, dtS);
-      if (hit && !this.wasHit) {
+      if (penaltyDelta !== undefined) {
+        this.penalties += Math.max(0, Math.floor(penaltyDelta));
+      } else if (hit && !this.wasHit) {
         this.penalties += 1;
       }
     }

@@ -3,10 +3,12 @@ import { Camera, Flag, Gamepad2, Navigation, OctagonAlert } from "lucide-react";
 import type { CourseFile } from "../api/types";
 import type { CollisionWorld, SixDirProbes } from "../viewer/collisionWorld";
 import type { CourseProgress } from "../viewer/courseEngine";
+import type { CrashSnapshot } from "../viewer/crashTracker";
 import type { SimState } from "../viewer/flightPhysics";
 import type { GamepadSnapshot } from "../viewer/inputManager";
 import type { RaceSnapshot } from "../viewer/raceManager";
 import type { RacingSplinePoint } from "../viewer/racingLine";
+import { CrashBadge } from "./CrashBadge";
 
 export interface FlightHudProps {
   visible: boolean;
@@ -18,6 +20,10 @@ export interface FlightHudProps {
   collisionWorld?: CollisionWorld | null;
   course?: CourseFile | null;
   racingSpline?: RacingSplinePoint[];
+  crashSnapshot?: CrashSnapshot | null;
+  ignoreGentleLanding?: boolean;
+  onToggleIgnoreGentleLanding?: (next: boolean) => void;
+  onResetCrashes?: () => void;
   onInspect360: () => void;
 }
 
@@ -316,6 +322,10 @@ export function FlightHud({
   collisionWorld,
   course,
   racingSpline,
+  crashSnapshot,
+  ignoreGentleLanding = true,
+  onToggleIgnoreGentleLanding,
+  onResetCrashes,
   onInspect360,
 }: FlightHudProps) {
   if (!visible) return null;
@@ -390,8 +400,16 @@ export function FlightHud({
           </div>
         </div>
 
-        {/* Right: Course Timer, Gate Progress & Personal Best */}
-        <div className="flex flex-col items-end gap-1">
+        {/* Right: Crash Counter, Course Timer, Gate Progress & Personal Best */}
+        <div className="flex flex-col items-end gap-1.5">
+          {crashSnapshot && (
+            <CrashBadge
+              snapshot={crashSnapshot}
+              ignoreGentleLanding={ignoreGentleLanding}
+              onToggleIgnoreGentleLanding={(next) => onToggleIgnoreGentleLanding?.(next)}
+              onReset={() => onResetCrashes?.()}
+            />
+          )}
           {courseProgress && courseProgress.totalGates > 0 && (
             <div className="rounded-lg border border-white/15 bg-zinc-950/75 px-3 py-1.5 text-right font-mono backdrop-blur-sm">
               <div className="flex items-center justify-end gap-1.5 text-[11px] text-amber-300">

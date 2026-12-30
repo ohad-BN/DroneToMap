@@ -89,4 +89,60 @@ describe("FlightPhysicsEngine 6DOF Motorics (M3.7)", () => {
     }
     expect(performance.now() - t0).toBeLessThan(35);
   });
+
+  it("accumulates peak contacts across substeps and clears on clean flight or reset (M4.1)", () => {
+    const eng = new FlightPhysicsEngine(createSimState([0, 0, 2], 0, "N"));
+    let call = 0;
+    const hitRes = eng.step(ZERO_IN, 0.02, (p0, _p1, v) => {
+      call += 1;
+      if (call === 1) {
+        return {
+          pos: p0,
+          vel: v,
+          hit: true,
+          contacts: [
+            {
+              pointEnu: [0, 1, 2],
+              normalEnu: [0, -1, 0],
+              impactSpeedMps: 1.9,
+              penetrationM: 0.04,
+              source: "voxel",
+              surfaceClass: "wall",
+            },
+          ],
+        };
+      }
+      if (call === 2) {
+        return {
+          pos: p0,
+          vel: v,
+          hit: true,
+          contacts: [
+            {
+              pointEnu: [0, 1, 2],
+              normalEnu: [0, -1, 0],
+              impactSpeedMps: 0.3,
+              penetrationM: 0.01,
+              source: "voxel",
+              surfaceClass: "wall",
+            },
+          ],
+        };
+      }
+      return { pos: p0, vel: v, hit: false, contacts: [] };
+    });
+
+    expect(hitRes.lastHit).toBe(true);
+    expect(hitRes.lastContacts).toHaveLength(1);
+    expect(hitRes.lastContacts[0].impactSpeedMps).toBeCloseTo(1.9, 5);
+
+    const cleanRes = eng.step(ZERO_IN, 1 / 60);
+    expect(cleanRes.lastHit).toBe(false);
+    expect(cleanRes.lastContacts).toHaveLength(0);
+
+    eng.resetToHome();
+    expect(eng.getState().lastContacts).toHaveLength(0);
+    eng.resetToPose([1, 2, 3], 0);
+    expect(eng.getState().lastContacts).toHaveLength(0);
+  });
 });
