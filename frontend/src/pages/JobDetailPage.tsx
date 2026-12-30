@@ -195,12 +195,14 @@ export function JobDetailPage() {
         readOnly={job.read_only}
       />
 
-      <VramGauge
-        allocatedMb={liveVramMb ?? health?.vram_allocated_mb ?? 0}
-        peakMb={job.peak_vram_mb}
-        totalMb={health?.vram_total_mb || 8188}
-        hardLimitMb={health?.vram_hard_limit_mb || 7200}
-      />
+      {health?.cuda_available !== false && (
+        <VramGauge
+          allocatedMb={liveVramMb ?? health?.vram_allocated_mb ?? 0}
+          peakMb={job.peak_vram_mb}
+          totalMb={health?.vram_total_mb || 8188}
+          hardLimitMb={health?.vram_hard_limit_mb || 7200}
+        />
+      )}
 
       <CompareE6Panel jobId={job.job_id} jobStatus={job.status} />
 
