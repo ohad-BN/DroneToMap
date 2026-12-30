@@ -62,9 +62,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: ./scripts/setup_env.sh
+        run: |
+          set -o pipefail
+          ./scripts/setup_env.sh 2>&1 | tee run.log
       - name: Test
-        run: ~/d2m_cache/venv/bin/python -m pytest -q
+        run: |
+          set -o pipefail
+          ~/d2m_cache/venv/bin/python -m pytest -q 2>&1 | tee run.log
       - name: Spirula Studio starts
         run: |
           set -x
@@ -73,7 +77,7 @@ jobs:
           "$program" sam devices --lang en || true
       - name: The site starts and stops
         run: |
-          ./start.sh --no-browser > start.log 2>&1 &
+          ./start.sh --no-browser > run.log 2>&1 &
           for _ in $(seq 60); do curl -sf http://127.0.0.1:5173 > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:5173 | grep DroneToMap
           curl -sf http://127.0.0.1:8000/api/health
@@ -81,7 +85,9 @@ jobs:
           kill -INT $!; wait $! || true
           ! curl -sf -m 2 http://127.0.0.1:8000/api/health
       - if: failure()
-        run: cat start.log || true
+        run: |
+          tail -n 25 run.log
+          echo "::error::$(tail -n 25 run.log | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
 
   fresh-windows:
     name: Fresh Windows

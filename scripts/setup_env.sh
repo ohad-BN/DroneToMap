@@ -34,25 +34,46 @@ find_python() {
   done
   return 1
 }
-node_ok() { command -v npm >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] < 18)' 2>/dev/null; }
+export PATH="$CACHE/node/bin:$PATH"
+node_ok() { command -v npm >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] < 20)' 2>/dev/null; }
+
+# Many systems offer an older Node.js than the website needs, so the official one goes into the cache folder
+install_node() {
+  local url=https://nodejs.org/dist/latest-v22.x system=linux chip=x64 work name sum
+  [ "$OS" = Darwin ] && system=darwin
+  case "$ARCH" in arm64 | aarch64) chip=arm64 ;; esac
+  work="$(mktemp -d)"
+  curl -fsSL "$url/SHASUMS256.txt" -o "$work/sums" || return 1
+  name="$(awk -v end="-$system-$chip.tar.gz" 'substr($2, length($2) - length(end) + 1) == end {print $2}' "$work/sums")"
+  sum="$(awk -v name="$name" '$2 == name {print $1}' "$work/sums")"
+  [ -n "$name" ] && curl -fL --progress-bar "$url/$name" -o "$work/$name" || return 1
+  if command -v sha256sum >/dev/null 2>&1; then echo "$sum  $work/$name" | sha256sum -c - >/dev/null || return 1
+  else echo "$sum  $work/$name" | shasum -a 256 -c - >/dev/null || return 1; fi
+  rm -rf "$CACHE/node" && mkdir -p "$CACHE/node" && tar -xzf "$work/$name" -C "$CACHE/node" --strip-components 1
+  hash -r # forget where the older one was
+  rm -rf "$work"
+}
 vulkan_ok() { [ "$OS" = Darwin ] || PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep libvulkan.so.1 >/dev/null; }
+# Spirula Studio is one program with its window, so it needs the OpenGL library even when no window opens
+opengl_ok() { [ "$OS" = Darwin ] || PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep libOpenGL.so.0 >/dev/null; }
 
 missing=()
 find_python >/dev/null || missing+=("Python 3.10, 3.11 or 3.12")
-node_ok || missing+=("Node.js 18 or newer")
+command -v curl >/dev/null 2>&1 || missing+=("curl")
 { command -v ffmpeg && command -v ffprobe; } >/dev/null 2>&1 || missing+=("ffmpeg")
 vulkan_ok || missing+=("the Vulkan library")
+opengl_ok || missing+=("the OpenGL library")
 if [ ${#missing[@]} -gt 0 ]; then
   say "Missing programs:"
   printf '   - %s\n' "${missing[@]}"
   command=""
   if [ "$OS" = Darwin ]; then
     command -v brew >/dev/null 2>&1 || stop "install Homebrew first (https://brew.sh), then run this again."
-    command="brew install python@3.12 node ffmpeg"
+    command="brew install python@3.12 ffmpeg"
   elif command -v apt-get >/dev/null 2>&1; then
-    command="sudo apt-get update && sudo apt-get install -y python3 python3-venv nodejs npm ffmpeg libvulkan1 mesa-vulkan-drivers"
+    command="sudo apt-get update && sudo apt-get install -y python3 python3-venv curl ffmpeg libvulkan1 mesa-vulkan-drivers libopengl0"
   elif command -v dnf >/dev/null 2>&1; then
-    command="sudo dnf install -y python3.12 nodejs npm ffmpeg-free vulkan-loader mesa-vulkan-drivers"
+    command="sudo dnf install -y python3.12 curl ffmpeg-free vulkan-loader mesa-vulkan-drivers libglvnd-opengl"
   elif command -v pacman >/dev/null 2>&1; then
     stop "install them with pacman, then run this again."
   fi
@@ -63,7 +84,6 @@ if [ ${#missing[@]} -gt 0 ]; then
   if [ "${D2M_YES:-}" = 1 ]; then answer=y; elif [ -t 0 ]; then read -r -p "Run it now? [y/N] " answer; fi
   case "$answer" in y | Y) eval "$command" ;; *) stop "run that command, then start again." ;; esac
   find_python >/dev/null || stop "Python 3.10 to 3.12 is still missing. Your system may offer another version only; see https://www.python.org/downloads."
-  node_ok || stop "Node.js 18 or newer is still missing; see https://nodejs.org."
 fi
 
 free_gb="$(($(df -Pk "$HOME" | awk 'NR==2 {print $4}') / 1024 / 1024))"
@@ -113,8 +133,14 @@ if [ "$NVIDIA" = yes ]; then
   fi
 fi
 
+if ! node_ok; then
+  say "Installing Node.js (for the website)"
+  install_node && node_ok || stop "Node.js could not be downloaded. Install version 20 or newer from https://nodejs.org and run this again."
+fi
+
 say "Installing the website"
-if [ ! -d "$REPO/frontend/node_modules" ]; then (cd "$REPO/frontend" && npm ci --no-audit --no-fund); fi
+# Loading one compiled part shows whether an earlier installation fits this version of Node.js
+(cd "$REPO/frontend" && { node -e 'require("@tailwindcss/oxide")' 2>/dev/null || npm ci --no-audit --no-fund; })
 
 say "Downloading Spirula Studio and checking this computer"
 D2M_CACHE_DIR="$CACHE" "$PY" -m d2m.cli.spirula install || echo "Spirula Studio was not installed (reason above)."

@@ -226,7 +226,9 @@ if (-not $SkipFrontend) {
     $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
     $nodeModules = Join-Path $FrontendDir "node_modules"
     if (-not $npmCmd) {
-        Write-Warning "npm.cmd not found; skipping frontend install. Install Node.js LTS to use the 3D Studio UI."
+        throw "Node.js not found. Install it with: winget install OpenJS.NodeJS.LTS   Then open a new window and run this again."
+    } elseif ([int]((& node -p "process.versions.node.split('.')[0]")) -lt 20) {
+        throw "Node.js 20 or newer is needed. Install it with: winget install OpenJS.NodeJS.LTS   Then open a new window and run this again."
     } elseif (Test-Path $nodeModules) {
         Write-Host "== Frontend node_modules already present (skipping npm ci)"
     } elseif (Test-Path (Join-Path $FrontendDir "package-lock.json")) {

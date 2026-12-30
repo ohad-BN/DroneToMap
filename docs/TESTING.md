@@ -12,7 +12,8 @@
 ## What GitHub checks
 
 [tests.yml](../.github/workflows/tests.yml) runs the Python and website suites on every pull request and on every push to
-`main`, `devenav` and `devohad`. Its machines have no GPU, so the GPU tests and the C++ engine must be run on a computer that has
+`main`, `devenav`, `devohad` and `unified-engine`. It also installs and starts the project on fresh Linux, Mac and Windows
+computers without NVIDIA, with the scripts that users run. Its machines have no GPU, so the GPU tests and the C++ engine must be run on a computer that has
 one before merging a change to training or rendering.
 
 ## Layout
@@ -39,6 +40,8 @@ one before merging a change to training or rendering.
 | `check_env.py` | Reports on the installation itself |
 
 On the website, the main viewer page and the drawing on its canvases are checked by hand, because the test environment has no WebGL.
+To see the site as on a computer without NVIDIA, start the server with `CUDA_VISIBLE_DEVICES=-1`, or add `?render=browser` to a
+scene's address to have the browser draw it.
 
 ## Quality of the models
 
