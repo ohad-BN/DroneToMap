@@ -55,6 +55,7 @@ def test_cards_are_read_and_the_software_renderer_refused():
     assert [(g.name, g.usable) for g in gpus] == [
         ("Intel(R) Graphics", True), ("NVIDIA GeForce RTX 3050 6GB Laptop GPU", True), ("llvmpipe (LLVM 17)", False), ("Old Card", False),
     ]
+    assert "stand-in" in gpus[2].problem
     assert gpus[3].problem == "no bufferDeviceAddress"
 
 

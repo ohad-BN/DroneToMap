@@ -35,7 +35,7 @@ find_python() {
   return 1
 }
 export PATH="$CACHE/node/bin:$PATH"
-node_ok() { command -v npm >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] < 20)' 2>/dev/null; }
+node_ok() { command -v npm >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] < 20 ? 1 : 0)' 2>/dev/null; }
 
 # Many systems offer an older Node.js than the website needs, so the official one goes into the cache folder
 install_node() {

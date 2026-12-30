@@ -47,8 +47,10 @@ def parse_devices(text: str) -> list[Gpu]:
     for line in text.splitlines():
         row = _ROW.match(line)
         if row:
-            fine = row["status"] == "ok" and row["kind"] in _REAL
-            gpus.append(Gpu(row["name"], row["kind"], float(row["gb"]), row["uuid"], fine, None if fine else row["status"]))
+            problem = None if row["status"] == "ok" else row["status"]
+            if problem is None and row["kind"] not in _REAL:
+                problem = "not a graphics card, only a slow stand-in for one"
+            gpus.append(Gpu(row["name"], row["kind"], float(row["gb"]), row["uuid"], problem is None, problem))
     return gpus
 
 
