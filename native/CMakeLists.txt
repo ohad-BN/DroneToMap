@@ -5,7 +5,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-  message(FATAL_ERROR "Set CMAKE_CUDA_ARCHITECTURES (build.ps1 passes 86;89 for RTX 30/40).")
+  message(FATAL_ERROR "Set CMAKE_CUDA_ARCHITECTURES (the build scripts pass native: the card in this computer).")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -33,7 +33,8 @@ target_include_directories(d2m_native PUBLIC include PRIVATE src ${CMAKE_CUDA_TO
 target_compile_definitions(d2m_native PRIVATE D2M_BUILD_DLL)
 target_compile_options(d2m_native PRIVATE
   $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4;/WX;/D_CRT_SECURE_NO_WARNINGS>
-  $<$<COMPILE_LANGUAGE:CUDA>:-Werror=all-warnings;-Xcudafe;--diag_suppress=221;-Xcompiler=/Zc:preprocessor>)
+  $<$<COMPILE_LANGUAGE:CUDA>:-Werror=all-warnings;-Xcudafe;--diag_suppress=221>
+  $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:$<$<BOOL:${MSVC}>:-Xcompiler=/Zc:preprocessor>>)
 
 add_executable(d2m app/main.cpp)
 target_link_libraries(d2m PRIVATE d2m_native)

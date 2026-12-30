@@ -1,2 +1,4 @@
-# cmd.exe needs Windows line endings
+# cmd.exe needs Windows line endings, the shells of Mac and Linux need their own
 *.bat text eol=crlf
+*.sh text eol=lf
+*.command text eol=lf
