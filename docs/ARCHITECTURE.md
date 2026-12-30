@@ -477,7 +477,7 @@ sequenceDiagram
 ```
 
 A failed or cancelled job resumes from its last completed stage. The website offers the native
-engine when it is built and Spirula on every suitable computer. After the last stage the server also removes the haze of the model and builds the collision grid, the reliability map, the floor plan, the re-flight plan and a video; if any of them fails, the scene stays usable.
+engine when it is built and Spirula on every suitable computer. After the last stage the server also removes the haze of the model (not of a Spirula one, which stays as Spirula made it) and builds the collision grid, the reliability map, the floor plan, the re-flight plan and a video; if any of them fails, the scene stays usable.
 
 ### One frame in the simulator
 

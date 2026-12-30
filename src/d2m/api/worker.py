@@ -307,6 +307,17 @@ def kill_process_tree(proc: subprocess.Popen[str]) -> None:
             pass
 
 
+def remove_folder(folder: Path, tries: int = 10) -> bool:
+    """Windows may hold the files of a program for a moment after it was stopped, so try again for a few seconds."""
+    for attempt in range(tries):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return True
+        if attempt < tries - 1:
+            time.sleep(0.5)
+    return False
+
+
 def _compute_progress(stages: list[StageCheckpoint]) -> float:
     if not stages:
         return 100.0
@@ -1086,8 +1097,8 @@ class JobOrchestrator:
                     # Several GB, left behind when the stage was cancelled or crashed.
                     for temporary in (stage_dir / "crop_cache", stage_dir / "spirula_work"):
                         if temporary.exists():
-                            shutil.rmtree(temporary, ignore_errors=True)
-                            self.store.append_log(job_id, f"[stage:train] Removed temporary files at {temporary}")
+                            result = "Removed" if remove_folder(temporary) else "[warn] Could not remove all"
+                            self.store.append_log(job_id, f"[stage:train] {result} temporary files at {temporary}")
             stage_end = time.time()
             elapsed_s = round(stage_end - stage_start, 3)
 
@@ -1173,7 +1184,7 @@ class JobOrchestrator:
         if not server_draws():
             steps = (self._build_collision_grid,)
             self.store.append_log(
-                job.job_id, "[extras] Haze removal, the reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped."
+                job.job_id, "[extras] The reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped."
             )
         for step in steps:
             if self._should_cancel(job.job_id):
@@ -1184,6 +1195,8 @@ class JobOrchestrator:
     def _remove_haze(self, job: JobRecord) -> None:
         """Take out faint splats that hang in the air. Without it the model is only hazier."""
         if job.request is None or job.request.camera_mode != "single_lens":
+            return
+        if job.request.engine_version == "spirula":  # its result stays exactly as Spirula made it
             return
         poses = self.store.stage_dir(job.job_id, "pose") / "poses.json"
         cmd = resolve_cli_command("d2m-train", "d2m.cli.train_gs") + ["defog", str(self._active_scene_dir(job)), "--poses", str(poses)]

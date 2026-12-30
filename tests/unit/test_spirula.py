@@ -155,3 +155,24 @@ def test_job_request_takes_its_numbers_from_the_level():
     assert json.loads(job.model_dump_json())["spirula_quality"] == "maximum"
     with pytest.raises(ValidationError):
         JobCreateRequest(dataset_name="a.OSV", engine_version="native", work_res=3840)
+
+
+@pytest.mark.unit
+def test_temporary_files_go_once_the_stopped_program_lets_go(tmp_path, monkeypatch):
+    from d2m.api import worker
+
+    folder = tmp_path / "spirula_work"
+    folder.mkdir()
+    real, calls = worker.shutil.rmtree, []
+
+    def held_twice(path, ignore_errors=False):
+        calls.append(path)
+        if len(calls) > 2:
+            real(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(worker.shutil, "rmtree", held_twice)
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    assert worker.remove_folder(folder) and len(calls) == 3
+    folder.mkdir()
+    monkeypatch.setattr(worker.shutil, "rmtree", lambda *a, **k: None)
+    assert not worker.remove_folder(folder)
