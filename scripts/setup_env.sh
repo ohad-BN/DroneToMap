@@ -105,8 +105,8 @@ have="$("$PY" -c 'import torch; print("cuda" if torch.version.cuda else "cpu")' 
 if [ -z "$have" ] || { [ "$want" != any ] && [ "$have" != "$want" ]; }; then
   say "Installing PyTorch ($([ "$NVIDIA" = yes ] && echo "for the NVIDIA card" || echo "without NVIDIA"))"
   case "$want" in
-    cuda) "$PY" -m pip install "torch==2.7.1" --index-url https://download.pytorch.org/whl/cu128 ;;
-    cpu) "$PY" -m pip install "torch==2.7.1" --index-url https://download.pytorch.org/whl/cpu ;;
+    cuda) "$PY" -m pip install "torch==2.7.1+cu128" --index-url https://download.pytorch.org/whl/cu128 ;;
+    cpu) "$PY" -m pip install "torch==2.7.1+cpu" --index-url https://download.pytorch.org/whl/cpu ;;
     any) "$PY" -m pip install "torch==2.7.1" ;;
   esac
 fi

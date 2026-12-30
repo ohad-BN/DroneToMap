@@ -144,7 +144,7 @@ if ($TorchProbe.Ok -and $TorchProbe.Output -like "2.7.*+$TorchBuild") {
     Write-Host "== PyTorch already installed: $($TorchProbe.Output)"
 } else {
     Write-Host "== Installing PyTorch 2.7.1 ($TorchBuild)"
-    & $VenvPy -m pip install "torch==2.7.1" --index-url "https://download.pytorch.org/whl/$TorchBuild"
+    & $VenvPy -m pip install "torch==2.7.1+$TorchBuild" --index-url "https://download.pytorch.org/whl/$TorchBuild"
     if ($LASTEXITCODE -ne 0) { throw "PyTorch installation failed" }
 }
 

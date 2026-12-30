@@ -34,7 +34,8 @@ def main(argv: list[str] | None = None) -> int:
             from d2m.spirula.release import install
 
             install()
-        if args.command in ("install", "check"):
+            return 0
+        if args.command == "check":
             from d2m.spirula.hardware import check
 
             result = check()
