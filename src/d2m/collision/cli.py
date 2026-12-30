@@ -109,6 +109,27 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hologram(args: argparse.Namespace) -> int:
+    from d2m.collision.hologram_points import HOLOGRAM_POINTS_FILE, write_hologram_points
+
+    t0 = time.perf_counter()
+    run_dir = Path(args.run_dir).resolve()
+    ply_path = Path(args.ply).resolve() if args.ply else (run_dir / "splat.ply")
+    if not ply_path.is_file():
+        print(f"[d2m-collision] ERROR: Missing splat.ply: {ply_path}")
+        return 2
+    out_path = write_hologram_points(
+        ply_path,
+        run_dir / HOLOGRAM_POINTS_FILE,
+        min_opacity=float(args.min_opacity),
+        voxel_m=float(args.voxel),
+        max_points=int(args.max_points),
+    )
+    size_kb = out_path.stat().st_size / 1024.0
+    print(f"[d2m-collision] Wrote {out_path.name} ({size_kb:.1f} KB) in {time.perf_counter() - t0:.2f}s")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-collision",
@@ -127,6 +148,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--tube-radius", type=float, default=0.55, help="Free tube radius around path [m].")
     p_build.add_argument("--margin", type=float, default=15.0, help="Bounding margin around path [m].")
     p_build.set_defaults(func=cmd_build)
+
+    p_holo = sub.add_parser("hologram", help="Extract compact D2MP RGB point cloud for 3D Hologram Overview.")
+    p_holo.add_argument("run_dir", help="Run output directory containing splat.ply.")
+    p_holo.add_argument("--ply", default=None, help="Optional override path to splat.ply.")
+    p_holo.add_argument("--voxel", type=float, default=0.12, help="Downsample voxel size in meters (default: 0.12).")
+    p_holo.add_argument("--min-opacity", type=float, default=0.35, help="Min Gaussian opacity (0..1).")
+    p_holo.add_argument("--max-points", type=int, default=120_000, help="Max points cap (default: 120000).")
+    p_holo.set_defaults(func=cmd_hologram)
     return parser
 
 

@@ -126,7 +126,12 @@ def extract_hologram_points(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract a voxel-downsampled, capped RGB point cloud from a 3DGS ``.ply``."""
     xyz, rgb, opacity = _read_ply_xyz_rgb_opacity(ply_path)
-    keep = np.isfinite(xyz).all(axis=1) & np.isfinite(opacity) & (opacity >= float(min_opacity))
+    keep = (
+        np.isfinite(xyz).all(axis=1)
+        & np.isfinite(opacity)
+        & (opacity >= float(min_opacity))
+        & (np.abs(xyz) < 1.0e4).all(axis=1)
+    )
     xyz = xyz[keep]
     rgb = rgb[keep]
     if len(xyz) == 0:

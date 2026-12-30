@@ -127,8 +127,11 @@ export function HologramOverview3D({
     plan?: THREE.Group;
     points?: THREE.Group;
     path?: THREE.Group;
+    gates?: THREE.Group;
+    notes?: THREE.Group;
     crashes?: THREE.Group;
   }>({});
+  const sceneExtentRef = useRef(10);
   const trajectoryRef = useRef(trajectory);
   trajectoryRef.current = trajectory;
   const onFlyToRef = useRef(onFlyTo);
@@ -166,6 +169,7 @@ export function HologramOverview3D({
 
     const center = new THREE.Vector3(sceneBounds.centerXY[0], sceneBounds.floorZ + 1.0, -sceneBounds.centerXY[1]);
     const extent = Math.max(sceneBounds.sizeXY[0], sceneBounds.sizeXY[1], trajectory.extent, 10);
+    sceneExtentRef.current = extent;
 
     // Subtle holographic ground grid
     const grid = new THREE.GridHelper(Math.ceil(extent * 2.2), 28, 0x1e3a5f, 0x141d2b);
@@ -321,26 +325,6 @@ export function HologramOverview3D({
       pathGroup.add(sMesh, eMesh);
       disposables.push(capGeo, sMat, eMat);
     }
-    if (courseGates && courseGates.length > 0) {
-      const gateGeo = new THREE.TorusGeometry(Math.max(0.35, extent * 0.016), Math.max(0.05, extent * 0.0028), 8, 20);
-      const gateMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
-      for (const g of courseGates) {
-        const gm = new THREE.Mesh(gateGeo, gateMat);
-        gm.position.copy(toThree(g.pos));
-        pathGroup.add(gm);
-      }
-      disposables.push(gateGeo, gateMat);
-    }
-    if (notes && notes.length > 0) {
-      const nGeo = new THREE.SphereGeometry(Math.max(0.14, extent * 0.007), 10, 10);
-      const nMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-      for (const n of notes) {
-        const nm = new THREE.Mesh(nGeo, nMat);
-        nm.position.copy(toThree(n.pos));
-        pathGroup.add(nm);
-      }
-      disposables.push(nGeo, nMat);
-    }
     const droneGeo = new THREE.ConeGeometry(Math.max(0.26, extent * 0.012), Math.max(0.75, extent * 0.028), 12);
     droneGeo.rotateX(Math.PI / 2);
     const droneMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
@@ -351,20 +335,11 @@ export function HologramOverview3D({
     disposables.push(droneGeo, droneMat);
     scene.add(pathGroup);
 
-    // --- Layer 5: M4.1 Crash & touch impact markers ---
+    // --- Dynamic marker groups (updated in lightweight effects without recreating WebGLRenderer!) ---
+    const gatesGroup = new THREE.Group();
+    const notesGroup = new THREE.Group();
     const crashesGroup = new THREE.Group();
-    if (crashEvents.length > 0) {
-      const cGeo = new THREE.OctahedronGeometry(Math.max(0.16, extent * 0.008));
-      const hardMat = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
-      const touchMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-      for (const ev of crashEvents) {
-        const cm = new THREE.Mesh(cGeo, ev.severity === "crash" ? hardMat : touchMat);
-        cm.position.copy(toThree(ev.pointEnu));
-        crashesGroup.add(cm);
-      }
-      disposables.push(cGeo, hardMat, touchMat);
-    }
-    scene.add(crashesGroup);
+    scene.add(gatesGroup, notesGroup, crashesGroup);
 
     fillMatsRef.current = fillMats;
     pointsMatRef.current = pointsMat;
@@ -373,6 +348,8 @@ export function HologramOverview3D({
       plan: planGroup,
       points: pointsGroup,
       path: pathGroup,
+      gates: gatesGroup,
+      notes: notesGroup,
       crashes: crashesGroup,
     };
 
@@ -504,6 +481,8 @@ export function HologramOverview3D({
       if (groupsRef.current.plan) groupsRef.current.plan.visible = vis.showPlan;
       if (groupsRef.current.points) groupsRef.current.points.visible = vis.showPoints;
       if (groupsRef.current.path) groupsRef.current.path.visible = vis.showPath;
+      if (groupsRef.current.gates) groupsRef.current.gates.visible = vis.showPath;
+      if (groupsRef.current.notes) groupsRef.current.notes.visible = vis.showPath;
       if (groupsRef.current.crashes) groupsRef.current.crashes.visible = vis.showCrashes;
 
       const desiredSide = autoPeelRef.current ? THREE.BackSide : THREE.DoubleSide;
@@ -537,7 +516,70 @@ export function HologramOverview3D({
       renderer.dispose();
       if (el.parentNode === container) container.removeChild(el);
     };
-  }, [trajectory, sceneBounds, collisionWorld, greedyMesh, floorPlanUrl, floorPlanMeta, hologramPointsBuffer, courseGates, notes, crashEvents]);
+  }, [trajectory, sceneBounds, collisionWorld, greedyMesh, floorPlanUrl, floorPlanMeta, hologramPointsBuffer]);
+
+  // Lightweight dynamic marker effects (M4.5.2: never destroy WebGLRenderer on live updates!)
+  useEffect(() => {
+    const group = groupsRef.current.gates;
+    if (!group) return;
+    group.clear();
+    if (!courseGates || courseGates.length === 0) return;
+    const extent = sceneExtentRef.current;
+    const gateGeo = new THREE.TorusGeometry(Math.max(0.35, extent * 0.016), Math.max(0.05, extent * 0.0028), 8, 20);
+    const gateMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+    for (const g of courseGates) {
+      const gm = new THREE.Mesh(gateGeo, gateMat);
+      gm.position.copy(toThree(g.pos));
+      group.add(gm);
+    }
+    return () => {
+      group.clear();
+      gateGeo.dispose();
+      gateMat.dispose();
+    };
+  }, [courseGates, sceneBounds, trajectory, greedyMesh]);
+
+  useEffect(() => {
+    const group = groupsRef.current.notes;
+    if (!group) return;
+    group.clear();
+    if (!notes || notes.length === 0) return;
+    const extent = sceneExtentRef.current;
+    const nGeo = new THREE.SphereGeometry(Math.max(0.14, extent * 0.007), 10, 10);
+    const nMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    for (const n of notes) {
+      const nm = new THREE.Mesh(nGeo, nMat);
+      nm.position.copy(toThree(n.pos));
+      group.add(nm);
+    }
+    return () => {
+      group.clear();
+      nGeo.dispose();
+      nMat.dispose();
+    };
+  }, [notes, sceneBounds, trajectory, greedyMesh]);
+
+  useEffect(() => {
+    const group = groupsRef.current.crashes;
+    if (!group) return;
+    group.clear();
+    if (crashEvents.length === 0) return;
+    const extent = sceneExtentRef.current;
+    const cGeo = new THREE.OctahedronGeometry(Math.max(0.16, extent * 0.008));
+    const hardMat = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
+    const touchMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    for (const ev of crashEvents) {
+      const cm = new THREE.Mesh(cGeo, ev.severity === "crash" ? hardMat : touchMat);
+      cm.position.copy(toThree(ev.pointEnu));
+      group.add(cm);
+    }
+    return () => {
+      group.clear();
+      cGeo.dispose();
+      hardMat.dispose();
+      touchMat.dispose();
+    };
+  }, [crashEvents, sceneBounds, trajectory, greedyMesh]);
 
   useEffect(() => {
     const mesh = droneMeshRef.current;

@@ -123,6 +123,24 @@ describe("minimapModel (M4.2)", () => {
     expect(target[1]).toBeLessThanOrEqual(4.06);
   });
 
+  it("escapes horizontally out of a thick 5m x 5m building hitbox (M4.5.1)", () => {
+    const cw = CollisionWorld.fromBoxesOnly([
+      {
+        id: "thick_bldg",
+        label: "Thick Building",
+        type: "aabb",
+        kind: "building",
+        center: [0, 0, 1.5],
+        size: [5, 5, 4],
+      },
+    ]);
+    const bounds = computeSceneBounds(cw, [[10, 10, 1.5]]);
+    const target = resolveTeleportTarget([0, 0], 1.5, bounds, cw, 0.45);
+    expect(cw.isPointSolid(target)).toBe(false);
+    expect(target[2]).toBeCloseTo(1.5, 3);
+    expect(Math.hypot(target[0], target[1])).toBeGreaterThanOrEqual(2.9);
+  });
+
   it("rasterizes a 120x120x25 grid in under 25 ms (L3 perf budget)", () => {
     const dims: [number, number, number] = [120, 120, 25];
     const grid = new Uint8Array(dims[0] * dims[1] * dims[2]);

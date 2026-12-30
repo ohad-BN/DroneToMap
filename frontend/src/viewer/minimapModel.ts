@@ -318,13 +318,33 @@ export function resolveTeleportTarget(
   const raw: Vec3 = [worldXY[0], worldXY[1], targetZ];
 
   if (!collisionWorld) return raw;
-  // Iterative push ensures points clicked deep inside a wall clear the outer face by full radiusM
+  // Fast path: push up to 2 iterations for full radiusM clearance outside shallow walls
   let pos: Vec3 = raw;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 2; i++) {
     const start: Vec3 = [pos[0], pos[1], pos[2] + 0.01];
     const res = collisionWorld.resolveSphere(start, pos, [0, 0, 0], radiusM);
     pos = res.pos;
-    if (!res.hit) break;
+    if (!res.hit) return pos;
   }
+  if (!collisionWorld.isPointSolid(pos)) {
+    return pos;
+  }
+
+  // Deep inside a thick wall/building: search expanding XY rings at targetZ for nearest free space
+  const isClear = (p: Vec3): boolean => {
+    if (collisionWorld.isPointSolid(p)) return false;
+    const probe = collisionWorld.resolveSphere([p[0], p[1], p[2] + 0.01], p, [0, 0, 0], radiusM);
+    return !probe.hit;
+  };
+
+  for (let r = 0.5; r <= 6.0; r += 0.5) {
+    const steps = 16;
+    for (let s = 0; s < steps; s++) {
+      const ang = (s / steps) * Math.PI * 2;
+      const cand: Vec3 = [worldXY[0] + Math.cos(ang) * r, worldXY[1] + Math.sin(ang) * r, targetZ];
+      if (isClear(cand)) return cand;
+    }
+  }
+
   return pos;
 }

@@ -87,3 +87,16 @@ def test_extract_and_write_hologram_points_filters_and_caps(tmp_path: Path) -> N
     dec_xyz, dec_rgb = decode_hologram_points(out_file.read_bytes())
     assert len(dec_xyz) == 20
     assert dec_rgb.shape == (20, 3)
+
+
+@pytest.mark.unit
+def test_extract_hologram_points_filters_extreme_outliers(tmp_path: Path) -> None:
+    ply = tmp_path / "outliers.ply"
+    xyz = np.array([[1.0, 2.0, 3.0], [1e20, 0.0, 0.0], [-1e12, 0.0, 0.0]], dtype=np.float32)
+    dc = np.zeros((3, 3), dtype=np.float32)
+    opa = np.full(3, 5.0, dtype=np.float32)
+    _write_synthetic_ply(ply, xyz, dc, opa)
+
+    out_xyz, _out_rgb = extract_hologram_points(ply)
+    assert len(out_xyz) == 1
+    assert np.allclose(out_xyz[0], [1.0, 2.0, 3.0])

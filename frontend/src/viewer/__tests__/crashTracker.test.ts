@@ -51,6 +51,30 @@ describe("CrashTracker (M4.1)", () => {
     expect(snap.events[0].pointEnu).toEqual(peakPoint);
   });
 
+  it("groups a 45-degree diagonal voxel wall scrape into 1 episode and ignores NaN contacts (M4.5.1)", () => {
+    const tracker = new CrashTracker();
+    // Malformed NaN contacts are ignored cleanly
+    const bad = tracker.recordContacts(
+      [
+        makeContact({ pointEnu: [NaN, 0, 0] }),
+        makeContact({ normalEnu: [0, NaN, 0] }),
+      ],
+      10
+    );
+    expect(bad.openedEvents).toHaveLength(0);
+    expect(bad.snapshot.totalCount).toBe(0);
+
+    // Alternating 90-degree axis-aligned voxel normals on a diagonal wall -> 1 episode
+    for (let i = 0; i < 20; i++) {
+      const n: [number, number, number] = i % 2 === 0 ? [0, -1, 0] : [-1, 0, 0];
+      tracker.recordContacts(
+        [makeContact({ pointEnu: [i * 0.05, i * 0.05, 1.5], normalEnu: n, impactSpeedMps: 0.6 })],
+        100 + i * 50
+      );
+    }
+    expect(tracker.getSnapshot().totalCount).toBe(1);
+  });
+
   it("opens a new episode on cooldown expiry, spatial jump, normal jump > 45 deg, or distinct targetId", () => {
     const tracker = new CrashTracker();
 
@@ -64,12 +88,32 @@ describe("CrashTracker (M4.1)", () => {
     tracker.recordContacts([makeContact({ pointEnu: [0.8, 5, 2] })], 800);
     expect(tracker.getSnapshot().totalCount).toBe(3);
 
-    // Normal jump > 45 deg (90 deg corner)
+    // Normal jump > 45 deg on an analytical hitbox opens a new episode
     tracker.recordContacts(
-      [makeContact({ pointEnu: [0.8, 5, 2], normalEnu: [-1, 0, 0] })],
+      [
+        makeContact({
+          source: "hitbox",
+          surfaceClass: "object",
+          targetId: "corner_box",
+          pointEnu: [0.8, 5, 2],
+          normalEnu: [0, -1, 0],
+        }),
+      ],
+      820
+    );
+    tracker.recordContacts(
+      [
+        makeContact({
+          source: "hitbox",
+          surfaceClass: "object",
+          targetId: "corner_box",
+          pointEnu: [0.8, 5, 2],
+          normalEnu: [-1, 0, 0],
+        }),
+      ],
       850
     );
-    expect(tracker.getSnapshot().totalCount).toBe(4);
+    expect(tracker.getSnapshot().totalCount).toBe(5);
 
     // Concurrent distinct explicit hitbox objects
     tracker.recordContacts(
@@ -91,8 +135,8 @@ describe("CrashTracker (M4.1)", () => {
       ],
       900
     );
-    expect(tracker.getSnapshot().totalCount).toBe(6);
-    expect(tracker.getSnapshot().bySurface.object).toBe(2);
+    expect(tracker.getSnapshot().totalCount).toBe(7);
+    expect(tracker.getSnapshot().bySurface.object).toBe(4);
   });
 
   it("upgrades an open touch episode in place to crash without inflating totalCount", () => {

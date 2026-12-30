@@ -101,6 +101,10 @@ function distVec3(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
+function isFiniteVec3(v: Vec3): boolean {
+  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
 export class CrashTracker {
   private config: CrashTrackerConfig;
   private cosNormalBreak: number;
@@ -147,6 +151,7 @@ export class CrashTracker {
     const upgradedEvents: CrashEvent[] = [];
 
     for (const c of contacts) {
+      if (!isFiniteVec3(c.pointEnu) || !isFiniteVec3(c.normalEnu)) continue;
       const speed = Number.isFinite(c.impactSpeedMps) ? Math.max(0, c.impactSpeedMps) : 0;
       const pen = Number.isFinite(c.penetrationM) ? Math.max(0, c.penetrationM) : 0;
 
@@ -255,7 +260,16 @@ export class CrashTracker {
   private canContinueEpisode(ep: ActiveEpisode, c: ContactInfo, nowMs: number): boolean {
     if (nowMs - ep.event.lastMs > this.config.cooldownMs) return false;
     if (distVec3(c.pointEnu, ep.lastPointEnu) > this.config.spatialBreakM) return false;
-    if (dotVec3(c.normalEnu, ep.lastNormalEnu) < this.cosNormalBreak) return false;
+    // Diagonal voxel walls alternate between axis-aligned normals (±X vs ±Y) every step;
+    // keep strict normalBreakDeg for analytical hitboxes and floor/ceiling transitions.
+    const isContinuousVoxelWall =
+      c.source === "voxel" &&
+      ep.event.source === "voxel" &&
+      c.surfaceClass === "wall" &&
+      ep.event.surfaceClass === "wall";
+    if (!isContinuousVoxelWall && dotVec3(c.normalEnu, ep.lastNormalEnu) < this.cosNormalBreak) {
+      return false;
+    }
     return true;
   }
 }
