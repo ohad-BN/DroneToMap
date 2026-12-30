@@ -2,32 +2,48 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import {
   createCreaseEdgeMaterial,
+  createDepthPrepassMaterial,
   createHitboxFillMaterial,
+  createOccludedOutlineMaterial,
   HITBOX_COLORS,
   updateHitboxUniforms,
 } from "../hitboxShaders";
 
-describe("hitboxShaders (M4.3 / M4.4)", () => {
-  it("instantiates all semantic fill & edge materials with finite uniforms", () => {
+describe("hitboxShaders (M4.3 / M4.4 / M4.6)", () => {
+  it("instantiates all semantic fill, depth-prepass & occluded outline materials", () => {
+    const prepass = createDepthPrepassMaterial();
+    expect(prepass.colorWrite).toBe(false);
+    expect(prepass.depthWrite).toBe(true);
+    expect(prepass.depthTest).toBe(true);
+    expect(prepass.polygonOffset).toBe(true);
+    expect(prepass.polygonOffsetFactor).toBeGreaterThan(0);
+    prepass.dispose();
+
     const kinds = ["wall", "floor", "ceiling", "building", "obstacle", "nofly"] as const;
     for (const k of kinds) {
-      const mat = createHitboxFillMaterial(k, "xray");
+      const mat = createHitboxFillMaterial(k, "outline");
       expect(mat.transparent).toBe(true);
       expect(mat.depthWrite).toBe(false);
       expect((mat.uniforms.uColor.value as THREE.Color).getHex()).toBe(HITBOX_COLORS[k]);
-      expect(Number.isFinite(mat.uniforms.uBaseAlpha.value)).toBe(true);
+      expect(mat.uniforms.uBaseAlpha.value).toBe(0.0);
       expect(Number.isFinite(mat.uniforms.uFresnelPow.value)).toBe(true);
       expect(mat.uniforms.uStripeMode.value).toBe(k === "nofly" ? 1.0 : 0.0);
+
+      const outline = createOccludedOutlineMaterial(k);
+      expect(outline.color.getHex()).toBe(HITBOX_COLORS[k]);
+      expect(outline.depthTest).toBe(true);
+      expect(outline.depthWrite).toBe(false);
 
       const edge = createCreaseEdgeMaterial(k);
       expect(edge.color.getHex()).toBe(HITBOX_COLORS[k]);
       mat.dispose();
+      outline.dispose();
       edge.dispose();
     }
   });
 
   it("updates style, bubble fade, impact ripple, and cutaway clipping uniforms cleanly", () => {
-    const mat = createHitboxFillMaterial("wall", "xray");
+    const mat = createHitboxFillMaterial("wall", "outline");
     updateHitboxUniforms(mat, "wall", {
       dronePosThree: new THREE.Vector3(1, 2, 3),
       useBubbleFade: false,

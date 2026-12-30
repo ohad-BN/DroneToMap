@@ -205,7 +205,7 @@ export function ViewerPage() {
   const [hitboxVisibility, setHitboxVisibility] = useState<HitboxVisibility>(
     DEFAULT_HITBOX_VISIBILITY
   );
-  const [hitboxStyle, setHitboxStyle] = useState<HitboxRenderStyle>("xray");
+  const [hitboxStyle, setHitboxStyle] = useState<HitboxRenderStyle>("outline");
   const [hitboxScope, setHitboxScope] = useState<HitboxScope>("local");
   const [hitboxMeshStats, setHitboxMeshStats] = useState<{
     mergedTris: number;
@@ -261,7 +261,7 @@ export function ViewerPage() {
   const courseActiveRef = useRef(false);
   const showHitboxesRef = useRef(false);
   const hitboxVisibilityRef = useRef<HitboxVisibility>(DEFAULT_HITBOX_VISIBILITY);
-  const hitboxStyleRef = useRef<HitboxRenderStyle>("xray");
+  const hitboxStyleRef = useRef<HitboxRenderStyle>("outline");
   const hitboxScopeRef = useRef<HitboxScope>("local");
   const greedyMeshRef = useRef<GreedyMeshResult | null>(null);
   const meshBuiltVersionRef = useRef<number>(-1);

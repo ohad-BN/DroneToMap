@@ -10,7 +10,7 @@
 
 import * as THREE from "three";
 
-export type HitboxRenderStyle = "xray" | "edges" | "solid";
+export type HitboxRenderStyle = "outline" | "solid" | "xray";
 export type HitboxScope = "local" | "full";
 export type HitboxSemanticKind =
   | "wall"
@@ -159,7 +159,7 @@ export interface HitboxUniformPatch {
 
 export function createHitboxFillMaterial(
   kind: HitboxSemanticKind,
-  style: HitboxRenderStyle = "xray"
+  style: HitboxRenderStyle = "outline"
 ): THREE.ShaderMaterial {
   const isFloorCeil = kind === "floor" || kind === "ceiling";
   const baseAlpha =
@@ -167,7 +167,7 @@ export function createHitboxFillMaterial(
       ? isFloorCeil
         ? 0.22
         : 0.42
-      : style === "edges"
+      : style === "outline"
         ? 0.0
         : isFloorCeil
           ? 0.05
@@ -201,16 +201,46 @@ export function createHitboxFillMaterial(
   });
 }
 
-export function createCreaseEdgeMaterial(
+/**
+ * Hardware depth-only prepass material (M4.6 Pass 1).
+ *
+ * Writes exact solid wall/OBB depth into the GPU Z-buffer without painting color, using
+ * positive polygonOffset so Pass 2 crease outlines sitting on the same surface pass depthTest
+ * cleanly while outlines behind foreground walls/objects are strictly occluded (zero X-Ray).
+ */
+export function createDepthPrepassMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 1.5,
+    polygonOffsetUnits: 1.5,
+  });
+}
+
+/**
+ * Strictly depth-occluded crisp crease outline material (M4.6 Pass 2).
+ */
+export function createOccludedOutlineMaterial(
   kind: HitboxSemanticKind,
-  opacity = 0.78
+  opacity = 0.88
 ): THREE.LineBasicMaterial {
   return new THREE.LineBasicMaterial({
     color: HITBOX_COLORS[kind],
     transparent: true,
     opacity,
+    depthTest: true,
     depthWrite: false,
   });
+}
+
+export function createCreaseEdgeMaterial(
+  kind: HitboxSemanticKind,
+  opacity = 0.78
+): THREE.LineBasicMaterial {
+  return createOccludedOutlineMaterial(kind, opacity);
 }
 
 export function updateHitboxUniforms(
@@ -228,7 +258,7 @@ export function updateHitboxUniforms(
         ? isFloorCeil
           ? 0.22
           : 0.42
-        : patch.style === "edges"
+        : patch.style === "outline"
           ? 0.0
           : isFloorCeil
             ? 0.05

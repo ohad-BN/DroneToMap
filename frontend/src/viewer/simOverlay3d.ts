@@ -13,8 +13,9 @@ import type { CourseGate, HitboxItem } from "../api/types";
 import type { Mat4, Vec3 } from "./cameraMath";
 import type { CollisionWorld } from "./collisionWorld";
 import {
-  createCreaseEdgeMaterial,
+  createDepthPrepassMaterial,
   createHitboxFillMaterial,
+  createOccludedOutlineMaterial,
   updateHitboxUniforms,
   type HitboxRenderStyle,
   type HitboxScope,
@@ -310,6 +311,7 @@ export class SimOverlay3D {
   private hitboxFillEntries: Array<{ kind: HitboxSemanticKind; mat: THREE.ShaderMaterial; mesh: THREE.Mesh }> = [];
   private hitboxEdgeEntries: Array<{ kind: HitboxSemanticKind; mat: THREE.LineBasicMaterial; lines: THREE.LineSegments }> = [];
   private hitboxDisposables: Array<{ dispose: () => void }> = [];
+  private hasCleanHitboxPrepass = false;
 
   private readonly gatesGroup = new THREE.Group();
   private readonly animGroup = new THREE.Group();
@@ -449,12 +451,16 @@ export class SimOverlay3D {
     if (distMoved < 2.0 && this.voxelMesh.count > 0) return;
     this.lastOccluderPos = [camPosEnu[0], camPosEnu[1], camPosEnu[2]];
 
-    // Explicit hitboxes
+    // Explicit hitboxes (apply OBB rotation when present)
     this.hitboxGroup.clear();
     for (const b of world.boxes) {
       const m = new THREE.Mesh(this.occluderGeo, this.occluderMat);
       m.position.copy(enuToThree(b.center));
       m.scale.set(b.size[0], b.size[2], b.size[1]);
+      if (b.type === "obb" && b.quat_wxyz) {
+        const [w, x, y, z] = b.quat_wxyz;
+        m.quaternion.set(x, z, -y, w).normalize();
+      }
       m.renderOrder = 0;
       this.hitboxGroup.add(m);
     }
@@ -741,10 +747,15 @@ export class SimOverlay3D {
     this.hitboxDisposables = [];
     this.hitboxFillEntries = [];
     this.hitboxEdgeEntries = [];
+    this.hasCleanHitboxPrepass = false;
   }
 
   public setHitboxGeometry(meshResult: GreedyMeshResult | null, boxes: HitboxItem[]): void {
     this.clearHitboxVisuals();
+
+    // Shared Pass 1 depth-only prepass material (strict hidden-line removal, zero X-Ray bleed)
+    const depthPrepassMat = createDepthPrepassMaterial();
+    this.hitboxDisposables.push(depthPrepassMat);
 
     const addVoxelGroup = (
       buffers: VoxelMeshGroupBuffers,
@@ -757,13 +768,21 @@ export class SimOverlay3D {
       geo.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
       geo.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
 
-      const fillMat = createHitboxFillMaterial(kind, "xray");
+      // Pass 1 (renderOrder = 0): depth-only occluder prepass across full scene
+      const depthMesh = new THREE.Mesh(geo, depthPrepassMat);
+      depthMesh.renderOrder = 0;
+      parent.add(depthMesh);
+
+      // Pass 2 (renderOrder = 1): optional solid debug fill (hidden in "outline" mode)
+      const fillMat = createHitboxFillMaterial(kind, "solid");
       const mesh = new THREE.Mesh(geo, fillMat);
       mesh.renderOrder = 1;
+      mesh.visible = false;
       parent.add(mesh);
 
-      const edgeGeo = new THREE.EdgesGeometry(geo, 30);
-      const edgeMat = createCreaseEdgeMaterial(kind, kind === "wall" ? 0.72 : 0.35);
+      // Pass 3 (renderOrder = 2): strictly depth-occluded crisp crease outlines
+      const edgeGeo = new THREE.EdgesGeometry(geo, kind === "wall" ? 35 : 30);
+      const edgeMat = createOccludedOutlineMaterial(kind, kind === "wall" ? 0.85 : 0.42);
       const lines = new THREE.LineSegments(edgeGeo, edgeMat);
       lines.renderOrder = 2;
       parent.add(lines);
@@ -777,15 +796,19 @@ export class SimOverlay3D {
       addVoxelGroup(meshResult.walls, "wall", this.hitboxWallsGroup);
       addVoxelGroup(meshResult.floor, "floor", this.hitboxFloorCeilGroup);
       addVoxelGroup(meshResult.ceiling, "ceiling", this.hitboxFloorCeilGroup);
+      this.hasCleanHitboxPrepass =
+        meshResult.walls.triCount > 0 ||
+        meshResult.floor.triCount > 0 ||
+        meshResult.ceiling.triCount > 0;
     }
 
     for (const b of boxes) {
       const kind: HitboxSemanticKind =
         b.kind === "nofly" ? "nofly" : b.kind === "building" ? "building" : "obstacle";
       const boxGeo = new THREE.BoxGeometry(b.size[0], b.size[2], b.size[1]);
-      const fillMat = createHitboxFillMaterial(kind, "xray");
+      const fillMat = createHitboxFillMaterial(kind, "solid");
       const edgeGeo = new THREE.EdgesGeometry(boxGeo, 25);
-      const edgeMat = createCreaseEdgeMaterial(kind, 0.92);
+      const edgeMat = createOccludedOutlineMaterial(kind, 0.95);
 
       const holder = new THREE.Group();
       holder.position.copy(enuToThree(b.center));
@@ -794,11 +817,14 @@ export class SimOverlay3D {
         // Convert ENU quaternion (x, y, z) -> Three.js Y-up (x, z, -y)
         holder.quaternion.set(x, z, -y, w).normalize();
       }
+      const depthMesh = new THREE.Mesh(boxGeo, depthPrepassMat);
+      depthMesh.renderOrder = 0;
       const mesh = new THREE.Mesh(boxGeo, fillMat);
       mesh.renderOrder = 1;
+      mesh.visible = false;
       const lines = new THREE.LineSegments(edgeGeo, edgeMat);
       lines.renderOrder = 2;
-      holder.add(mesh, lines);
+      holder.add(depthMesh, mesh, lines);
       this.hitboxBoxesGroup.add(holder);
 
       this.hitboxFillEntries.push({ kind, mat: fillMat, mesh });
@@ -816,6 +842,8 @@ export class SimOverlay3D {
     nowS: number
   ): void {
     this.hitboxVisualGroup.visible = visible;
+    // Prevent coarse 1.02x nearby voxel occluder cubes from z-fighting with clean greedy outlines
+    this.voxelMesh.visible = !(visible && this.hasCleanHitboxPrepass);
     if (!visible) return;
     this.hitboxWallsGroup.visible = visibility.walls;
     this.hitboxFloorCeilGroup.visible = visibility.floorCeil;
@@ -823,14 +851,17 @@ export class SimOverlay3D {
 
     const dronePosThree = enuToThree(dronePosEnu);
     const useBubbleFade = scope === "local";
+    const showFill = style !== "outline";
     for (const entry of this.hitboxFillEntries) {
-      entry.mesh.visible = style !== "edges";
-      updateHitboxUniforms(entry.mat, entry.kind, {
-        dronePosThree,
-        useBubbleFade,
-        style,
-        nowS,
-      });
+      entry.mesh.visible = showFill;
+      if (showFill) {
+        updateHitboxUniforms(entry.mat, entry.kind, {
+          dronePosThree,
+          useBubbleFade,
+          style,
+          nowS,
+        });
+      }
     }
   }
 

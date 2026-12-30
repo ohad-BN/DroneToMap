@@ -68,20 +68,65 @@ def cmd_build(args: argparse.Namespace) -> int:
         return 2
     path_xyz = np.asarray([f["pos"] for f in frames], dtype=np.float64)
 
-    xyz, opacity, scale_max = load_ply_collision_points(ply_path)
-    grid, origin, stats = build_collision_grid(
-        xyz,
-        opacity,
-        scale_max,
-        path_xyz,
-        voxel_m=float(args.voxel),
-        min_opacity=float(args.min_opacity),
-        max_scale_m=float(args.max_scale),
-        min_group=int(args.min_group),
-        grow_steps=int(args.grow_steps),
-        tube_radius_m=float(args.tube_radius),
-        margin_m=float(args.margin),
-    )
+    if args.mode == "consensus":
+        from d2m.collision.depth_consensus import ConsensusConfig, build_consensus_collision_grid
+
+        cfg = ConsensusConfig(
+            voxel_m=float(args.voxel),
+            max_spread_m=float(args.max_spread),
+            max_incidence_deg=float(args.max_incidence_deg),
+            min_views=int(args.min_views),
+            min_group=int(args.min_group),
+            tube_radius_m=float(args.tube_radius),
+            margin_m=float(args.margin),
+        )
+        grid, origin, stats = build_consensus_collision_grid(
+            ply_path,
+            path_xyz,
+            config=cfg,
+            cpu_only=bool(args.cpu_only),
+        )
+    else:
+        xyz, opacity, scale_max = load_ply_collision_points(ply_path)
+        grid, origin, stats = build_collision_grid(
+            xyz,
+            opacity,
+            scale_max,
+            path_xyz,
+            voxel_m=float(args.voxel),
+            min_opacity=float(args.min_opacity),
+            max_scale_m=float(args.max_scale),
+            min_group=int(args.min_group),
+            grow_steps=int(args.grow_steps),
+            tube_radius_m=float(args.tube_radius),
+            margin_m=float(args.margin),
+        )
+        stats["mode"] = "legacy"
+
+    wrote_hitboxes = False
+    if args.extract_objects:
+        from d2m.collision.hitboxes import write_hitboxes
+        from d2m.collision.object_extractor import (
+            extract_object_obbs,
+            merge_with_existing_hitboxes,
+        )
+
+        boxes, obj_summary = extract_object_obbs(
+            grid,
+            origin,
+            float(stats["voxel_m"]),
+        )
+        stats.update(obj_summary)
+        if args.semantic_ai and boxes:
+            from d2m.collision.semantic_labeler import label_obbs_with_owlv2
+
+            boxes, sem_summary = label_obbs_with_owlv2(run_dir, boxes)
+            stats.update(sem_summary)
+        hitboxes_path = run_dir / "hitboxes.json"
+        merged = merge_with_existing_hitboxes(boxes, hitboxes_path)
+        write_hitboxes(merged, hitboxes_path)
+        wrote_hitboxes = True
+
     compressed, meta = encode_collision_grid(grid, origin, float(stats["voxel_m"]), stats=stats)
 
     _atomic_write_bytes(run_dir / "collision_grid.bin", compressed)
@@ -91,20 +136,28 @@ def cmd_build(args: argparse.Namespace) -> int:
     if (run_dir / "scene_bundle.json").is_file():
         res = load_and_validate_bundle(run_dir)
         if res.bundle is not None:
-            updated = res.bundle.model_copy(
-                update={
-                    "collision_meta_json": "collision_meta.json",
-                    "collision_grid_bin": "collision_grid.bin",
-                }
-            )
+            updates: dict[str, str] = {
+                "collision_meta_json": "collision_meta.json",
+                "collision_grid_bin": "collision_grid.bin",
+            }
+            if wrote_hitboxes:
+                updates["hitboxes_json"] = "hitboxes.json"
+            updated = res.bundle.model_copy(update=updates)
             write_scene_bundle(updated, run_dir / "scene_bundle.json")
 
     elapsed_s = round(time.perf_counter() - t0, 2)
+    extra = ""
+    if "discarded_noise_pct" in stats:
+        extra += f", discarded={stats['discarded_noise_pct']}%"
+    if "objects_extracted" in stats:
+        extra += f", planes={stats.get('planes_found', 0)}, objects={stats['objects_extracted']}"
+    if "peak_vram_mb" in stats:
+        extra += f", vram={stats['peak_vram_mb']}MB"
     print(
-        f"[d2m-collision] Built {run_dir.name} in {elapsed_s}s: "
+        f"[d2m-collision] Built {run_dir.name} ({stats.get('mode', args.mode)}) in {elapsed_s}s: "
         f"dims={stats['dims']}, solid={stats['solid_voxels']}, "
         f"bin={len(compressed) / 1024:.1f} KB, "
-        f"path_blocked={stats['path_blocked_pct']}%, ray_hit={stats['ray_hit_pct']}%"
+        f"path_blocked={stats['path_blocked_pct']}%, ray_hit={stats['ray_hit_pct']}%{extra}"
     )
     return 0
 
@@ -147,6 +200,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--grow-steps", type=int, default=1, help="Dilation steps (default: 1).")
     p_build.add_argument("--tube-radius", type=float, default=0.55, help="Free tube radius around path [m].")
     p_build.add_argument("--margin", type=float, default=15.0, help="Bounding margin around path [m].")
+    p_build.add_argument(
+        "--mode",
+        choices=["consensus", "legacy"],
+        default="consensus",
+        help="Occupancy builder mode: multi-view depth-spread consensus (default) or legacy raw PLY.",
+    )
+    p_build.add_argument(
+        "--extract-objects",
+        action="store_true",
+        help="Separate structural planes via RANSAC and export object OBBs to hitboxes.json.",
+    )
+    p_build.add_argument(
+        "--semantic-ai",
+        action="store_true",
+        help="Optionally label extracted OBBs using local open-source OWLv2 (requires --extract-objects).",
+    )
+    p_build.add_argument(
+        "--cpu-only",
+        action="store_true",
+        help="Force pure-CPU Statistical Outlier Removal fallback (no CUDA/gsplat).",
+    )
+    p_build.add_argument(
+        "--max-spread",
+        type=float,
+        default=0.08,
+        help="Max Gaussian depth spread [m] before discarding noisy pixels (default: 0.08).",
+    )
+    p_build.add_argument(
+        "--max-incidence-deg",
+        type=float,
+        default=68.0,
+        help="Max surface grazing incidence angle [deg] before discarding (default: 68.0).",
+    )
+    p_build.add_argument(
+        "--min-views",
+        type=int,
+        default=3,
+        help="Min distinct camera stops agreeing on a solid voxel (default: 3).",
+    )
     p_build.set_defaults(func=cmd_build)
 
     p_holo = sub.add_parser("hologram", help="Extract compact D2MP RGB point cloud for 3D Hologram Overview.")

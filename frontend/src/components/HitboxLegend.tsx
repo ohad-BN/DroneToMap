@@ -12,10 +12,17 @@ export interface HitboxLegendProps {
   onScopeChange: (next: HitboxScope) => void;
 }
 
-const STYLES: Array<{ key: HitboxRenderStyle; label: string }> = [
-  { key: "xray", label: "X-Ray" },
-  { key: "edges", label: "Edges" },
-  { key: "solid", label: "Solid" },
+const STYLES: Array<{ key: HitboxRenderStyle; label: string; title: string }> = [
+  {
+    key: "outline",
+    label: "Outline",
+    title: "Only visible front outlines — hidden objects stay occluded",
+  },
+  {
+    key: "solid",
+    label: "Solid",
+    title: "Translucent solid debug fill with occluded crease outlines",
+  },
 ];
 
 export function HitboxLegend({
@@ -89,6 +96,7 @@ export function HitboxLegend({
             type="button"
             onClick={() => onStyleChange(s.key)}
             aria-pressed={style === s.key}
+            title={s.title}
             className={`rounded px-1.5 py-0.5 transition ${
               style === s.key
                 ? "bg-[#f2c230] font-bold text-[#14120c]"
