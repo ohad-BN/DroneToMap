@@ -58,7 +58,7 @@ describe("HologramOverview3D (M4.4)", () => {
     fireEvent.click(peelBtn);
     expect(peelBtn).toHaveAttribute("aria-pressed", "false");
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry Live CUDA" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try the live view again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByLabelText("Close hologram overview"));

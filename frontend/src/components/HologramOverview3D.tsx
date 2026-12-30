@@ -40,6 +40,8 @@ export interface HologramOverview3DProps {
   onRetryLive?: () => void;
   onFlyTo?: (posEnu: Vec3) => void;
   onClose?: () => void;
+  /** The playback dock is on the screen too, so the controls move above it. */
+  aboveDock?: boolean;
 }
 
 const POINTS_VERT = /* glsl */ `
@@ -91,6 +93,7 @@ export function HologramOverview3D({
   onRetryLive,
   onFlyTo,
   onClose,
+  aboveDock = false,
 }: HologramOverview3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -610,14 +613,14 @@ export function HologramOverview3D({
               onClick={onRetryLive}
               className="rounded-full bg-[#f2c230] px-3 py-1 text-[11px] font-semibold text-[#14120c] hover:brightness-105"
             >
-              Retry Live CUDA
+              Try the live view again
             </button>
           )}
         </div>
       )}
 
       {/* Hologram Cutaway & Layer Controls Dock */}
-      <div className="pointer-events-auto fixed bottom-24 left-1/2 z-30 flex -translate-x-1/2 flex-col gap-2 rounded-2xl border border-cyan-400/30 bg-[#0e121a]/90 px-4 py-2.5 font-mono text-[10px] text-zinc-200 shadow-2xl backdrop-blur-md">
+      <div className={`pointer-events-auto fixed left-1/2 ${aboveDock ? "bottom-40" : "bottom-24"} z-30 flex -translate-x-1/2 flex-col gap-2 rounded-2xl border border-cyan-400/30 bg-[#0e121a]/90 px-4 py-2.5 font-mono text-[10px] text-zinc-200 shadow-2xl backdrop-blur-md`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="font-bold text-cyan-300">Z-CUT</span>
