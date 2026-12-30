@@ -489,3 +489,16 @@ export interface FloorPlanMeta {
   area_m2: number;
   [key: string]: unknown;
 }
+
+export interface EsdfMeta {
+  schema_version: string;
+  encoding: string;
+  origin: [number, number, number];
+  voxel_m: number;
+  dims: [number, number, number];
+  esdf_min_m: number;
+  esdf_max_m: number;
+  scale: number;
+  offset: number;
+  stats?: Record<string, unknown>;
+}

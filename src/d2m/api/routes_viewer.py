@@ -18,6 +18,7 @@ from d2m.api.schemas import (
     CollisionMetaResponse,
     CoursePayload,
     CoursePreset,
+    EsdfMetaResponse,
     FloorPlanMetaResponse,
     HitboxesPayload,
     JobRecord,
@@ -42,6 +43,11 @@ RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE, HOLOGRAM_POINTS_FILE = 
     "floor_plan.png",
     "floor_plan.json",
     "hologram_points.bin",
+)
+ESDF_GRID_FILE, ESDF_META_FILE, TSDF_MESH_FILE = (
+    "esdf_grid.bin",
+    "esdf_meta.json",
+    "tsdf_mesh.bin",
 )
 REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
 VIDEO_FILE = "flythrough.mp4"
@@ -544,6 +550,50 @@ def get_viewer_hologram_points(request: Request, job_id: str) -> Response:
             detail=f"No {HOLOGRAM_POINTS_FILE} found for job '{clean_id}'.",
         )
     return Response(content=pts_path.read_bytes(), media_type="application/octet-stream")
+
+
+@router.get("/{job_id}/esdf/meta", response_model=EsdfMetaResponse)
+def get_viewer_esdf_meta(request: Request, job_id: str) -> EsdfMetaResponse:
+    """Metadata for quantized ``esdf_grid.bin`` (M4.7)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    meta_path = _resolve_job_run_dir(store, job, clean_id) / ESDF_META_FILE
+    if not meta_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {ESDF_META_FILE} found for job '{clean_id}'.",
+        )
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    reject_nan_json(raw)
+    return EsdfMetaResponse.model_validate(raw)
+
+
+@router.get("/{job_id}/esdf")
+def get_viewer_esdf(request: Request, job_id: str) -> Response:
+    """Serve ``zlib``-compressed ``int8`` Euclidean Signed Distance Field (M4.7)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    esdf_path = _resolve_job_run_dir(store, job, clean_id) / ESDF_GRID_FILE
+    if not esdf_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {ESDF_GRID_FILE} found for job '{clean_id}'.",
+        )
+    return Response(content=esdf_path.read_bytes(), media_type="application/octet-stream")
+
+
+@router.get("/{job_id}/tsdf-mesh")
+def get_viewer_tsdf_mesh(request: Request, job_id: str) -> Response:
+    """Serve ``zlib``-compressed ``D2MM`` Surface Nets proxy collision mesh (M4.7)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    mesh_path = _resolve_job_run_dir(store, job, clean_id) / TSDF_MESH_FILE
+    if not mesh_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {TSDF_MESH_FILE} found for job '{clean_id}'.",
+        )
+    return Response(content=mesh_path.read_bytes(), media_type="application/octet-stream")
 
 
 @router.get("/{job_id}/reflight", response_model=ReflightResponse)

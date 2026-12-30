@@ -13,6 +13,7 @@ import type {
   CollisionMeta,
   CourseFile,
   CoursePreset,
+  EsdfMeta,
   FloorPlanMeta,
   HitboxesFile,
   NearestFrameResponse,
@@ -314,6 +315,42 @@ export async function getViewerHologramPoints(
     throw new ApiError(res.status, await parseErrorDetail(res));
   }
   return res.arrayBuffer();
+}
+
+export function getViewerEsdfMeta(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<EsdfMeta> {
+  return requestJson<EsdfMeta>(
+    `/api/viewer/${encodeURIComponent(jobId)}/esdf/meta`,
+    { signal }
+  );
+}
+
+export async function getViewerEsdfGrid(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  const res = await fetch(apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/esdf`), {
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function getViewerTsdfMesh(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  const res = await fetch(apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/tsdf-mesh`), {
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
+  }
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 export function getViewerReflight(jobId: string, signal?: AbortSignal): Promise<ReflightPlan> {

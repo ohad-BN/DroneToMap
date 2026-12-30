@@ -68,7 +68,56 @@ def cmd_build(args: argparse.Namespace) -> int:
         return 2
     path_xyz = np.asarray([f["pos"] for f in frames], dtype=np.float64)
 
-    if args.mode == "consensus":
+    esdf_arr: np.ndarray | None = None
+    wrote_tsdf = False
+    if args.mode == "tsdf":
+        from d2m.collision.tsdf_esdf import (
+            ESDF_GRID_FILE,
+            ESDF_META_FILE,
+            TSDF_MESH_FILE,
+            TsdfConfig,
+            build_tsdf_from_ply_gpu,
+            encode_esdf_grid,
+            encode_tsdf_mesh,
+        )
+
+        tsdf_cfg = TsdfConfig(
+            voxel_m=float(args.voxel),
+            max_spread_m=max(float(args.max_spread), 0.10) if args.max_spread == 0.08 else float(args.max_spread),
+            max_incidence_deg=max(float(args.max_incidence_deg), 72.0)
+            if args.max_incidence_deg == 68.0
+            else float(args.max_incidence_deg),
+            tube_radius_m=min(float(args.tube_radius), 0.45),
+            margin_m=float(args.margin),
+        )
+        res_tsdf = build_tsdf_from_ply_gpu(
+            ply_path,
+            path_xyz,
+            config=tsdf_cfg,
+            cpu_only=bool(args.cpu_only),
+        )
+        grid = res_tsdf["grid"]
+        origin = res_tsdf["origin"]
+        stats = res_tsdf["stats"]
+        esdf_arr = res_tsdf["esdf"]
+        mesh_pos, mesh_nrm, mesh_idx = res_tsdf["mesh"]
+
+        esdf_bytes, esdf_meta = encode_esdf_grid(
+            esdf_arr,
+            origin,
+            float(stats["voxel_m"]),
+            esdf_min_m=tsdf_cfg.esdf_min_m,
+            esdf_max_m=tsdf_cfg.esdf_max_m,
+            stats=stats,
+        )
+        mesh_bytes = encode_tsdf_mesh(mesh_pos, mesh_nrm, mesh_idx)
+        _atomic_write_bytes(run_dir / ESDF_GRID_FILE, esdf_bytes)
+        _atomic_write_json(run_dir / ESDF_META_FILE, esdf_meta)
+        _atomic_write_bytes(run_dir / TSDF_MESH_FILE, mesh_bytes)
+        stats["esdf_size_kb"] = round(len(esdf_bytes) / 1024.0, 1)
+        stats["tsdf_mesh_size_kb"] = round(len(mesh_bytes) / 1024.0, 1)
+        wrote_tsdf = True
+    elif args.mode == "consensus":
         from d2m.collision.depth_consensus import ConsensusConfig, build_consensus_collision_grid
 
         cfg = ConsensusConfig(
@@ -115,6 +164,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             grid,
             origin,
             float(stats["voxel_m"]),
+            path_xyz=path_xyz,
+            esdf=esdf_arr,
         )
         stats.update(obj_summary)
         if args.semantic_ai and boxes:
@@ -149,6 +200,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     extra = ""
     if "discarded_noise_pct" in stats:
         extra += f", discarded={stats['discarded_noise_pct']}%"
+    if wrote_tsdf:
+        extra += (
+            f", esdf={stats.get('esdf_size_kb', 0)}KB"
+            f", mesh={stats.get('tsdf_mesh_tris', 0)}tris ({stats.get('tsdf_mesh_size_kb', 0)}KB)"
+        )
     if "objects_extracted" in stats:
         extra += f", planes={stats.get('planes_found', 0)}, objects={stats['objects_extracted']}"
     if "peak_vram_mb" in stats:
@@ -202,9 +258,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--margin", type=float, default=15.0, help="Bounding margin around path [m].")
     p_build.add_argument(
         "--mode",
-        choices=["consensus", "legacy"],
-        default="consensus",
-        help="Occupancy builder mode: multi-view depth-spread consensus (default) or legacy raw PLY.",
+        choices=["tsdf", "consensus", "legacy"],
+        default="tsdf",
+        help="Occupancy/physics mode: TSDF+ESDF+Surface Nets (default), depth consensus, or legacy raw PLY.",
     )
     p_build.add_argument(
         "--extract-objects",

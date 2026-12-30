@@ -314,6 +314,23 @@ class CollisionMetaResponse(BaseModel):
     stats: dict[str, Any] = Field(default_factory=dict)
 
 
+class EsdfMetaResponse(BaseModel):
+    """Metadata for ``esdf_grid.bin`` returned by ``GET /api/viewer/{id}/esdf/meta`` (M4.7)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = "1.0"
+    encoding: str = "zlib_int8_xmajor"
+    origin: list[float]
+    voxel_m: float
+    dims: list[int]
+    esdf_min_m: float
+    esdf_max_m: float
+    scale: float
+    offset: float
+    stats: dict[str, Any] = Field(default_factory=dict)
+
+
 class HitboxesPayload(BaseModel):
     """Payload for ``GET/PUT /api/viewer/{id}/hitboxes``."""
 

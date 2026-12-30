@@ -243,6 +243,77 @@ def fit_obb_25d(
     )
 
 
+def _point_to_obb_min_dist(points_enu: np.ndarray, box: HitboxItem) -> float:
+    """Minimum Euclidean distance from any point in ``points_enu`` to an AABB/OBB."""
+    if len(points_enu) == 0:
+        return float("inf")
+    c = np.asarray(box.center, dtype=np.float64)
+    half = np.asarray(box.size, dtype=np.float64) * 0.5
+    rel = points_enu - c[None, :]
+    if box.type == "obb" and box.quat_wxyz:
+        w, x, y, z = (float(v) for v in box.quat_wxyz)
+        n = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+        w, x, y, z = w / n, -x / n, -y / n, -z / n  # inverse rotation
+        rot = np.array(
+            [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+                [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+                [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+            ],
+            dtype=np.float64,
+        )
+        local = rel @ rot.T
+    else:
+        local = rel
+    clamped = np.clip(local, -half[None, :], half[None, :])
+    dists = np.linalg.norm(local - clamped, axis=1)
+    return float(dists.min())
+
+
+def _sample_obb_interior_free_fraction(
+    box: HitboxItem,
+    esdf: np.ndarray,
+    origin: np.ndarray,
+    voxel_m: float,
+) -> float:
+    """Sample points inside ``box`` and return the fraction with ``esdf > +voxel_m`` (free air)."""
+    c = np.asarray(box.center, dtype=np.float64)
+    half = np.asarray(box.size, dtype=np.float64) * 0.5
+    nx = max(2, min(9, int(math.ceil(box.size[0] / max(voxel_m, 0.1)))))
+    ny = max(2, min(9, int(math.ceil(box.size[1] / max(voxel_m, 0.1)))))
+    nz = max(2, min(9, int(math.ceil(box.size[2] / max(voxel_m, 0.1)))))
+    gx = np.linspace(-half[0] * 0.85, half[0] * 0.85, nx)
+    gy = np.linspace(-half[1] * 0.85, half[1] * 0.85, ny)
+    gz = np.linspace(-half[2] * 0.85, half[2] * 0.85, nz)
+    xx, yy, zz = np.meshgrid(gx, gy, gz, indexing="ij")
+    local = np.stack([xx.ravel(), yy.ravel(), zz.ravel()], axis=1)
+
+    if box.type == "obb" and box.quat_wxyz:
+        w, x, y, z = (float(v) for v in box.quat_wxyz)
+        n = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+        w, x, y, z = w / n, x / n, y / n, z / n
+        rot = np.array(
+            [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+                [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+                [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+            ],
+            dtype=np.float64,
+        )
+        world = local @ rot.T + c[None, :]
+    else:
+        world = local + c[None, :]
+
+    dims = np.array(esdf.shape, dtype=np.int64)
+    idx = np.floor((world - np.asarray(origin, dtype=np.float64)) / float(voxel_m)).astype(np.int64)
+    valid = ((idx >= 0) & (idx < dims)).all(axis=1)
+    if not valid.any():
+        return 0.0
+    iv = idx[valid]
+    vals = esdf[iv[:, 0], iv[:, 1], iv[:, 2]]
+    return float((vals > float(voxel_m)).mean())
+
+
 def extract_object_obbs(
     grid: np.ndarray,
     origin: np.ndarray,
@@ -257,20 +328,39 @@ def extract_object_obbs(
     min_volume_m3: float = 0.04,
     max_objects: int = 64,
     seed: int = 42,
+    path_xyz: np.ndarray | None = None,
+    esdf: np.ndarray | None = None,
+    min_solidity: float = 0.28,
+    max_object_dim_m: float = 3.5,
+    max_free_fraction: float = 0.05,
+    path_clearance_m: float = 0.35,
 ) -> tuple[list[HitboxItem], dict[str, Any]]:
-    """Separate structural planes from ``grid`` and extract non-planar object OBBs."""
+    """Separate structural planes from ``grid`` and extract non-planar, hallway-safe object OBBs.
+
+    Auto-extracted OBBs must pass 4 hard physical gates (M4.7):
+      1. **Path clearance**: minimum distance to ``path_xyz`` >= ``path_clearance_m``.
+      2. **Free-space purity**: interior fraction with ``esdf > +voxel_m`` < ``max_free_fraction``.
+      3. **Solidity / fill ratio**: solid voxels / OBB voxel volume >= ``min_solidity``.
+      4. **Physical size cap**: ``max(size_x, size_y, size_z) <= max_object_dim_m``.
+    """
     solid_idx = np.argwhere(grid)
+    empty_summary = {
+        "planes_found": 0,
+        "wall_planes": 0,
+        "floor_planes": 0,
+        "ceiling_planes": 0,
+        "objects_extracted": 0,
+        "rejected_path": 0,
+        "rejected_hollow": 0,
+        "rejected_free_space": 0,
+        "rejected_size": 0,
+    }
     if len(solid_idx) == 0:
-        return [], {
-            "planes_found": 0,
-            "wall_planes": 0,
-            "floor_planes": 0,
-            "ceiling_planes": 0,
-            "objects_extracted": 0,
-        }
+        return [], empty_summary
 
     orig = np.asarray(origin, dtype=np.float64)
     pts_enu = (solid_idx.astype(np.float64) + 0.5) * float(voxel_m) + orig
+    path_arr = np.asarray(path_xyz, dtype=np.float64) if path_xyz is not None and len(path_xyz) > 0 else None
 
     planes, residual_mask = extract_structural_planes(
         pts_enu,
@@ -285,10 +375,16 @@ def extract_object_obbs(
     if len(res_idx) > 0:
         res_grid[res_idx[:, 0], res_idx[:, 1], res_idx[:, 2]] = True
 
+    rejected_path = 0
+    rejected_hollow = 0
+    rejected_free_space = 0
+    rejected_size = 0
+
     labeled, num_features = ndimage.label(res_grid, structure=np.ones((3, 3, 3), dtype=np.uint8))
-    candidates: list[tuple[float, np.ndarray]] = []
+    candidates: list[tuple[float, HitboxItem]] = []
     if num_features > 0:
         slices = ndimage.find_objects(labeled)
+        vox_vol = float(voxel_m) ** 3
         for comp_id, sl in enumerate(slices, start=1):
             if sl is None:
                 continue
@@ -302,26 +398,54 @@ def extract_object_obbs(
                 continue
             xy_span = comp_pts[:, :2].max(axis=0) - comp_pts[:, :2].min(axis=0)
             if float(max(xy_span[0], xy_span[1])) > float(max_footprint_m):
+                rejected_size += 1
                 continue
-            vol_est = float(len(comp_pts)) * (float(voxel_m) ** 3)
+            vol_est = float(len(comp_pts)) * vox_vol
             if vol_est < float(min_volume_m3):
                 continue
-            candidates.append((vol_est, comp_pts))
+
+            obb = fit_obb_25d(
+                comp_pts,
+                box_id="obj_tmp",
+                label="Obstacle",
+                kind="obstacle",
+                min_dim_m=max(0.15, float(voxel_m) * 0.8),
+            )
+
+            # Gate 4: Physical size cap (structural walls belong to TSDF mesh, not obstacle OBBs)
+            if max(obb.size) > float(max_object_dim_m):
+                rejected_size += 1
+                continue
+
+            # Gate 3: Solidity / fill ratio (reject hollow L-shaped hallway corners)
+            obb_vol = max(obb.size[0] * obb.size[1] * obb.size[2], 1e-6)
+            solidity = vol_est / obb_vol
+            if solidity < float(min_solidity):
+                rejected_hollow += 1
+                continue
+
+            # Gate 1: Strict flight-path clearance (never wrap a box across flown hallway air)
+            if path_arr is not None:
+                if _point_to_obb_min_dist(path_arr, obb) < float(path_clearance_m):
+                    rejected_path += 1
+                    continue
+
+            # Gate 2: ESDF free-space purity (reject boxes filled with carved positive hallway air)
+            if esdf is not None:
+                free_frac = _sample_obb_interior_free_fraction(obb, esdf, orig, float(voxel_m))
+                if free_frac >= float(max_free_fraction):
+                    rejected_free_space += 1
+                    continue
+
+            candidates.append((vol_est, obb))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
     candidates = candidates[: int(max_objects)]
 
-    boxes: list[HitboxItem] = []
-    for i, (_, comp_pts) in enumerate(candidates, start=1):
-        boxes.append(
-            fit_obb_25d(
-                comp_pts,
-                box_id=f"obj_{i:03d}",
-                label=f"Obstacle {i}",
-                kind="obstacle",
-                min_dim_m=max(0.15, float(voxel_m) * 0.8),
-            )
-        )
+    boxes: list[HitboxItem] = [
+        obb.model_copy(update={"id": f"obj_{i:03d}", "label": f"Obstacle {i}"})
+        for i, (_, obb) in enumerate(candidates, start=1)
+    ]
 
     summary = {
         "planes_found": len(planes),
@@ -329,6 +453,10 @@ def extract_object_obbs(
         "floor_planes": sum(1 for p in planes if p.kind == "floor"),
         "ceiling_planes": sum(1 for p in planes if p.kind == "ceiling"),
         "objects_extracted": len(boxes),
+        "rejected_path": rejected_path,
+        "rejected_hollow": rejected_hollow,
+        "rejected_free_space": rejected_free_space,
+        "rejected_size": rejected_size,
     }
     return boxes, summary
 

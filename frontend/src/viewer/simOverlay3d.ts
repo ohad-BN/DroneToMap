@@ -24,6 +24,7 @@ import {
 } from "./hitboxShaders";
 import type { GhostPose } from "./raceManager";
 import type { RacingSplinePoint } from "./racingLine";
+import type { TsdfSurfaceMesh } from "./tsdfMeshLoader";
 import type { GreedyMeshResult, VoxelMeshGroupBuffers } from "./voxelMesher";
 
 const MAX_OCCLUDER_INSTANCES = 4500;
@@ -803,33 +804,83 @@ export class SimOverlay3D {
     }
 
     for (const b of boxes) {
-      const kind: HitboxSemanticKind =
-        b.kind === "nofly" ? "nofly" : b.kind === "building" ? "building" : "obstacle";
-      const boxGeo = new THREE.BoxGeometry(b.size[0], b.size[2], b.size[1]);
-      const fillMat = createHitboxFillMaterial(kind, "solid");
-      const edgeGeo = new THREE.EdgesGeometry(boxGeo, 25);
-      const edgeMat = createOccludedOutlineMaterial(kind, 0.95);
+      this.appendBoxHitbox(b, depthPrepassMat);
+    }
+  }
 
-      const holder = new THREE.Group();
-      holder.position.copy(enuToThree(b.center));
-      if (b.type === "obb" && b.quat_wxyz) {
-        const [w, x, y, z] = b.quat_wxyz;
-        // Convert ENU quaternion (x, y, z) -> Three.js Y-up (x, z, -y)
-        holder.quaternion.set(x, z, -y, w).normalize();
-      }
-      const depthMesh = new THREE.Mesh(boxGeo, depthPrepassMat);
+  private appendBoxHitbox(b: HitboxItem, depthPrepassMat: THREE.MeshBasicMaterial): void {
+    const kind: HitboxSemanticKind =
+      b.kind === "nofly" ? "nofly" : b.kind === "building" ? "building" : "obstacle";
+    const boxGeo = new THREE.BoxGeometry(b.size[0], b.size[2], b.size[1]);
+    const fillMat = createHitboxFillMaterial(kind, "solid");
+    const edgeGeo = new THREE.EdgesGeometry(boxGeo, 25);
+    const edgeMat = createOccludedOutlineMaterial(kind, 0.95);
+
+    const holder = new THREE.Group();
+    holder.position.copy(enuToThree(b.center));
+    if (b.type === "obb" && b.quat_wxyz) {
+      const [w, x, y, z] = b.quat_wxyz;
+      // Convert ENU quaternion (x, y, z) -> Three.js Y-up (x, z, -y)
+      holder.quaternion.set(x, z, -y, w).normalize();
+    }
+    const depthMesh = new THREE.Mesh(boxGeo, depthPrepassMat);
+    depthMesh.renderOrder = 0;
+    const mesh = new THREE.Mesh(boxGeo, fillMat);
+    mesh.renderOrder = 1;
+    mesh.visible = false;
+    const lines = new THREE.LineSegments(edgeGeo, edgeMat);
+    lines.renderOrder = 2;
+    holder.add(depthMesh, mesh, lines);
+    this.hitboxBoxesGroup.add(holder);
+
+    this.hitboxFillEntries.push({ kind, mat: fillMat, mesh });
+    this.hitboxEdgeEntries.push({ kind, mat: edgeMat, lines });
+    this.hitboxDisposables.push(boxGeo, fillMat, edgeGeo, edgeMat);
+  }
+
+  /**
+   * Bind a smooth M4.7 TSDF Surface Nets proxy mesh with strict Two-Pass Depth-Prepass
+   * occluded outlines (zero X-Ray bleed, zero blocky voxel stairs).
+   */
+  public setTsdfSurfaceMesh(tsdfMesh: TsdfSurfaceMesh, boxes: HitboxItem[]): void {
+    this.clearHitboxVisuals();
+
+    const depthPrepassMat = createDepthPrepassMaterial();
+    this.hitboxDisposables.push(depthPrepassMat);
+
+    if (tsdfMesh.triCount > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(tsdfMesh.positionsThree, 3));
+      geo.setAttribute("normal", new THREE.BufferAttribute(tsdfMesh.normalsThree, 3));
+      geo.setIndex(new THREE.BufferAttribute(tsdfMesh.indices, 1));
+
+      // Pass 1 (renderOrder = 0): depth-only occluder across full scene
+      const depthMesh = new THREE.Mesh(geo, depthPrepassMat);
       depthMesh.renderOrder = 0;
-      const mesh = new THREE.Mesh(boxGeo, fillMat);
+      this.hitboxWallsGroup.add(depthMesh);
+
+      // Pass 2 (renderOrder = 1): optional solid debug fill
+      const fillMat = createHitboxFillMaterial("wall", "solid");
+      const mesh = new THREE.Mesh(geo, fillMat);
       mesh.renderOrder = 1;
       mesh.visible = false;
+      this.hitboxWallsGroup.add(mesh);
+
+      // Pass 3 (renderOrder = 2): crisp occluded crease outlines on angled/structural edges
+      const edgeGeo = new THREE.EdgesGeometry(geo, 30);
+      const edgeMat = createOccludedOutlineMaterial("wall", 0.85);
       const lines = new THREE.LineSegments(edgeGeo, edgeMat);
       lines.renderOrder = 2;
-      holder.add(depthMesh, mesh, lines);
-      this.hitboxBoxesGroup.add(holder);
+      this.hitboxWallsGroup.add(lines);
 
-      this.hitboxFillEntries.push({ kind, mat: fillMat, mesh });
-      this.hitboxEdgeEntries.push({ kind, mat: edgeMat, lines });
-      this.hitboxDisposables.push(boxGeo, fillMat, edgeGeo, edgeMat);
+      this.hitboxFillEntries.push({ kind: "wall", mat: fillMat, mesh });
+      this.hitboxEdgeEntries.push({ kind: "wall", mat: edgeMat, lines });
+      this.hitboxDisposables.push(geo, fillMat, edgeGeo, edgeMat);
+      this.hasCleanHitboxPrepass = true;
+    }
+
+    for (const b of boxes) {
+      this.appendBoxHitbox(b, depthPrepassMat);
     }
   }
 

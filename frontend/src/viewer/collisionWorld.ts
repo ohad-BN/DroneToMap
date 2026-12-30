@@ -5,7 +5,7 @@
  * samples nearby wireframe boxes for debug rendering.
  */
 
-import type { CollisionMeta, HitboxItem } from "../api/types";
+import type { CollisionMeta, EsdfMeta, HitboxItem } from "../api/types";
 import {
   clamp,
   quatNormalize,
@@ -145,6 +145,12 @@ export class CollisionWorld {
   private readonly grid: Uint8Array;
   public readonly boxes: HitboxItem[];
 
+  // Optional M4.7 smooth Euclidean Signed Distance Field (meters)
+  private esdfData: Float32Array | null = null;
+  private esdfOrigin: Vec3 = [0, 0, 0];
+  private esdfVoxelM = 0.2;
+  private esdfDims: [number, number, number] = [0, 0, 0];
+
   constructor(
     grid: Uint8Array,
     origin: Vec3,
@@ -198,7 +204,122 @@ export class CollisionWorld {
     return this.grid;
   }
 
+  public get hasEsdf(): boolean {
+    return this.esdfData !== null && this.esdfData.length > 0;
+  }
+
+  public attachEsdfArray(
+    data: Float32Array,
+    origin: Vec3,
+    voxelM: number,
+    dims: [number, number, number]
+  ): void {
+    const expected = dims[0] * dims[1] * dims[2];
+    if (expected <= 0 || data.length !== expected) {
+      throw new Error(`ESDF size mismatch: got ${data.length}, expected ${expected}.`);
+    }
+    this.esdfData = data;
+    this.esdfOrigin = [origin[0], origin[1], origin[2]];
+    this.esdfVoxelM = Math.max(0.05, sanitizeFinite(voxelM, 0.2));
+    this.esdfDims = [dims[0], dims[1], dims[2]];
+  }
+
+  public async attachEsdf(compressed: Uint8Array, meta: EsdfMeta): Promise<void> {
+    const raw = await inflateZlibBytes(compressed);
+    const total = meta.dims[0] * meta.dims[1] * meta.dims[2];
+    if (raw.byteLength < total) {
+      throw new Error(`ESDF inflate mismatch: got ${raw.byteLength} bytes, expected >= ${total}.`);
+    }
+    const q = new Int8Array(raw.buffer, raw.byteOffset, total);
+    const out = new Float32Array(total);
+    const scale = meta.scale;
+    const offset = meta.offset;
+    for (let i = 0; i < total; i++) {
+      out[i] = q[i] * scale + offset;
+    }
+    this.attachEsdfArray(out, meta.origin, meta.voxel_m, meta.dims);
+  }
+
+  private sampleEsdfAtIndex(i: number, j: number, k: number): number {
+    const [, ny, nz] = this.esdfDims;
+    return this.esdfData![(i * ny + j) * nz + k];
+  }
+
+  /**
+   * Trilinear ESDF signed distance in meters (+ free air, 0 surface, - inside solid).
+   * Returns NaN when ESDF is not attached or point lies outside the ESDF volume.
+   */
+  public sampleEsdfDistance(p: Vec3): number {
+    if (!this.esdfData) return Number.NaN;
+    const [nx, ny, nz] = this.esdfDims;
+    if (nx < 2 || ny < 2 || nz < 2) return Number.NaN;
+    const gx = (p[0] - this.esdfOrigin[0]) / this.esdfVoxelM - 0.5;
+    const gy = (p[1] - this.esdfOrigin[1]) / this.esdfVoxelM - 0.5;
+    const gz = (p[2] - this.esdfOrigin[2]) / this.esdfVoxelM - 0.5;
+    if (gx < 0 || gy < 0 || gz < 0 || gx > nx - 1 || gy > ny - 1 || gz > nz - 1) {
+      return Number.NaN;
+    }
+
+    const i0 = Math.min(nx - 2, Math.max(0, Math.floor(gx)));
+    const j0 = Math.min(ny - 2, Math.max(0, Math.floor(gy)));
+    const k0 = Math.min(nz - 2, Math.max(0, Math.floor(gz)));
+    const fx = gx - i0;
+    const fy = gy - j0;
+    const fz = gz - k0;
+
+    const c000 = this.sampleEsdfAtIndex(i0, j0, k0);
+    const c001 = this.sampleEsdfAtIndex(i0, j0, k0 + 1);
+    const c010 = this.sampleEsdfAtIndex(i0, j0 + 1, k0);
+    const c011 = this.sampleEsdfAtIndex(i0, j0 + 1, k0 + 1);
+    const c100 = this.sampleEsdfAtIndex(i0 + 1, j0, k0);
+    const c101 = this.sampleEsdfAtIndex(i0 + 1, j0, k0 + 1);
+    const c110 = this.sampleEsdfAtIndex(i0 + 1, j0 + 1, k0);
+    const c111 = this.sampleEsdfAtIndex(i0 + 1, j0 + 1, k0 + 1);
+
+    const c00 = c000 + (c001 - c000) * fz;
+    const c01 = c010 + (c011 - c010) * fz;
+    const c10 = c100 + (c101 - c100) * fz;
+    const c11 = c110 + (c111 - c110) * fz;
+    const c0 = c00 + (c01 - c00) * fy;
+    const c1 = c10 + (c11 - c10) * fy;
+    return c0 + (c1 - c0) * fx;
+  }
+
+  /** Normalized central-difference ESDF gradient pointing away from solid surfaces. */
+  public sampleEsdfGradient(p: Vec3): Vec3 | null {
+    if (!this.esdfData) return null;
+    const h = Math.max(0.05, this.esdfVoxelM * 0.5);
+    const d0 = this.sampleEsdfDistance(p);
+    if (!Number.isFinite(d0)) return null;
+
+    const diffAxis = (dx: number, dy: number, dz: number): number => {
+      const dp = this.sampleEsdfDistance([p[0] + dx, p[1] + dy, p[2] + dz]);
+      const dm = this.sampleEsdfDistance([p[0] - dx, p[1] - dy, p[2] - dz]);
+      if (Number.isFinite(dp) && Number.isFinite(dm)) return dp - dm;
+      if (Number.isFinite(dp)) return (dp - d0) * 2;
+      if (Number.isFinite(dm)) return (d0 - dm) * 2;
+      return 0;
+    };
+
+    const gx = diffAxis(h, 0, 0);
+    const gy = diffAxis(0, h, 0);
+    const gz = diffAxis(0, 0, h);
+    const n = Math.hypot(gx, gy, gz);
+    if (!Number.isFinite(n) || n < 1e-6) return null;
+    return [gx / n, gy / n, gz / n];
+  }
+
   public isPointSolid(p: Vec3): boolean {
+    if (this.esdfData) {
+      const d = this.sampleEsdfDistance(p);
+      if (Number.isFinite(d)) {
+        if (d <= 0.0) return true;
+        for (const box of this.boxes) {
+          if (closestPointOnBox(p, box).dist <= 1e-6) return true;
+        }
+        return false;
+      }
+    }
     if (this.grid.length > 0) {
       const i = Math.floor((p[0] - this.origin[0]) / this.voxelM);
       const j = Math.floor((p[1] - this.origin[1]) / this.voxelM);
@@ -239,8 +360,56 @@ export class CollisionWorld {
         curPos[2] + stepDelta[2],
       ];
 
-      // 1. Voxel sphere contacts
-      if (this.grid.length > 0) {
+      // 1. Smooth ESDF continuous distance & gradient-normal contact (M4.7), fallback to discrete voxels
+      let esdfHandled = false;
+      if (this.esdfData) {
+        for (let iter = 0; iter < 3; iter++) {
+          const d = this.sampleEsdfDistance(curPos);
+          if (!Number.isFinite(d)) break;
+          esdfHandled = true;
+          if (d >= radiusM) break;
+          const grad = this.sampleEsdfGradient(curPos) ?? [0, 0, 1];
+          const normalEnu = normalizeUnitNormal(grad[0], grad[1], grad[2]);
+          anyHit = true;
+          const penRaw = Math.max(0, radiusM - d);
+          const impactSpeedMps = Math.max(
+            0,
+            -(inVel[0] * normalEnu[0] + inVel[1] * normalEnu[1] + inVel[2] * normalEnu[2])
+          );
+          subContacts.push({
+            pointEnu: [
+              curPos[0] - normalEnu[0] * d,
+              curPos[1] - normalEnu[1] * d,
+              curPos[2] - normalEnu[2] * d,
+            ],
+            normalEnu,
+            impactSpeedMps: Number.isFinite(impactSpeedMps) ? impactSpeedMps : 0,
+            penetrationM: Number.isFinite(penRaw) ? penRaw : 0,
+            source: "voxel",
+            surfaceClass: classifyVoxelSurface(normalEnu[2]),
+          });
+
+          const pen = penRaw + 1e-4;
+          curPos = [
+            curPos[0] + normalEnu[0] * pen,
+            curPos[1] + normalEnu[1] * pen,
+            curPos[2] + normalEnu[2] * pen,
+          ];
+          const vn =
+            curVel[0] * normalEnu[0] +
+            curVel[1] * normalEnu[1] +
+            curVel[2] * normalEnu[2];
+          if (vn < 0) {
+            curVel = [
+              curVel[0] - vn * normalEnu[0],
+              curVel[1] - vn * normalEnu[1],
+              curVel[2] - vn * normalEnu[2],
+            ];
+          }
+        }
+      }
+
+      if (!esdfHandled && this.grid.length > 0) {
         const minI = Math.floor((curPos[0] - radiusM - this.origin[0]) / this.voxelM);
         const maxI = Math.floor((curPos[0] + radiusM - this.origin[0]) / this.voxelM);
         const minJ = Math.floor((curPos[1] - radiusM - this.origin[1]) / this.voxelM);

@@ -101,3 +101,51 @@ def test_merge_preserves_manual_and_nofly(tmp_path) -> None:
     assert "obj_nofly" in ids
     assert "obj_001" in ids
     assert [b for b in merged.boxes if b.id == "obj_001"][0].label == "Chair"
+
+
+def test_hardened_gates_reject_hollow_hallway_corners_and_path_overlaps() -> None:
+    voxel_m = 0.20
+    origin = np.array([-4.0, -4.0, 0.0], dtype=np.float64)
+    grid = np.zeros((45, 45, 20), dtype=bool)
+
+    # Hollow L-shaped corner (2 thin walls meeting at a corner, mostly empty air inside!)
+    grid[5, 5:22, 1:12] = True
+    grid[5:22, 5, 1:12] = True
+
+    # Solid discrete pillar far away from flight path
+    grid[30:34, 30:34, 1:10] = True
+
+    # Flight path goes straight through the empty hallway interior of the L-corner
+    path_xyz = np.stack([np.full(10, -2.0), np.linspace(-2.0, 0.0, 10), np.full(10, 1.2)], axis=1)
+
+    boxes, summary = extract_object_obbs(
+        grid,
+        origin,
+        voxel_m,
+        max_planes=0,  # force L-corner to enter OBB gate checks directly
+        min_voxels=15,
+        min_solidity=0.28,
+        max_object_dim_m=3.5,
+        path_xyz=path_xyz,
+        path_clearance_m=0.35,
+    )
+
+    assert len(boxes) == 1
+    assert summary["rejected_hollow"] >= 1 or summary["rejected_size"] >= 1
+    # Surviving box must be the solid pillar around (2.4, 2.4, 1.1)
+    assert np.linalg.norm(np.array(boxes[0].center[:2]) - np.array([2.4, 2.4])) < 0.3
+
+    # Test ESDF free-space purity gate directly
+    esdf_all_free = np.full(grid.shape, 1.5, dtype=np.float32)
+    boxes_free, summary_free = extract_object_obbs(
+        grid,
+        origin,
+        voxel_m,
+        max_planes=0,
+        min_voxels=15,
+        esdf=esdf_all_free,
+        max_free_fraction=0.05,
+    )
+    assert len(boxes_free) == 0
+    assert summary_free["rejected_free_space"] >= 1
+

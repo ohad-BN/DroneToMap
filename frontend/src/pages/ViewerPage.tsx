@@ -17,9 +17,12 @@ import {
   getViewerCollisionGrid,
   getViewerCollisionMeta,
   getViewerCourse,
+  getViewerEsdfGrid,
+  getViewerEsdfMeta,
   getViewerFrames,
   getViewerHitboxes,
   getViewerPath,
+  getViewerTsdfMesh,
   putViewerCourse,
   renderViewerSnapshot,
 } from "../api/client";
@@ -103,6 +106,7 @@ import { RaceManager, type RaceSnapshot } from "../viewer/raceManager";
 import { sampleRacingSpline, type RacingSplinePoint } from "../viewer/racingLine";
 import { computeSceneBounds, type SceneBounds } from "../viewer/sceneBounds";
 import { SimOverlay3D } from "../viewer/simOverlay3d";
+import { decodeCompressedD2mmMesh, type TsdfSurfaceMesh } from "../viewer/tsdfMeshLoader";
 import { buildGreedyVoxelMeshFromGrid, type GreedyMeshResult } from "../viewer/voxelMesher";
 import { TrajectoryController } from "../viewer/trajectory";
 import { ViewerWsClient } from "../viewer/viewerWs";
@@ -264,6 +268,7 @@ export function ViewerPage() {
   const hitboxStyleRef = useRef<HitboxRenderStyle>("outline");
   const hitboxScopeRef = useRef<HitboxScope>("local");
   const greedyMeshRef = useRef<GreedyMeshResult | null>(null);
+  const tsdfMeshRef = useRef<TsdfSurfaceMesh | null>(null);
   const meshBuiltVersionRef = useRef<number>(-1);
   const crashTrackerRef = useRef<CrashTracker>(new CrashTracker());
   const hitFlashTimerRef = useRef<number | null>(null);
@@ -466,6 +471,7 @@ export function ViewerPage() {
     setHologramPointsBuf(null);
     meshBuiltVersionRef.current = -1;
     greedyMeshRef.current = null;
+    tsdfMeshRef.current = null;
     setHitboxMeshStats(null);
     let active = true;
     setLoading(true);
@@ -546,16 +552,43 @@ export function ViewerPage() {
       getViewerCollisionMeta(jobId).catch(() => null),
       getViewerCollisionGrid(jobId).catch(() => null),
       getViewerHitboxes(jobId).catch(() => null),
-    ]).then(async ([metaRes, gridBytes, hbRes]) => {
+      getViewerEsdfMeta(jobId).catch(() => null),
+      getViewerEsdfGrid(jobId).catch(() => null),
+      getViewerTsdfMesh(jobId).catch(() => null),
+    ]).then(async ([metaRes, gridBytes, hbRes, esdfMeta, esdfBytes, tsdfMeshBytes]) => {
       if (!active) return;
       const boxes = hbRes?.boxes ?? [];
+      let loadedTsdfMesh: TsdfSurfaceMesh | null = null;
+      if (tsdfMeshBytes) {
+        try {
+          loadedTsdfMesh = await decodeCompressedD2mmMesh(tsdfMeshBytes);
+        } catch {
+          loadedTsdfMesh = null;
+        }
+      }
+      if (!active) return;
+      tsdfMeshRef.current = loadedTsdfMesh;
+
       if (metaRes && gridBytes) {
         try {
           const cw = await CollisionWorld.fromCompressed(gridBytes, metaRes, boxes);
+          let hasEsdf = false;
+          if (esdfMeta && esdfBytes) {
+            try {
+              await cw.attachEsdf(esdfBytes, esdfMeta);
+              hasEsdf = cw.hasEsdf;
+            } catch {
+              hasEsdf = false;
+            }
+          }
           if (!active) return;
           collisionWorldRef.current = cw;
           setCollisionVersion((v) => v + 1);
-          setCollisionStatus(`${cw.solidVoxelsCount.toLocaleString()} voxels · ${boxes.length} boxes`);
+          const suffix = hasEsdf ? " · ESDF" : "";
+          const meshSuffix = loadedTsdfMesh ? ` · TSDF (${loadedTsdfMesh.triCount.toLocaleString()} tris)` : "";
+          setCollisionStatus(
+            `${cw.solidVoxelsCount.toLocaleString()} voxels · ${boxes.length} boxes${suffix}${meshSuffix}`
+          );
           return;
         } catch {
           // fall through to boxes-only
@@ -782,7 +815,9 @@ export function ViewerPage() {
     try {
       const ov = new SimOverlay3D(el);
       overlay3dRef.current = ov;
-      if (greedyMeshRef.current || collisionWorldRef.current?.boxes.length) {
+      if (tsdfMeshRef.current) {
+        ov.setTsdfSurfaceMesh(tsdfMeshRef.current, collisionWorldRef.current?.boxes ?? []);
+      } else if (greedyMeshRef.current || collisionWorldRef.current?.boxes.length) {
         ov.setHitboxGeometry(
           greedyMeshRef.current,
           collisionWorldRef.current?.boxes ?? []
@@ -797,20 +832,36 @@ export function ViewerPage() {
     }
   }, [trajectory]);
 
-  // M4.3 / M4.4: Lazily build greedy polygonal wall mesh off-main-thread when hitboxes or 3D hologram opens
+  // M4.3 / M4.4 / M4.7: Prefer smooth TSDF Surface Nets mesh for overlay outlines; build greedy mesh lazily for legacy/hologram
   useEffect(() => {
     const cw = collisionWorldRef.current;
     if ((!showHitboxes && !showMap3D) || !cw) return;
     if (meshBuiltVersionRef.current === collisionVersion) {
-      overlay3dRef.current?.setHitboxGeometry(greedyMeshRef.current, cw.boxes);
+      if (tsdfMeshRef.current) {
+        overlay3dRef.current?.setTsdfSurfaceMesh(tsdfMeshRef.current, cw.boxes);
+      } else {
+        overlay3dRef.current?.setHitboxGeometry(greedyMeshRef.current, cw.boxes);
+      }
       return;
+    }
+    if (tsdfMeshRef.current) {
+      setHitboxMeshStats({
+        mergedTris: tsdfMeshRef.current.triCount,
+        reductionPct: 0,
+      });
+      overlay3dRef.current?.setTsdfSurfaceMesh(tsdfMeshRef.current, cw.boxes);
+      dirtyRef.current = true;
+      // Only build greedy voxel mesh if 3D Hologram Overview needs it
+      if (!showMap3D) return;
     }
     meshBuiltVersionRef.current = collisionVersion;
     const rawGrid = cw.getRawGrid();
     if (rawGrid.length === 0 || cw.solidVoxelsCount === 0) {
       greedyMeshRef.current = null;
-      setHitboxMeshStats(null);
-      overlay3dRef.current?.setHitboxGeometry(null, cw.boxes);
+      if (!tsdfMeshRef.current) {
+        setHitboxMeshStats(null);
+        overlay3dRef.current?.setHitboxGeometry(null, cw.boxes);
+      }
       return;
     }
 
@@ -825,11 +876,13 @@ export function ViewerPage() {
     const applyMesh = (res: GreedyMeshResult) => {
       if (cancelled) return;
       greedyMeshRef.current = res;
-      setHitboxMeshStats({
-        mergedTris: res.mergedTris,
-        reductionPct: res.reductionPct,
-      });
-      overlay3dRef.current?.setHitboxGeometry(res, cw.boxes);
+      if (!tsdfMeshRef.current) {
+        setHitboxMeshStats({
+          mergedTris: res.mergedTris,
+          reductionPct: res.reductionPct,
+        });
+        overlay3dRef.current?.setHitboxGeometry(res, cw.boxes);
+      }
       dirtyRef.current = true;
     };
 
