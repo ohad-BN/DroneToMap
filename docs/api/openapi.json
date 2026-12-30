@@ -1764,6 +1764,16 @@
             "type": "boolean",
             "title": "Cuda Available"
           },
+          "viewer": {
+            "type": "string",
+            "enum": [
+              "server",
+              "browser"
+            ],
+            "title": "Viewer",
+            "description": "Who draws the scenes: the server on an NVIDIA card, or the browser on any card.",
+            "default": "server"
+          },
           "gpu_name": {
             "anyOf": [
               {
@@ -1947,7 +1957,7 @@
           },
           "work_res": {
             "type": "integer",
-            "maximum": 2048.0,
+            "maximum": 3840.0,
             "minimum": 256.0,
             "title": "Work Res",
             "default": 768
@@ -2128,10 +2138,22 @@
             "enum": [
               "v1",
               "v2",
-              "native"
+              "native",
+              "spirula"
             ],
             "title": "Engine Version",
             "default": "native"
+          },
+          "spirula_quality": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "standard",
+              "best",
+              "maximum"
+            ],
+            "title": "Spirula Quality",
+            "default": "best"
           },
           "skybox": {
             "anyOf": [
@@ -2985,7 +3007,8 @@
             "enum": [
               "d2m_v1",
               "d2m_v2",
-              "devenav"
+              "devenav",
+              "spirula"
             ],
             "title": "Engine",
             "default": "d2m_v2"
