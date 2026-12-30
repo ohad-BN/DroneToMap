@@ -90,7 +90,8 @@ free_gb="$(($(df -Pk "$HOME" | awk 'NR==2 {print $4}') / 1024 / 1024))"
 [ "$free_gb" -ge 20 ] || echo "Warning: only $free_gb GB free; 20 GB or more is recommended."
 
 mkdir -p "$CACHE"
-export PIP_CACHE_DIR="$CACHE/pip_cache" TORCH_EXTENSIONS_DIR="$CACHE/torch_ext"
+export PIP_CACHE_DIR="$CACHE/pip_cache" TORCH_EXTENSIONS_DIR="$CACHE/torch_ext" # launch_app.sh uses the same one
+export PATH="$VENV/bin:$PATH" # gsplat looks for ninja there
 PY="$VENV/bin/python"
 if [ ! -x "$PY" ]; then
   say "Creating the Python environment"

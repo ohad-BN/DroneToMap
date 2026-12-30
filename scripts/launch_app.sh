@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export D2M_CACHE_DIR="${D2M_CACHE_DIR:-$HOME/d2m_cache}"
-export PATH="$D2M_CACHE_DIR/node/bin:$PATH"
+export PATH="$D2M_CACHE_DIR/node/bin:$D2M_CACHE_DIR/venv/bin:$PATH" TORCH_EXTENSIONS_DIR="$D2M_CACHE_DIR/torch_ext"
 export HF_HOME="$D2M_CACHE_DIR/hf_cache" PYTHONPATH="$REPO/src"
 # Recordings: D2M_DATA_DIR, else ../data, else data/ inside the project
 if [ -z "${D2M_DATA_DIR:-}" ] && [ ! -d "$REPO/../data" ] && [ -d "$REPO/data" ]; then export D2M_DATA_DIR="$REPO/data"; fi
