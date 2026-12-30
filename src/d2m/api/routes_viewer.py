@@ -37,10 +37,11 @@ from d2m.notes import NotesFile, load_notes, write_notes
 from d2m.vram import release_cuda_cache, vram_snapshot
 
 # Written by d2m.gs.reliability, floor_plan, reflight and d2m.foveated.video, which need torch.
-RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE = (
+RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE, HOLOGRAM_POINTS_FILE = (
     "reliability.npz",
     "floor_plan.png",
     "floor_plan.json",
+    "hologram_points.bin",
 )
 REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
 VIDEO_FILE = "flythrough.mp4"
@@ -529,6 +530,20 @@ def get_viewer_floor_plan_meta(request: Request, job_id: str) -> FloorPlanMetaRe
     raw = json.loads(meta_path.read_text(encoding="utf-8"))
     reject_nan_json(raw)
     return FloorPlanMetaResponse.model_validate(raw)
+
+
+@router.get("/{job_id}/hologram-points")
+def get_viewer_hologram_points(request: Request, job_id: str) -> Response:
+    """Optional compact ``D2MP`` RGB point cloud for M4.4 3D Hologram Overview."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    pts_path = _resolve_job_run_dir(store, job, clean_id) / HOLOGRAM_POINTS_FILE
+    if not pts_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {HOLOGRAM_POINTS_FILE} found for job '{clean_id}'.",
+        )
+    return Response(content=pts_path.read_bytes(), media_type="application/octet-stream")
 
 
 @router.get("/{job_id}/reflight", response_model=ReflightResponse)

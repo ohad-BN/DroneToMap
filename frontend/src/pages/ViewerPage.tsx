@@ -6,6 +6,7 @@ import {
   getNearestViewerFrame,
   getViewerBundle,
   getViewerFloorPlanMeta,
+  getViewerHologramPoints,
   getViewerNotes,
   getViewerReflight,
   viewerFloorPlanUrl,
@@ -42,9 +43,9 @@ import type {
 } from "../api/types";
 import { BuilderToolbar } from "../components/BuilderToolbar";
 import { FlightHud } from "../components/FlightHud";
-import { FlightMap3D } from "../components/FlightMap3D";
 import { FloorPlanModal } from "../components/FloorPlanModal";
 import { HitboxLegend } from "../components/HitboxLegend";
+import { HologramOverview3D } from "../components/HologramOverview3D";
 import { NotesPanel } from "../components/NotesPanel";
 import { ReflightPanel } from "../components/ReflightPanel";
 import { SceneMinimap } from "../components/SceneMinimap";
@@ -158,6 +159,7 @@ export function ViewerPage() {
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
   const [floorPlanMeta, setFloorPlanMeta] = useState<FloorPlanMeta | null>(null);
+  const [hologramPointsBuf, setHologramPointsBuf] = useState<ArrayBuffer | null>(null);
   const [collisionVersion, setCollisionVersion] = useState(0);
   const [sceneBounds, setSceneBounds] = useState<SceneBounds>(() =>
     computeSceneBounds(null, [])
@@ -461,6 +463,7 @@ export function ViewerPage() {
     breadcrumbsRef.current = [];
     setBreadcrumbs([]);
     setFloorPlanMeta(null);
+    setHologramPointsBuf(null);
     meshBuiltVersionRef.current = -1;
     greedyMeshRef.current = null;
     setHitboxMeshStats(null);
@@ -794,10 +797,10 @@ export function ViewerPage() {
     }
   }, [trajectory]);
 
-  // M4.3: Lazily build greedy polygonal wall mesh off-main-thread when hitboxes are toggled on
+  // M4.3 / M4.4: Lazily build greedy polygonal wall mesh off-main-thread when hitboxes or 3D hologram opens
   useEffect(() => {
     const cw = collisionWorldRef.current;
-    if (!showHitboxes || !cw) return;
+    if ((!showHitboxes && !showMap3D) || !cw) return;
     if (meshBuiltVersionRef.current === collisionVersion) {
       overlay3dRef.current?.setHitboxGeometry(greedyMeshRef.current, cw.boxes);
       return;
@@ -854,7 +857,23 @@ export function ViewerPage() {
         cancelled = true;
       };
     }
-  }, [showHitboxes, collisionVersion]);
+  }, [showHitboxes, showMap3D, collisionVersion]);
+
+  // M4.4: Lazily fetch optional D2MP RGB point cloud when 3D Hologram Overview opens
+  useEffect(() => {
+    if (!showMap3D || !jobId || hologramPointsBuf) return;
+    let alive = true;
+    getViewerHologramPoints(jobId)
+      .then((buf) => {
+        if (alive) setHologramPointsBuf(buf);
+      })
+      .catch(() => {
+        // Optional artifact; ignore 404 gracefully
+      });
+    return () => {
+      alive = false;
+    };
+  }, [showMap3D, jobId, hologramPointsBuf]);
 
   // Keep overlay dirty when hitbox visual controls change
   useEffect(() => {
@@ -1460,16 +1479,24 @@ export function ViewerPage() {
         </div>
       )}
 
-      {/* Three.js WebGL2 3D Flight Map & 409 fallback */}
+      {/* M4.4 Interactive 3D Hologram Dollhouse Overview & 409 fallback */}
       {showMap3D && (
-        <FlightMap3D
+        <HologramOverview3D
           trajectory={trajectory}
+          sceneBounds={sceneBounds}
+          collisionWorld={collisionWorldRef.current}
+          greedyMesh={greedyMeshRef.current}
+          floorPlanUrl={hasFloorPlan && jobId ? viewerFloorPlanUrl(jobId) : null}
+          floorPlanMeta={floorPlanMeta}
+          hologramPointsBuffer={hologramPointsBuf}
           tS={tS}
           simPos={viewerMode === "simulator" ? simState.pos : null}
           courseGates={viewerMode === "simulator" && courseActive ? courseData?.gates : undefined}
+          notes={notes}
+          crashEvents={crashSnapshot.events}
           bannerText={
             conflictDetail
-              ? "GPU busy running a pipeline job — showing interactive 3D Flight Map."
+              ? "GPU busy running a pipeline job — showing interactive 3D Hologram Overview."
               : null
           }
           onRetryLive={
@@ -1480,6 +1507,21 @@ export function ViewerPage() {
                 }
               : undefined
           }
+          onFlyTo={(posEnu) => {
+            if (viewerModeRef.current === "simulator") {
+              const st = simEngineRef.current.getState();
+              simEngineRef.current.resetToPose(posEnu, st.yaw);
+              setSimState({ ...simEngineRef.current.getState() });
+            } else {
+              freeCamRef.current = { ...freeCamRef.current, pos: [...posEnu] as Vec3 };
+              setCameraMode("free");
+              setViewerMode("free");
+              setPlaying(false);
+            }
+            setShowMap3D(false);
+            dirtyRef.current = true;
+          }}
+          onClose={() => setShowMap3D(false)}
         />
       )}
 

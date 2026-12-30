@@ -302,6 +302,20 @@ export function getViewerFloorPlanMeta(
   );
 }
 
+export async function getViewerHologramPoints(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  const res = await fetch(
+    apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/hologram-points`),
+    { signal }
+  );
+  if (!res.ok) {
+    throw new ApiError(res.status, await parseErrorDetail(res));
+  }
+  return res.arrayBuffer();
+}
+
 export function getViewerReflight(jobId: string, signal?: AbortSignal): Promise<ReflightPlan> {
   return requestJson<ReflightPlan>(`/api/viewer/${encodeURIComponent(jobId)}/reflight`, { signal });
 }
