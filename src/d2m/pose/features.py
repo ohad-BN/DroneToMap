@@ -99,6 +99,7 @@ def extract_rootsift(
 def _best_two(desc_i: torch.Tensor, desc_j: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Nearest neighbour and squared distances of the nearest two, from i to j and from j to i."""
     d2 = (desc_i * desc_i).sum(1)[:, None] + (desc_j * desc_j).sum(1)[None] - 2.0 * (desc_i @ desc_j.T)
+    d2 = d2.clamp(min=1e-5)  # below this is rounding, which differs between processors: equal descriptors must tie
     ij, ji = d2.topk(2, dim=1, largest=False), d2.topk(2, dim=0, largest=False)
     return ij.indices[:, 0], ij.values, ji.indices[0], ji.values.T
 
