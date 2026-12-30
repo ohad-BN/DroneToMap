@@ -5,23 +5,25 @@
 | Branch | Purpose |
 |---|---|
 | `main` | The shared, working version. It changes only through pull requests. |
-| `devenav` | Einav: C++/CUDA engine, reconstruction quality (`native/`, `src/d2m/{gs,pose,osv}`) |
-| `devohad` | Ohad: server, website and simulator (`src/d2m/{api,collision}`, `frontend/`) |
+| `demo` | The version being reviewed, together with the guide for its reviewer. It is merged into `main` after the review. |
+| `features`, `unified-engine` | Work in progress |
+
+Einav looks after the engines and reconstruction quality (`native/`, `src/d2m/{gs,pose,osv,spirula}`), and Ohad after the server,
+website and simulator (`src/d2m/{api,collision}`, `frontend/`).
 
 ## Making a change
 
-1. Start from the current `main`:
+1. Start a branch from the current `main`:
 
    ```
-   git switch devenav
    git fetch origin
-   git merge origin/main
+   git switch -c my-change origin/main
    ```
 
 2. Commit small steps. Begin the message with the kind of change: `feat:`, `fix:`, `docs:`, `test:` or `refactor:`.
-3. Run the [tests](docs/TESTING.md). If you changed the C++ engine, run `native/tests` too: GitHub cannot, as it has no GPU.
+3. Run the [tests and style checks](docs/TESTING.md). If you changed the C++ engine, run `native/tests` too: GitHub cannot, as it has no GPU.
 4. Push, open a pull request into `main`, and ask the other author for a review.
-5. Merge with **Create a merge commit** once it is approved and the checks are green. Then both branches merge `main` again.
+5. Merge with **Create a merge commit** once it is approved and the checks are green.
 
 ## Conventions
 

@@ -5,7 +5,7 @@
 
 namespace d2m {
 
-// Defaults started as the Python trainer's best MCMC recipe (docs/milestones/M2_1_REPORT.md); native/PLAN.md
+// Defaults started as the Python trainer's best MCMC recipe (docs/archive/milestones/M2_1_REPORT.md); native/PLAN.md
 // lists what was changed since and why.
 struct TrainConfig {
     int iters = 15000;

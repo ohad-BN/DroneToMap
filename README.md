@@ -5,6 +5,10 @@
 DroneToMap turns a 360° video from a DJI Avata 360 drone into an interactive 3D scene and lets you fly through it in a
 browser-based flight simulator. It works from the drone's raw `.OSV` file on your own **Windows, Linux, or Apple Silicon Mac** computer.
 
+| A scene made from a two-minute flight | Flying through it in the simulator |
+|---|---|
+| ![3D scene of rooftops and trees](docs/images/scene.jpg) | ![Simulator with minimap, contact counter and radar](docs/images/simulator.jpg) |
+
 - **Reconstruction without DJI Studio or COLMAP.** Finds camera positions from both unstitched fisheye lenses and flight telemetry, then trains a [3D Gaussian Splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) model.
 - **Two training engines to choose from:**
   - **DroneToMap C++/CUDA (faster, NVIDIA only):** native C++/CUDA trainer for rapid turnaround on NVIDIA RTX GPUs.
@@ -94,6 +98,11 @@ Update your graphics driver before first launch. The website automatically check
 
 ### Install and launch (per OS)
 
+```
+git clone https://github.com/ohad-BN/DroneToMap.git
+cd DroneToMap
+```
+
 > **Important:** Clone into a path containing **plain English (ASCII) characters only** (no spaces or non-ASCII folders if building CUDA extensions). Put `.OSV` recordings in `data/` inside the repo (or in `D2M_DATA_DIR`), or upload directly through the website.
 
 #### Windows 10 / 11
@@ -141,7 +150,7 @@ After startup on any OS, open **http://127.0.0.1:5173** and keep the launcher wi
 ### 1. Creating a job in the web UI
 1. Go to **Datasets** and upload or select an `.OSV` recording.
 2. Set the time slice (`start` – `end` seconds).
-3. Pick your engine in **EnginePicker**:
+3. Pick your engine:
    - **DroneToMap engine (faster, NVIDIA only):** C++/CUDA trainer; resolution, steps, and splat cap can be adjusted under **Advanced**.
    - **Spirula engine (highest quality, all supported GPUs):** pick a quality tier:
 
@@ -167,13 +176,13 @@ Open any finished scene and switch to **Simulator** (`Playback | Free Fly | Simu
 | `Tab` | Toggle Simulator Setup drawer (flight modes, physics, hitboxes) |
 | `V` | Open side-by-side real 360° Photo Inspector |
 | `R` | Return to nearest point on recorded path (Free Fly) |
-| `X` / `N` | Measure 3D distance / pin a scene note (toolbar in Simulator) |
+| `X` / `N` | Measure 3D distance / pin a scene note (Playback, Free Fly) |
 | **Crash Counter** | Debounced wall/ceiling/object contact & crash count + breakdown |
 | **Minimap** | Expand whole-scene map, toggle North-Up ↔ Heading-Up, click to teleport |
 | **Hitboxes** | Toggle **Outline** (strictly depth-occluded, zero X-Ray) or **Solid** (debug) |
 | **3D Hologram** | Interactive dollhouse overview with Z-cutaway slider, Auto-Peel & Click-to-Fly |
 
-Full key bindings and Xbox/DualSense controller layouts are in the [demo guide](docs/milestones/V3_DEMO_PLAYBOOK.md).
+Full key bindings and Xbox/DualSense controller layouts are in the [simulator guide](docs/SIMULATOR.md).
 
 ### 3. Command line & upgrading existing scenes (no re-training!)
 The CLI binaries live in **`C:\d2m_cache\venv\Scripts`** (Windows) or **`~/d2m_cache/venv/bin`** (Linux/macOS).
@@ -256,7 +265,6 @@ See the full [documentation index](docs/README.md). Recommended starting points:
 - [Testing](docs/TESTING.md)
 - [API schema](docs/api/openapi.json) (interactive Swagger at `http://127.0.0.1:8000/docs`)
 - [Engine report](docs/ENGINE_REPORT_HE.md) & [Conclusions](docs/CONCLUSIONS_HE.md) (Hebrew)
-- [M4.7 TSDF/ESDF report](docs/milestones/M4_7_REPORT.md) & [M4.8 integration plan](docs/milestones/M4_8_UNIFIED_ENGINE_INTEGRATION_PLAN.md)
 - [Contributing](CONTRIBUTING.md)
 
 ---

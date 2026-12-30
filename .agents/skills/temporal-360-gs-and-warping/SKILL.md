@@ -21,7 +21,7 @@ For pixel ray unit vector $\vec{v}$ and metric-aligned depth $d$:
    - Large residual or missing projection: **disocclusion** → initialize new Gaussian(s) from frame `t`.
 
 ## Joint Pose Refinement (Avoiding `e10`/`e14` Regressions)
-- Remember from `docs/BASELINE_DIAGNOSIS.md`: naive telemetry pose replacement lost **-2.84 dB**, and GLOMAP+rig (`0.4°` error ≈ 2 px) lost **-3.47 dB**.
+- Remember from `docs/archive/BASELINE_DIAGNOSIS.md`: naive telemetry pose replacement lost **-2.84 dB**, and GLOMAP+rig (`0.4°` error ≈ 2 px) lost **-3.47 dB**.
 - Always jointly refine poses `(R_t, T_t)` and relative dual-fisheye extrinsics with photometric/reprojection loss during optimization.
 - Add soft regularization keeping horizontal translation/orientation anchored to IMU while allowing height to adjust smoothly.
 

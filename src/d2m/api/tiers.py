@@ -20,7 +20,7 @@ TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
 
 @dataclass(frozen=True)
 class TierSpec:
-    """Locked M10 reconstruction preset matching ``docs/milestones/M10_PLAN.md`` Section 2.1."""
+    """Locked M10 reconstruction preset matching ``docs/archive/milestones/M10_PLAN.md`` Section 2.1."""
 
     id: TierId
     label: str

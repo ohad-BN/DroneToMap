@@ -5,14 +5,16 @@
 | Python | `python -m pytest` | Tests that need a GPU, a recording or finished runs skip themselves when it is missing |
 | Website | `npm --prefix frontend test` | Node.js |
 | Website types and build | `npm --prefix frontend run build` | Node.js |
+| Python style | `ruff check` | `pip install -e .[dev]` |
+| Website style | `npm --prefix frontend run lint` | Node.js |
 | C++ engine | `python -m pytest native/tests` with `PYTHONPATH=src` | NVIDIA GPU and a build from `native\build.ps1` |
 
 `python` is `C:\d2m_cache\venv\Scripts\python.exe`. To measure coverage, add `--cov=d2m`.
 
 ## What GitHub checks
 
-[tests.yml](../.github/workflows/tests.yml) runs the Python and website suites on every pull request and on every push to
-`main`, `devenav`, `devohad` and `unified-engine`. It also installs and starts the project on fresh Linux, Mac and Windows
+[tests.yml](../.github/workflows/tests.yml) runs the tests and style checks on every pull request and on pushes to the shared
+branches. It also installs and starts the project on fresh Linux, Mac and Windows
 computers without NVIDIA, with the scripts that users run. Its machines have no GPU, so the GPU tests and the C++ engine must be run on a computer that has
 one before merging a change to training or rendering.
 

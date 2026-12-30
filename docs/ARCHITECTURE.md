@@ -529,5 +529,4 @@ not the controls.
 | Without NVIDIA the browser draws the scene | The server draws with CUDA; WebGL works everywhere (`browserRenderer.ts` answers the same requests as `ViewerWsClient`), and V4 simulator tools (Minimap, Crash Counter, Occluded Hitboxes, 3D Hologram, CPU TSDF/ESDF) remain active | The whole model is loaded into the browser, and focus modes, reliability colours, floor plan PNG and video require NVIDIA |
 | One GPU owner at a time | Laptop GPUs with 6-8 GB cannot train and render together | The viewer closes while a job runs |
 
-Older planning documents, including the original [architecture specification](ARCHITECTURE_SPEC.md), are listed
-in the [documentation index](README.md).
+Older planning documents, including the original architecture specification, are in the [archive](archive/README.md).

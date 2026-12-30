@@ -10,7 +10,7 @@ Use this skill when building or debugging Stage 1 (raw `.OSV` extraction & telem
 ## Core Principles
 1. **Never require DJI Studio export.** Read the raw `.OSV` container directly so dual-fisheye pixel fidelity and embedded IMU telemetry are preserved.
 2. **Never attempt to decrypt `.DAT` flight logs.** The `.DAT` bundle contains `*.enc` files (~8 bits/byte entropy). Use the unencrypted `.OSV` `"CAM meta"` protobuf stream (or optional user-supplied `DJIFlightRecord_*.txt` via `dji-log-parser` with DJI's free developer key).
-3. **Reuse verified schema knowledge** from `../../drone360-gaussian-splatting/src/drone360/telemetry.py` and `docs/BASELINE_DIAGNOSIS.md`.
+3. **Reuse verified schema knowledge** from `../../drone360-gaussian-splatting/src/drone360/telemetry.py` and `docs/archive/BASELINE_DIAGNOSIS.md`.
 
 ## Verified DJI Avata 360 `.OSV` Protobuf Fields
 | Field | Meaning | Units / Notes |
