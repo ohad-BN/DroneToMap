@@ -18,8 +18,8 @@ const BOUNDS: SceneBounds = {
   sizeXY: [10, 10],
 };
 
-describe("HologramOverview3D (M4.4)", () => {
-  it("renders cutaway slider, presets, layer toggles, 409 banner, and close button gracefully", () => {
+describe("HologramOverview3D (M4.10 Diorama)", () => {
+  it("defaults to Sky Crop ON, Hitboxes OFF, Z axis, and supports all-axis slicing + Flip + Box mode", () => {
     const tc = new TrajectoryController({
       frames: [
         { frame_idx: 0, t_s: 0, pos: [0, 0, 1.5], quat_wxyz: [1, 0, 0, 0] },
@@ -34,7 +34,6 @@ describe("HologramOverview3D (M4.4)", () => {
         trajectory={tc}
         sceneBounds={BOUNDS}
         collisionWorld={null}
-        greedyMesh={null}
         tS={0}
         crashEvents={[]}
         bannerText="GPU busy"
@@ -43,20 +42,40 @@ describe("HologramOverview3D (M4.4)", () => {
       />
     );
 
-    const slider = screen.getByLabelText("Vertical cutaway height") as HTMLInputElement;
-    // Indoor default cuts below ceiling (3.0 - 0.35 = 2.65)
-    expect(Number(slider.value)).toBeCloseTo(2.65, 2);
+    // Defaults: photoreal miniature first (Hitboxes OFF, Sky Crop ON, Path ON, Crashes ON, Base ON)
+    expect(screen.getByRole("button", { name: "Sky Crop" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Hitboxes" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Path" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Z" })).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "1.5m" }));
-    expect(Number(slider.value)).toBeCloseTo(1.5, 2);
+    // 50% watermelon preset moves normalized slice slider to 0.50
+    fireEvent.click(screen.getByRole("button", { name: "50%" }));
+    const slider = screen.getByLabelText("Slice position") as HTMLInputElement;
+    expect(Number(slider.value)).toBeCloseTo(0.5, 2);
 
+    // Full preset moves to 1.0
     fireEvent.click(screen.getByRole("button", { name: "Full" }));
-    expect(Number(slider.value)).toBeCloseTo(4.0, 2);
+    expect(Number(slider.value)).toBeCloseTo(1.0, 2);
 
-    const peelBtn = screen.getByRole("button", { name: "Auto-Peel" });
-    expect(peelBtn).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(peelBtn);
-    expect(peelBtn).toHaveAttribute("aria-pressed", "false");
+    // Flip toggle
+    const flipBtn = screen.getByRole("button", { name: "Flip" });
+    expect(flipBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(flipBtn);
+    expect(flipBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Switch to X axis, Y axis, and Box mode
+    fireEvent.click(screen.getByRole("button", { name: "X" }));
+    expect(screen.getByRole("button", { name: "X" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Y" }));
+    expect(screen.getByRole("button", { name: "Y" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Box" }));
+    expect(screen.getByLabelText("Box x min")).toBeInTheDocument();
+    expect(screen.getByLabelText("Box z max")).toBeInTheDocument();
+
+    // Hitboxes toggle on
+    const hbBtn = screen.getByRole("button", { name: "Hitboxes" });
+    fireEvent.click(hbBtn);
+    expect(hbBtn).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry Live CUDA" }));
     expect(onRetry).toHaveBeenCalledTimes(1);

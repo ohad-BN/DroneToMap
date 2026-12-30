@@ -14,6 +14,8 @@
 | [M4.6 Report](milestones/M4_6_REPORT.md) | Depth-spread consensus, OBBs & occluded outlines (zero X-Ray) |
 | [M4.7 Report](milestones/M4_7_REPORT.md) | TSDF + ESDF physics proxy, Surface Nets mesh & hallway purity |
 | [M4.8 Integration Plan](milestones/M4_8_UNIFIED_ENGINE_INTEGRATION_PLAN.md) | Merging `unified-engine` (Spirula, cross-OS, Spark) with V4 |
+| [M4.9 Report](milestones/M4_9_REPORT.md) | Semantic tactical minimap (circular compass radar + teal/charcoal/white blueprint) |
+| [M4.10 Report](milestones/M4_10_REPORT.md) | Photoreal 3DGS miniature diorama overview (Spark `SplatEdit` all-axis slicing + sky/cloud filter) |
 | [API schema](api/openapi.json) | REST endpoints, also browsable at `/docs` while the server runs |
 | [Native engine](../native/README.md) and its [plan](../native/PLAN.md) | Build, layout, sources, open work |
 

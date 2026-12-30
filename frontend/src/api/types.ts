@@ -389,7 +389,41 @@ export interface ViewerBundleResponse {
   has_hologram_points?: boolean;
   has_esdf?: boolean;
   has_tsdf_mesh?: boolean;
+  has_tactical_map?: boolean;
+  has_diorama_splat?: boolean;
+  has_diorama_meta?: boolean;
   synthesized_fallback: boolean;
+}
+
+export interface DioramaMeta {
+  version: number;
+  source_file: string;
+  is_indoor: boolean;
+  floor_z: number;
+  ceiling_z: number | null;
+  default_cut_z: number;
+  crop_bounds_enu: {
+    min: [number, number, number];
+    max: [number, number, number];
+  };
+  size_bytes: number;
+  counts: {
+    raw: number;
+    dropped_bounds: number;
+    dropped_opacity: number;
+    dropped_scale: number;
+    dropped_sky_color: number;
+    dropped_isolated: number;
+    dropped_cap: number;
+    kept: number;
+  };
+  params: {
+    min_opacity: number;
+    max_scale_m: number;
+    margin_xy_m: number;
+    max_splats: number;
+    keep_sky: boolean;
+  };
 }
 
 export interface CollisionMeta {
@@ -522,4 +556,68 @@ export interface EsdfMeta {
   scale: number;
   offset: number;
   stats?: Record<string, unknown>;
+}
+
+export interface TacticalDoor {
+  x: number;
+  y: number;
+  angle_rad: number;
+  width_m: number;
+  source?: string;
+}
+
+export interface TacticalCircle {
+  x: number;
+  y: number;
+  r: number;
+  source?: string;
+}
+
+export interface TacticalCar {
+  cx: number;
+  cy: number;
+  length_m: number;
+  width_m: number;
+  yaw_rad: number;
+}
+
+export interface TacticalFloorLayer {
+  index: number;
+  label: string;
+  floor_z: number;
+  ceil_z: number;
+  slice_z_min: number;
+  slice_z_max: number;
+  seen_polys: Array<Array<[number, number]>>;
+  indoor_polys: Array<Array<[number, number]>>;
+  wall_polys: Array<Array<[number, number]>>;
+  wall_segments: Array<[number, number, number, number]>;
+  doors: TacticalDoor[];
+  poles: TacticalCircle[];
+  trees: TacticalCircle[];
+  cars: TacticalCar[];
+  stats: {
+    wall_polys: number;
+    wall_segments?: number;
+    indoor_polys?: number;
+    doors: number;
+    poles: number;
+    trees: number;
+    cars: number;
+    suppressed_clutter_cells: number;
+  };
+}
+
+export interface TacticalMapFile {
+  schema_version: string;
+  coordinate_frame: string;
+  palette: string;
+  semantic_ai: string;
+  bounds: {
+    min_x: number;
+    max_x: number;
+    min_y: number;
+    max_y: number;
+  };
+  floors: TacticalFloorLayer[];
 }

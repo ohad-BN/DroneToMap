@@ -2,6 +2,7 @@ import type {
   ArtifactItem,
   CompareE6Response,
   DatasetItem,
+  DioramaMeta,
   HealthResponse,
   JobCreateRequest,
   JobLogsResponse,
@@ -22,6 +23,7 @@ import type {
   ViewerReleaseResponse,
   ReflightPlan,
   SceneNote,
+  TacticalMapFile,
   ViewerPick,
   ViewerRenderRequest,
 } from "./types";
@@ -351,6 +353,30 @@ export async function getViewerTsdfMesh(
     throw new ApiError(res.status, await parseErrorDetail(res));
   }
   return new Uint8Array(await res.arrayBuffer());
+}
+
+export function getViewerTacticalMap(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<TacticalMapFile> {
+  return requestJson<TacticalMapFile>(
+    `/api/viewer/${encodeURIComponent(jobId)}/tactical-map`,
+    { signal }
+  );
+}
+
+export function viewerDioramaSplatUrl(jobId: string): string {
+  return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/diorama-splat`);
+}
+
+export function getViewerDioramaMeta(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<DioramaMeta> {
+  return requestJson<DioramaMeta>(
+    `/api/viewer/${encodeURIComponent(jobId)}/diorama-meta`,
+    { signal }
+  );
 }
 
 export function getViewerReflight(jobId: string, signal?: AbortSignal): Promise<ReflightPlan> {

@@ -239,6 +239,64 @@ def cmd_hologram(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tactical_map(args: argparse.Namespace) -> int:
+    from d2m.collision.tactical_map import (
+        TACTICAL_MAP_FILE,
+        build_tactical_map,
+        render_tactical_preview_png,
+        write_tactical_map,
+    )
+
+    t0 = time.perf_counter()
+    run_dir = Path(args.run_dir).resolve()
+    payload = build_tactical_map(
+        run_dir,
+        semantic_ai=bool(args.semantic_ai),
+        cpu_only=bool(args.cpu_only),
+    )
+    out_path = write_tactical_map(payload, run_dir / TACTICAL_MAP_FILE)
+    if args.preview:
+        for i in range(len(payload["floors"])):
+            render_tactical_preview_png(payload, i, Path(args.preview) / f"{run_dir.name}_f{i + 1}.png")
+    floors_n = len(payload["floors"])
+    f0_stats = payload["floors"][0]["stats"] if floors_n else {}
+    print(
+        f"[d2m-collision] Wrote {out_path.name} ({out_path.stat().st_size / 1024.0:.1f} KB) "
+        f"in {time.perf_counter() - t0:.2f}s: floors={floors_n}, ai={payload['semantic_ai']}, "
+        f"f1_walls={f0_stats.get('wall_polys', 0)}, doors={f0_stats.get('doors', 0)}, "
+        f"poles={f0_stats.get('poles', 0)}, trees={f0_stats.get('trees', 0)}, cars={f0_stats.get('cars', 0)}"
+    )
+    return 0
+
+
+def cmd_diorama(args: argparse.Namespace) -> int:
+    from d2m.collision.diorama_splat import write_diorama_artifacts
+
+    t0 = time.perf_counter()
+    run_dir = Path(args.run_dir).resolve()
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else run_dir
+    src_path = Path(args.source).resolve() if args.source else None
+    splat_out, meta_out, meta = write_diorama_artifacts(
+        run_dir,
+        out_dir,
+        source_path=src_path,
+        min_opacity=float(args.min_opacity),
+        max_scale_m=float(args.max_scale) if args.max_scale is not None else None,
+        margin_xy_m=float(args.margin_xy),
+        max_splats=int(args.max_splats),
+        keep_sky=bool(args.keep_sky),
+    )
+    c = meta["counts"]
+    mb = splat_out.stat().st_size / (1024.0 * 1024.0)
+    print(
+        f"[d2m-collision] Wrote {splat_out.name} ({mb:.2f} MB) + {meta_out.name} "
+        f"in {time.perf_counter() - t0:.2f}s: src={meta['source_file']}, "
+        f"kept={c['kept']}/{c['raw']} (bounds={c['dropped_bounds']}, opa={c['dropped_opacity']}, "
+        f"scale={c['dropped_scale']}, sky={c['dropped_sky_color']}, iso={c['dropped_isolated']}, cap={c['dropped_cap']})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="d2m-collision",
@@ -304,6 +362,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_holo.add_argument("--min-opacity", type=float, default=0.35, help="Min Gaussian opacity (0..1).")
     p_holo.add_argument("--max-points", type=int, default=120_000, help="Max points cap (default: 120000).")
     p_holo.set_defaults(func=cmd_hologram)
+
+    p_tac = sub.add_parser("tactical-map", help="Build semantic multi-floor tactical_map.json (M4.9).")
+    p_tac.add_argument("run_dir", help="Run output directory containing collision_grid.bin & collision_meta.json.")
+    p_tac.add_argument("--semantic-ai", action="store_true", help="Run optional local OWLv2 keep/suppress pass.")
+    p_tac.add_argument("--cpu-only", action="store_true", help="Run OWLv2 on CPU even if CUDA is available.")
+    p_tac.add_argument("--preview", default=None, help="Optional folder to emit preview PNGs per floor.")
+    p_tac.set_defaults(func=cmd_tactical_map)
+
+    p_dio = sub.add_parser("diorama", help="Build sky/cloud-stripped diorama.splat + diorama_meta.json (M4.10).")
+    p_dio.add_argument("run_dir", help="Run output directory containing scene.splat or splat.ply.")
+    p_dio.add_argument("--out-dir", default=None, help="Optional output directory (defaults to run_dir).")
+    p_dio.add_argument("--source", default=None, help="Optional override path to .splat or .ply.")
+    p_dio.add_argument("--min-opacity", type=float, default=0.14, help="Min splat opacity 0..1 (default: 0.14).")
+    p_dio.add_argument("--max-scale", type=float, default=None, help="Max splat scale [m] (default: 0.55 indoor / 0.75 outdoor).")
+    p_dio.add_argument("--margin-xy", type=float, default=6.0, help="Horizontal pad around path [m] (default: 6.0).")
+    p_dio.add_argument("--max-splats", type=int, default=450_000, help="Max splats cap (default: 450000).")
+    p_dio.add_argument("--keep-sky", action="store_true", help="Disable overhead sky-color and cloud-sheet stripping.")
+    p_dio.set_defaults(func=cmd_diorama)
     return parser
 
 

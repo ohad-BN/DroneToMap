@@ -17,6 +17,8 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-blindspots` | Find and repair areas the flight did not see |
 | `d2m-collision build` | Build TSDF/ESDF physics, Surface Nets mesh (`tsdf_mesh.bin`), `collision_grid.bin`, and optional hardened `hitboxes.json` |
 | `d2m-collision hologram` | Extract compact `D2MP` RGB point cloud (`hologram_points.bin`) for the 3D Hologram Overview (pure CPU) |
+| `d2m-collision tactical-map` | Build multi-floor teal/charcoal/white tactical minimap (`tactical_map.json`; add `--semantic-ai` for optional local OWLv2 keep/suppress pass) |
+| `d2m-collision diorama` | Build sky/cloud-stripped 3DGS miniature `diorama.splat` + `diorama_meta.json` for all-axis Spark slicing overview (pure CPU, ~0.6–1.7 s) |
 | `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
 | `d2m-render video` | Make a video of a flight through the model |
 | `d2m-render bench` / `preview` | Rendering speed; a single image |
@@ -47,6 +49,12 @@ d2m-collision build "C:\d2m_cache\runs\clip" --mode tsdf --extract-objects --cpu
 
 # Extract compact D2MP RGB point cloud for 3D Hologram Dollhouse Overview (pure CPU, ~1 s)
 d2m-collision hologram "C:\d2m_cache\runs\clip"
+
+# Build semantic multi-floor tactical minimap (teal/charcoal/white; add --semantic-ai for cars/trees/furniture filter)
+d2m-collision tactical-map "C:\d2m_cache\runs\clip"
+
+# Build sky/cloud-stripped photoreal 3DGS miniature diorama.splat (~14 MB, pure CPU)
+d2m-collision diorama "C:\d2m_cache\runs\clip"
 ```
 
 | Flag | Default | Meaning |

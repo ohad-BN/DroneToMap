@@ -1222,6 +1222,16 @@ class JobOrchestrator:
         holo_code = self._run_subprocess(job.job_id, base_cmd + ["hologram", str(scene)])
         if holo_code != 0:
             self.store.append_log(job.job_id, f"[warn] No hologram point cloud (exit code {holo_code}).")
+        if self._should_cancel(job.job_id):
+            return
+        tac_code = self._run_subprocess(job.job_id, base_cmd + ["tactical-map", str(scene)])
+        if tac_code != 0:
+            self.store.append_log(job.job_id, f"[warn] No tactical minimap (exit code {tac_code}).")
+        if self._should_cancel(job.job_id):
+            return
+        dio_code = self._run_subprocess(job.job_id, base_cmd + ["diorama", str(scene)])
+        if dio_code != 0:
+            self.store.append_log(job.job_id, f"[warn] No 3DGS diorama splat (exit code {dio_code}).")
 
     def _build_reliability_map(self, job: JobRecord) -> None:
         """Let the viewer show which parts match the photos. Without it only that view is missing."""

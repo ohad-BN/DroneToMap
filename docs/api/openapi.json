@@ -1011,6 +1011,137 @@
         }
       }
     },
+    "/api/viewer/{job_id}/tactical-map": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Tactical Map",
+        "description": "Serve multi-floor semantic ``tactical_map.json`` (M4.9).",
+        "operationId": "get_viewer_tactical_map_api_viewer__job_id__tactical_map_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Viewer Tactical Map Api Viewer  Job Id  Tactical Map Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/diorama-splat": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Diorama Splat",
+        "description": "Serve sky/cloud-stripped 32-byte ``diorama.splat`` for M4.10 3DGS Miniature Diorama.",
+        "operationId": "get_viewer_diorama_splat_api_viewer__job_id__diorama_splat_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/diorama-meta": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Diorama Meta",
+        "description": "Serve ``diorama_meta.json`` crop bounds & sky-filter counts (M4.10).",
+        "operationId": "get_viewer_diorama_meta_api_viewer__job_id__diorama_meta_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Viewer Diorama Meta Api Viewer  Job Id  Diorama Meta Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/reflight": {
       "get": {
         "tags": [
@@ -3441,6 +3572,21 @@
           "has_tsdf_mesh": {
             "type": "boolean",
             "title": "Has Tsdf Mesh",
+            "default": false
+          },
+          "has_tactical_map": {
+            "type": "boolean",
+            "title": "Has Tactical Map",
+            "default": false
+          },
+          "has_diorama_splat": {
+            "type": "boolean",
+            "title": "Has Diorama Splat",
+            "default": false
+          },
+          "has_diorama_meta": {
+            "type": "boolean",
+            "title": "Has Diorama Meta",
             "default": false
           },
           "synthesized_fallback": {

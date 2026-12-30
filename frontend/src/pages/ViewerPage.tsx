@@ -2,13 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AlertCircle, Gamepad2, Loader2, Sliders } from "lucide-react";
 import {
+  artifactUrl,
   getJob,
   getNearestViewerFrame,
   getViewerBundle,
+  getViewerDioramaMeta,
   getViewerFloorPlanMeta,
   getViewerHologramPoints,
   getViewerNotes,
   getViewerReflight,
+  viewerDioramaSplatUrl,
   viewerFloorPlanUrl,
   viewerReflightMapUrl,
   viewerVideoUrl,
@@ -23,6 +26,7 @@ import {
   getViewerFrames,
   getViewerHitboxes,
   getViewerPath,
+  getViewerTacticalMap,
   getViewerTsdfMesh,
   putViewerCourse,
   renderViewerSnapshot,
@@ -32,6 +36,7 @@ import type {
   CourseAssetType,
   CourseFile,
   CoursePreset,
+  DioramaMeta,
   FlightMode,
   FloorPlanMeta,
   FoveatedMode,
@@ -40,6 +45,7 @@ import type {
   ReflightPlan,
   SceneNote,
   SimCameraView,
+  TacticalMapFile,
   ViewerFrameItem,
   ViewerFrameMeta,
   ViewerMode,
@@ -107,6 +113,7 @@ import { RaceManager, type RaceSnapshot } from "../viewer/raceManager";
 import { sampleRacingSpline, type RacingSplinePoint } from "../viewer/racingLine";
 import { computeSceneBounds, type SceneBounds } from "../viewer/sceneBounds";
 import { SimOverlay3D } from "../viewer/simOverlay3d";
+import { selectDioramaSplatUrl } from "../viewer/dioramaModel";
 import { decodeCompressedD2mmMesh, type TsdfSurfaceMesh } from "../viewer/tsdfMeshLoader";
 import { buildGreedyVoxelMeshFromGrid, type GreedyMeshResult } from "../viewer/voxelMesher";
 import { TrajectoryController } from "../viewer/trajectory";
@@ -153,6 +160,8 @@ export function ViewerPage() {
   const [connected, setConnected] = useState(false);
   const [conflictDetail, setConflictDetail] = useState<string | null>(null);
   const [showMap3D, setShowMap3D] = useState(false);
+  const showMap3DRef = useRef(false);
+  showMap3DRef.current = showMap3D;
   const [meta, setMeta] = useState<ViewerFrameMeta | null>(null);
   const [hasFirstFrame, setHasFirstFrame] = useState(false);
 
@@ -170,6 +179,10 @@ export function ViewerPage() {
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
   const [hasHologramPoints, setHasHologramPoints] = useState(false);
+  const [hasDioramaSplat, setHasDioramaSplat] = useState(false);
+  const [hasSplat, setHasSplat] = useState(false);
+  const [dioramaMeta, setDioramaMeta] = useState<DioramaMeta | null>(null);
+  const [tacticalMap, setTacticalMap] = useState<TacticalMapFile | null>(null);
   const [bundleEngine, setBundleEngine] = useState<string | null>(null);
   const [physicsBadge, setPhysicsBadge] = useState<"ESDF · TSDF" | "Voxel" | "Boxes" | null>(null);
   const [floorPlanMeta, setFloorPlanMeta] = useState<FloorPlanMeta | null>(null);
@@ -515,6 +528,10 @@ export function ViewerPage() {
     setCollisionStatus("Loading...");
     setPhysicsBadge(null);
     setHasHologramPoints(false);
+    setHasDioramaSplat(false);
+    setHasSplat(false);
+    setDioramaMeta(null);
+    setTacticalMap(null);
     setBundleEngine(null);
 
     const loadCollisionAssets = async (hints: {
@@ -591,7 +608,27 @@ export function ViewerPage() {
         setHasFloorPlan(b.has_floor_plan ?? false);
         setHasVideo(b.has_video ?? false);
         setHasHologramPoints(b.has_hologram_points ?? false);
+        setHasDioramaSplat(b.has_diorama_splat ?? false);
+        setHasSplat(b.has_splat ?? false);
         setBundleEngine(b.engine ?? null);
+        if (b.has_diorama_meta) {
+          getViewerDioramaMeta(jobId)
+            .then((dm) => {
+              if (active) setDioramaMeta(dm);
+            })
+            .catch(() => {
+              if (active) setDioramaMeta(null);
+            });
+        }
+        if (b.has_tactical_map) {
+          getViewerTacticalMap(jobId)
+            .then((tm) => {
+              if (active) setTacticalMap(tm);
+            })
+            .catch(() => {
+              if (active) setTacticalMap(null);
+            });
+        }
         if (b.has_floor_plan) {
           getViewerFloorPlanMeta(jobId)
             .then((m) => {
@@ -623,6 +660,9 @@ export function ViewerPage() {
         setHasFloorPlan(false);
         setHasVideo(false);
         setHasHologramPoints(false);
+        setHasDioramaSplat(false);
+        setHasSplat(false);
+        setDioramaMeta(null);
         setBundleEngine(null);
         setReflight(null);
         void loadCollisionAssets({ hasEsdf: null, hasTsdfMesh: null });
@@ -877,10 +917,10 @@ export function ViewerPage() {
     }
   }, [trajectory]);
 
-  // M4.3 / M4.4 / M4.7: Prefer smooth TSDF Surface Nets mesh for overlay outlines; build greedy mesh lazily for legacy/hologram
+  // M4.3 / M4.7 / M4.10: Prefer smooth TSDF Surface Nets mesh for overlay outlines; never stall overview open!
   useEffect(() => {
     const cw = collisionWorldRef.current;
-    if ((!showHitboxes && !showMap3D) || !cw) return;
+    if (!showHitboxes || !cw) return;
     if (meshBuiltVersionRef.current === collisionVersion) {
       if (tsdfMeshRef.current) {
         overlay3dRef.current?.setTsdfSurfaceMesh(tsdfMeshRef.current, cw.boxes);
@@ -896,8 +936,7 @@ export function ViewerPage() {
       });
       overlay3dRef.current?.setTsdfSurfaceMesh(tsdfMeshRef.current, cw.boxes);
       dirtyRef.current = true;
-      // Only build greedy voxel mesh if 3D Hologram Overview needs it
-      if (!showMap3D) return;
+      return;
     }
     meshBuiltVersionRef.current = collisionVersion;
     const rawGrid = cw.getRawGrid();
@@ -955,11 +994,11 @@ export function ViewerPage() {
         cancelled = true;
       };
     }
-  }, [showHitboxes, showMap3D, collisionVersion]);
+  }, [showHitboxes, collisionVersion]);
 
-  // M4.4 / M4.8: Lazily fetch optional D2MP RGB point cloud only when present in bundle
+  // M4.4 / M4.10: Only fetch legacy D2MP RGB point cloud fallback when no splat URL is available
   useEffect(() => {
-    if (!showMap3D || !jobId || hologramPointsBuf || !hasHologramPoints) return;
+    if (!showMap3D || !jobId || hologramPointsBuf || !hasHologramPoints || hasDioramaSplat || hasSplat) return;
     let alive = true;
     getViewerHologramPoints(jobId)
       .then((buf) => {
@@ -971,7 +1010,7 @@ export function ViewerPage() {
     return () => {
       alive = false;
     };
-  }, [showMap3D, jobId, hologramPointsBuf, hasHologramPoints]);
+  }, [showMap3D, jobId, hologramPointsBuf, hasHologramPoints, hasDioramaSplat, hasSplat]);
 
   // Keep overlay dirty when hitbox visual controls change
   useEffect(() => {
@@ -1255,7 +1294,9 @@ export function ViewerPage() {
 
       if (moved || dirtyRef.current) {
         dirtyRef.current = false;
-        pushCurrentFrame();
+        if (!showMap3DRef.current) {
+          pushCurrentFrame();
+        }
         if (viewerModeRef.current !== "simulator") {
           let curPos: Vec3;
           let curYaw: number;
@@ -1590,13 +1631,23 @@ export function ViewerPage() {
         </div>
       )}
 
-      {/* M4.4 Interactive 3D Hologram Dollhouse Overview & 409 fallback */}
+      {/* M4.10 Photoreal 3DGS Miniature Diorama Overview & 409 fallback */}
       {showMap3D && (
         <HologramOverview3D
           trajectory={trajectory}
           sceneBounds={sceneBounds}
           collisionWorld={collisionWorldRef.current}
-          greedyMesh={greedyMeshRef.current}
+          tsdfSurfaceMesh={tsdfMeshRef.current}
+          splatUrl={
+            jobId
+              ? selectDioramaSplatUrl({
+                  hasDioramaSplat,
+                  dioramaSplatUrl: viewerDioramaSplatUrl(jobId),
+                  fallbackSplatUrl: hasSplat ? artifactUrl(jobId, "splat.ply") : null,
+                })
+              : null
+          }
+          dioramaMeta={dioramaMeta}
           floorPlanUrl={hasFloorPlan && jobId ? viewerFloorPlanUrl(jobId) : null}
           floorPlanMeta={floorPlanMeta}
           hologramPointsBuffer={hologramPointsBuf}
@@ -1714,6 +1765,7 @@ export function ViewerPage() {
           sceneBounds={sceneBounds}
           collisionWorld={collisionWorldRef.current}
           trajectory={trajectory}
+          tacticalMap={tacticalMap}
           floorPlanUrl={hasFloorPlan && jobId ? viewerFloorPlanUrl(jobId) : null}
           floorPlanMeta={floorPlanMeta}
           dronePos={viewerMode === "simulator" ? simState.pos : minimapPose.pos}
@@ -1998,7 +2050,7 @@ export function ViewerPage() {
         />
       )}
 
-      {viewerMode !== "simulator" && (
+      {viewerMode !== "simulator" && !showMap3D && (
         <PlaybackDock
         tS={tS}
         tStart={trajectory.tStart}

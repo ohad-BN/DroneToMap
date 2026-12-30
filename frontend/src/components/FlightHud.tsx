@@ -157,10 +157,10 @@ export function FlightHud({
   return (
     <div
       aria-label="Flight Simulator HUD"
-      className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 text-zinc-100"
+      className="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between p-4 text-zinc-100"
     >
-      {/* Top Tactical Bar */}
-      <div className="mt-12 flex items-start justify-between gap-4">
+      {/* Top Tactical Bar (clears FoveatedHud top-right & M4.8 engine pill across viewports) */}
+      <div className="mt-[4.25rem] flex items-start justify-between gap-4">
         {/* Left: Flight Mode + Status */}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
@@ -204,8 +204,8 @@ export function FlightHud({
           </div>
         </div>
 
-        {/* Right: Crash Counter, Course Timer, Gate Progress & Personal Best */}
-        <div className="flex flex-col items-end gap-1.5">
+        {/* Right: Crash Counter, Course Timer, Gate Progress & Personal Best (pushed below FoveatedHud toolbar + FPS pill) */}
+        <div className="mt-[5rem] flex flex-col items-end gap-1.5 min-[1500px]:mt-[1.75rem]">
           {crashSnapshot && (
             <CrashBadge
               snapshot={crashSnapshot}

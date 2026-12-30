@@ -295,6 +295,9 @@ class ViewerBundleResponse(BaseModel):
     has_hologram_points: bool = False
     has_esdf: bool = False
     has_tsdf_mesh: bool = False
+    has_tactical_map: bool = False
+    has_diorama_splat: bool = False
+    has_diorama_meta: bool = False
     synthesized_fallback: bool = False
 
 

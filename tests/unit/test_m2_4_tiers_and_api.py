@@ -184,9 +184,11 @@ def test_without_nvidia_only_the_walls_are_added(tmp_path: Path, monkeypatch) ->
     ran: list[list[str]] = []
     monkeypatch.setattr(orch, "_run_subprocess", lambda _id, cmd: ran.append(cmd) or 0)
     orch._add_extras(job)
-    assert len(ran) == 2
+    assert len(ran) == 4
     assert "build" in ran[0] and "--extract-objects" in ran[0]
     assert "hologram" in ran[1]
+    assert "tactical-map" in ran[2]
+    assert "diorama" in ran[3]
     assert "need an NVIDIA card" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
 
 

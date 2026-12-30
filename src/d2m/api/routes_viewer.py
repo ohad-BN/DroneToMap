@@ -44,11 +44,13 @@ RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE, HOLOGRAM_POINTS_FILE = 
     "floor_plan.json",
     "hologram_points.bin",
 )
-ESDF_GRID_FILE, ESDF_META_FILE, TSDF_MESH_FILE = (
+ESDF_GRID_FILE, ESDF_META_FILE, TSDF_MESH_FILE, TACTICAL_MAP_FILE = (
     "esdf_grid.bin",
     "esdf_meta.json",
     "tsdf_mesh.bin",
+    "tactical_map.json",
 )
+DIORAMA_SPLAT_FILE, DIORAMA_META_FILE = ("diorama.splat", "diorama_meta.json")
 REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
 VIDEO_FILE = "flythrough.mp4"
 
@@ -368,6 +370,9 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_hologram_points=(b_dir / HOLOGRAM_POINTS_FILE).is_file(),
             has_esdf=(b_dir / ESDF_GRID_FILE).is_file() and (b_dir / ESDF_META_FILE).is_file(),
             has_tsdf_mesh=(b_dir / TSDF_MESH_FILE).is_file(),
+            has_tactical_map=(b_dir / TACTICAL_MAP_FILE).is_file(),
+            has_diorama_splat=(b_dir / DIORAMA_SPLAT_FILE).is_file(),
+            has_diorama_meta=(b_dir / DIORAMA_META_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -426,6 +431,9 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         has_hologram_points=base_dir is not None and (base_dir / HOLOGRAM_POINTS_FILE).is_file(),
         has_esdf=base_dir is not None and (base_dir / ESDF_GRID_FILE).is_file() and (base_dir / ESDF_META_FILE).is_file(),
         has_tsdf_mesh=base_dir is not None and (base_dir / TSDF_MESH_FILE).is_file(),
+        has_tactical_map=base_dir is not None and (base_dir / TACTICAL_MAP_FILE).is_file(),
+        has_diorama_splat=base_dir is not None and (base_dir / DIORAMA_SPLAT_FILE).is_file(),
+        has_diorama_meta=base_dir is not None and (base_dir / DIORAMA_META_FILE).is_file(),
         synthesized_fallback=True,
     )
 
@@ -606,6 +614,54 @@ def get_viewer_tsdf_mesh(request: Request, job_id: str) -> Response:
             detail=f"No {TSDF_MESH_FILE} found for job '{clean_id}'.",
         )
     return Response(content=mesh_path.read_bytes(), media_type="application/octet-stream")
+
+
+@router.get("/{job_id}/tactical-map")
+def get_viewer_tactical_map(request: Request, job_id: str) -> dict[str, Any]:
+    """Serve multi-floor semantic ``tactical_map.json`` (M4.9)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    tac_path = _resolve_job_run_dir(store, job, clean_id) / TACTICAL_MAP_FILE
+    if not tac_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {TACTICAL_MAP_FILE} found for job '{clean_id}'.",
+        )
+    raw = json.loads(tac_path.read_text(encoding="utf-8"))
+    return reject_nan_json(raw)
+
+
+@router.get("/{job_id}/diorama-splat")
+def get_viewer_diorama_splat(request: Request, job_id: str) -> FileResponse:
+    """Serve sky/cloud-stripped 32-byte ``diorama.splat`` for M4.10 3DGS Miniature Diorama."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    splat_path = _resolve_job_run_dir(store, job, clean_id) / DIORAMA_SPLAT_FILE
+    if not splat_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {DIORAMA_SPLAT_FILE} found for job '{clean_id}'.",
+        )
+    return FileResponse(
+        path=splat_path,
+        media_type="application/octet-stream",
+        filename=DIORAMA_SPLAT_FILE,
+    )
+
+
+@router.get("/{job_id}/diorama-meta")
+def get_viewer_diorama_meta(request: Request, job_id: str) -> dict[str, Any]:
+    """Serve ``diorama_meta.json`` crop bounds & sky-filter counts (M4.10)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    meta_path = _resolve_job_run_dir(store, job, clean_id) / DIORAMA_META_FILE
+    if not meta_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {DIORAMA_META_FILE} found for job '{clean_id}'.",
+        )
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    return reject_nan_json(raw)
 
 
 @router.get("/{job_id}/reflight", response_model=ReflightResponse)
