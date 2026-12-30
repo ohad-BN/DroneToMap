@@ -163,7 +163,7 @@ export function FlightHud({
       <div className="mt-12 flex items-start justify-between gap-4">
         {/* Left: Flight Mode + Status */}
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2">
+          <div className="flex w-fit items-center gap-2 rounded-md bg-zinc-950/75">
             <span className={`rounded-md border px-2.5 py-0.5 font-mono text-xs font-bold ${modeColor}`}>
               {simState.mode} MODE
             </span>
@@ -178,7 +178,7 @@ export function FlightHud({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-300">
+          <div className="flex w-fit items-center gap-1.5 rounded-md bg-zinc-950/75 px-1.5 font-mono text-[11px] text-zinc-300">
             <Gamepad2 className={`h-3.5 w-3.5 ${gamepad.connected ? "text-emerald-400" : "text-zinc-500"}`} />
             <span>
               {gamepad.connected

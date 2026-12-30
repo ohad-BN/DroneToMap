@@ -75,12 +75,13 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Drag / Wheel", "Look around / dolly forward-back"],
   ["Space", "Play / Pause flight recording"],
   ["C / O / R", "Chase / Overview / Back to the closest point of the flight path"],
-  ["L / M", "Toggle 3D route line / Three.js 3D Map"],
-  ["F / G", "Cycle Foveation mode / toggle debug ring"],
+  ["L / M", "Show the route line / 3D overview"],
+  ["F / G", "Change the focus mode / show its rings"],
   ["N", "Show the notes and add one by a click"],
   ["X", "Measure the distance between two clicks"],
   ["T", "Show how far each part can be trusted"],
-  ["Esc / ?", "Close modal / toggle this help"],
+  ["Simulator", "Space climbs, Ctrl or F descends, B stops, X restarts, H flies home, C camera, V photo, Tab setup"],
+  ["Esc / ?", "Close / show this help"],
 ];
 
 export function FoveatedHud({

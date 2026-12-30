@@ -830,10 +830,10 @@ export function ViewerPage() {
     KeyC: () => setCameraMode("chase"),
     KeyO: () => setCameraMode("overview"),
     KeyR: returnToPath,
+    KeyF: () => setFoveatedMode((m) => next(FOVEA_CYCLE, m)), // in the simulator F descends
     KeyV: openStreetView, // the simulator's input manager has its own V, shared with the gamepad
   };
   const sharedKeys: Record<string, () => void> = {
-    KeyF: () => setFoveatedMode((m) => next(FOVEA_CYCLE, m)),
     KeyT: () => setReliability((v) => !v),
     KeyG: () => setDebugRing((v) => !v),
     KeyL: () => setShowRoute((v) => !v),
