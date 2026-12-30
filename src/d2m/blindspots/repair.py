@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from d2m.blindspots.probes import OffPathProbe
+from d2m.config import default_cache_dir
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.init_points import GaussianModel, unproject_frame_to_world
 from d2m.gs.rasterizer import masked_photometric_loss, render_fisheye
@@ -87,7 +88,7 @@ class DifixRepairBackend:
         device: str = "cuda:0",
     ) -> None:
         self.model_id = model_id
-        self.hf_cache_dir = Path(hf_cache_dir) if hf_cache_dir is not None else Path(r"C:\d2m_cache\hf_cache")
+        self.hf_cache_dir = Path(hf_cache_dir) if hf_cache_dir is not None else default_cache_dir() / "hf_cache"
         self.device = device
         self._pipe: Any = None
 
@@ -101,7 +102,7 @@ class DifixRepairBackend:
             import diffusers  # type: ignore  # noqa: F401
         except ImportError:
             return False
-        cache_root = Path(hf_cache_dir) if hf_cache_dir is not None else Path(r"C:\d2m_cache\hf_cache")
+        cache_root = Path(hf_cache_dir) if hf_cache_dir is not None else default_cache_dir() / "hf_cache"
         if not cache_root.exists():
             return False
         slug = "models--" + model_id.replace("/", "--")

@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav"]
+BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav", "spirula"]
 FrameFormat = Literal["dual_fisheye", "equirect"]
 
 COORDINATE_FRAME_ENU = "ENU_right_handed_meters"

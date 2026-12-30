@@ -13,11 +13,12 @@ FoveatedMode = Literal["off", "balanced", "aggressive"]
 CameraMode = Literal["fpv", "chase", "overview", "free"]
 TrainCameraMode = Literal["single_lens", "cubemap", "fisheye"]
 TierId = Literal["quick", "standard", "ultra", "ultra_plus"]
-EngineVersion = Literal["v1", "v2", "native"]  # native: the C++/CUDA engine (native/)
+EngineVersion = Literal["v1", "v2", "native", "spirula"]  # native: ours in C++/CUDA; spirula: Spirula Studio, any graphics card
+SpirulaQuality = Literal["fast", "standard", "best", "maximum"]
 AppearanceMode = Literal["none", "affine", "bilagrid"]
 MergeMode = Literal["neighbor_dedup", "voronoi_global"]
 ImageFormat = Literal["jpeg", "webp"]
-BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav"]
+BundleEngine = Literal["d2m_v1", "d2m_v2", "devenav", "spirula"]
 FrameFormat = Literal["dual_fisheye", "equirect"]
 
 
@@ -41,7 +42,7 @@ class JobCreateRequest(BaseModel):
     dataset_name: str = Field(..., min_length=1, max_length=200)
     slice_start_s: float = Field(default=10.0, ge=0.0)
     slice_end_s: float = Field(default=40.0, gt=0.0)
-    work_res: int = Field(default=768, ge=256, le=2048)
+    work_res: int = Field(default=768, ge=256, le=3840)
     max_gaussians: int = Field(default=600_000, ge=1_000, le=5_000_000)
     repair_blindspots: bool = False
     repair_backend: RepairBackend = "telea_depth"
@@ -59,6 +60,7 @@ class JobCreateRequest(BaseModel):
     chunk_overlap_kfs: int | None = Field(default=None, ge=0, le=30)
     importance_sampling: bool | None = None
     engine_version: EngineVersion = "native"
+    spirula_quality: SpirulaQuality = "best"
     skybox: bool | None = None
     appearance_mode: AppearanceMode | None = None
     merge_mode: MergeMode | None = None
@@ -70,8 +72,16 @@ class JobCreateRequest(BaseModel):
         python_only = self.camera_mode != "single_lens" or self.chunked or self.repair_blindspots
         if python_only and "engine_version" not in self.model_fields_set:
             self.engine_version = "v2"
-        if self.engine_version == "native" and python_only:
-            raise ValueError("The native engine needs camera_mode single_lens, without chunked or repair_blindspots.")
+        if self.engine_version in ("native", "spirula") and python_only:
+            raise ValueError(f"The {self.engine_version} engine needs camera_mode single_lens, without chunked or repair_blindspots.")
+        if self.engine_version != "spirula" and self.work_res > 2048:
+            raise ValueError("work_res above 2048 needs the Spirula engine.")
+        if self.engine_version == "spirula":
+            from d2m.spirula.levels import LEVELS
+
+            level = LEVELS[self.spirula_quality]
+            self.tier = None
+            self.work_res, self.iters, self.max_gaussians = level.image_size, level.steps, level.max_splats
         if self.engine_version == "native":
             # Fill in the recipe now: once stored, a default looks the same as a choice.
             from d2m.api.tiers import resolve_native_params
@@ -115,6 +125,9 @@ class HealthResponse(BaseModel):
 
     status: Literal["ok"] = "ok"
     cuda_available: bool
+    viewer: Literal["server", "browser"] = Field(
+        default="server", description="Who draws the scenes: the server on an NVIDIA card, or the browser on any card."
+    )
     gpu_name: str | None
     vram_total_mb: float
     vram_allocated_mb: float

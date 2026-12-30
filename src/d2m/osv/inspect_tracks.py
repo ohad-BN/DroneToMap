@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from d2m.bench.probe_osv import probe_osv_file
+from d2m.config import default_cache_dir
 from d2m.osv.protobuf_reader import walk_protobuf
 
 
@@ -141,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Deep-dive inspector for OSV djmd & camd metadata tracks.")
     parser.add_argument("osv", type=Path, help="Path to .OSV file.")
     parser.add_argument("--out", type=Path, default=None, help="Output JSON report path.")
-    parser.add_argument("--work-dir", type=Path, default=Path(r"C:\d2m_cache\tmp"), help="Temp dir.")
+    parser.add_argument("--work-dir", type=Path, default=default_cache_dir() / "tmp", help="Temp dir.")
     parser.add_argument("--sample", type=int, default=30, help="Number of djmd packets to inspect.")
     args = parser.parse_args(argv)
 

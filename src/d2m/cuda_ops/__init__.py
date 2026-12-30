@@ -18,6 +18,8 @@ from typing import Any
 
 import torch
 
+from d2m.config import default_cache_dir
+
 _EXT_MOD: Any | None = None
 _LOAD_ATTEMPTED = False
 HAS_D2M_CUDA_OPS = False
@@ -63,7 +65,7 @@ def _ensure_msvc_env() -> None:
 
 
 def _cache_build_dir() -> Path:
-    base = Path(os.environ.get("D2M_CACHE_DIR", r"C:\d2m_cache"))
+    base = default_cache_dir()
     out = base / "cuda_ext" / "d2m_cuda_ops"
     out.mkdir(parents=True, exist_ok=True)
     return out

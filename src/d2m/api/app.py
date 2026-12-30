@@ -41,7 +41,7 @@ from d2m.api.worker import JobOrchestrator
 from d2m.bench.probe_osv import probe_osv_file
 from d2m.check_env import check_gsplat_opacity_reset
 from d2m.config import is_ascii_path
-from d2m.vram import HARD_VRAM_LIMIT_MB, vram_snapshot
+from d2m.vram import HARD_VRAM_LIMIT_MB, server_draws, vram_snapshot
 
 BYTES_PER_MB = 1024 ** 2
 DatasetSource = Literal["uploads", "data_dir"]
@@ -211,6 +211,7 @@ def create_app(
         return HealthResponse(
             status="ok",
             cuda_available=bool(snap["cuda_available"]),
+            viewer="server" if server_draws() else "browser",
             gpu_name=snap["device_name"],
             vram_total_mb=vram_total_mb,
             vram_allocated_mb=float(snap["allocated_mb"]),

@@ -14,10 +14,12 @@ from d2m.api.schemas import ArtifactItem, JobCreateRequest, JobLogsResponse, Job
 from d2m.api.security import PathSecurityError, reject_nan_json, sanitize_filename
 from d2m.api.settings import APISettings
 from d2m.api.store import BENCHMARK_CANDIDATES, JobStore
+from d2m.api.tiers import detect_host_ram_mb
 from d2m.api.worker import TERMINAL_STATUSES, JobOrchestrator
 from d2m.bench.compare import E6_FIXTURE, compare_records
 from d2m.bench.schema import load_benchmark
 from d2m.gs.native_paths import engine_path
+from d2m.spirula.hardware import check as spirula_check
 from d2m.vram import vram_snapshot
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -268,10 +270,19 @@ def create_job(request: Request, body: JobCreateRequest) -> JobRecord:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        if body.engine_version == "spirula":
+            check = spirula_check(detect_host_ram_mb()[0] / 1024.0)
+            if check.level == "unsupported":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=check.message)
+        elif not vram_snapshot()["cuda_available"]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This engine needs an NVIDIA graphics card, and this computer has none that works. Choose the Spirula engine.",
+            )
         if body.engine_version == "native" and not engine_path().is_file():
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"The C++ engine is not built ({engine_path()} is missing). Run native\\build.ps1, or choose the Python engine.",
+                detail=f"The C++ engine is not built ({engine_path()} is missing). Build it with native\\build.ps1 (Linux: native/build.sh), or choose the Spirula engine.",
             )
 
     return orchestrator.enqueue(body, dataset_path=dataset_path)

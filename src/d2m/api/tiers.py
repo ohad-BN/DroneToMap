@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from d2m.gs.native_paths import engine_path
+from d2m.vram import vram_snapshot
 
 if TYPE_CHECKING:
     from d2m.api.schemas import JobCreateRequest
@@ -407,6 +408,24 @@ def serialize_tier(
     return data
 
 
+def engines_payload(ram_total_mb: float) -> dict[str, Any]:
+    """Which engines this computer can run, and why not. Without an NVIDIA card only Spirula is offered."""
+    from d2m.spirula.hardware import check
+    from d2m.spirula.levels import LEVELS
+
+    nvidia, built = bool(vram_snapshot()["cuda_available"]), engine_path().is_file()
+    reason = (
+        None if nvidia and built
+        else "The C++ engine is not built on this computer yet." if nvidia
+        else "Needs an NVIDIA graphics card."
+    )
+    return {
+        "nvidia": nvidia,
+        "native": {"available": nvidia and built, "reason": reason},
+        "spirula": {**check(ram_total_mb / 1024.0).to_dict(), "levels": {name: asdict(level) for name, level in LEVELS.items()}},
+    }
+
+
 def get_tiers_payload(
     *,
     vram_total_mb: float,
@@ -427,6 +446,7 @@ def get_tiers_payload(
         "avail_ram_mb": float(ram_avail_mb),
         "nvme_cache_free_gb": float(nvme_cache_free_gb),
         "native_engine_ready": engine_path().is_file(),
+        "engines": engines_payload(ram_total_mb),
         "tiers": [serialize_tier(TIERS[tid], avail_ram_mb=ram_avail_mb) for tid in TIER_ORDER],
     }
 

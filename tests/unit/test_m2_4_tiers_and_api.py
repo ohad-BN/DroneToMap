@@ -94,6 +94,12 @@ def _option(cmd: list[str], name: str) -> str:
     return cmd[cmd.index(name) + 1]
 
 
+def _nvidia(monkeypatch, present: bool) -> None:
+    """The same answer on every computer the tests run on."""
+    for module in ("d2m.api.routes_jobs", "d2m.api.worker", "d2m.api.tiers"):
+        monkeypatch.setattr(f"{module}.vram_snapshot", lambda *_a: {"cuda_available": present, "total_mb": 6144.0 * present})
+
+
 def test_native_jobs_train_with_the_cpp_engine_on_every_keyframe(tmp_path: Path) -> None:
     app, osv = _app(tmp_path)
     orch: JobOrchestrator = app.state.orchestrator
@@ -125,6 +131,7 @@ def test_native_jobs_refuse_what_the_engine_cannot_do(extra: dict) -> None:
 
 def test_a_missing_cpp_engine_is_reported_before_the_job_starts(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("D2M_NATIVE_BUILD", str(tmp_path / "nothing"))
+    _nvidia(monkeypatch, True)
     app, _ = _app(tmp_path)
     with TestClient(app) as client:
         assert client.get("/api/tiers").json()["native_engine_ready"] is False
@@ -146,6 +153,7 @@ def test_a_failed_collision_grid_only_warns(tmp_path: Path, monkeypatch) -> None
 
 
 def test_cancelling_after_training_keeps_the_model_and_skips_the_other_extras(tmp_path: Path, monkeypatch) -> None:
+    _nvidia(monkeypatch, True)
     app, osv = _app(tmp_path)
     orch: JobOrchestrator = app.state.orchestrator
     job = orch.enqueue(JobCreateRequest(dataset_name="clip.OSV"), dataset_path=osv)
@@ -161,6 +169,48 @@ def test_cancelling_after_training_keeps_the_model_and_skips_the_other_extras(tm
     orch._add_extras(job)
     assert ran == ["defog", "build"]
     assert "kept" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
+
+
+def test_without_nvidia_only_the_walls_are_added(tmp_path: Path, monkeypatch) -> None:
+    _nvidia(monkeypatch, False)
+    app, osv = _app(tmp_path)
+    orch: JobOrchestrator = app.state.orchestrator
+    job = orch.enqueue(JobCreateRequest(dataset_name="clip.OSV", engine_version="spirula"), dataset_path=osv)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(orch, "_run_subprocess", lambda _id, cmd: ran.append(cmd) or 0)
+    orch._add_extras(job)
+    assert len(ran) == 1 and "build" in ran[0]
+    assert "need an NVIDIA card" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
+
+
+def test_spirula_jobs_start_the_spirula_command_on_full_size_photos(tmp_path: Path) -> None:
+    app, osv = _app(tmp_path)
+    orch: JobOrchestrator = app.state.orchestrator
+    req = JobCreateRequest(dataset_name="clip.OSV", engine_version="spirula", spirula_quality="fast", indoor=True)
+    job = orch.enqueue(req, dataset_path=osv)
+    extract = orch._build_stage_command(job, "extract", tmp_path / "e", osv)
+    assert _option(extract, "--resize") == "3840" and "--min-baseline" in extract
+    train = orch._build_stage_command(job, "train", tmp_path / "t", osv)
+    assert "spirula" in train[0] + " ".join(train[1:3]) and _option(train, "--quality") == "fast"
+    assert "--engine" not in train
+
+
+def test_the_site_offers_what_this_computer_can_run(tmp_path: Path, monkeypatch) -> None:
+    from d2m.spirula.hardware import SpirulaCheck
+
+    verdict = SpirulaCheck("unsupported", "no suitable graphics card", True)
+    monkeypatch.setattr("d2m.api.routes_jobs.spirula_check", lambda *_a: verdict)
+    monkeypatch.setattr("d2m.spirula.hardware.check", lambda *_a: verdict)
+    _nvidia(monkeypatch, False)
+    app, _ = _app(tmp_path)
+    with TestClient(app) as client:
+        engines = client.get("/api/tiers").json()["engines"]
+        assert engines["nvidia"] is False and engines["native"]["available"] is False
+        assert engines["spirula"]["level"] == "unsupported" and engines["spirula"]["levels"]["best"]["image_size"] == 2560
+        for engine, reason in (("spirula", "no suitable graphics card"), ("native", "NVIDIA"), ("v2", "NVIDIA")):
+            refused = client.post("/api/jobs", json={"dataset_name": "clip.OSV", "engine_version": engine})
+            assert refused.status_code == 409 and reason in refused.json()["detail"]
+        assert client.get("/api/jobs").json() == []
 
 
 def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:

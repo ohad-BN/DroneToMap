@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 from typing import Sequence
 
@@ -11,6 +10,7 @@ from d2m.bundle import (
     build_and_write_bundle,
     load_and_validate_bundle,
 )
+from d2m.config import default_cache_dir
 
 
 def _auto_discover_poses(run_dir: Path) -> Path | None:
@@ -19,7 +19,7 @@ def _auto_discover_poses(run_dir: Path) -> Path | None:
     if local_poses.is_file():
         return local_poses
 
-    cache_root = Path(os.environ.get("D2M_CACHE_DIR", r"C:\d2m_cache"))
+    cache_root = default_cache_dir()
     poses_root = cache_root / "poses"
     if not poses_root.is_dir():
         return None
