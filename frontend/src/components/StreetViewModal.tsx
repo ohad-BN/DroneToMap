@@ -10,8 +10,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { renderViewerSnapshot, viewerFrameImageUrl } from "../api/client";
-import type { ViewerFrameItem } from "../api/types";
+import { viewerFrameImageUrl } from "../api/client";
+import type { ViewerFrameItem, ViewerRenderRequest } from "../api/types";
 import { CompareSync, compareRenderRequest } from "../viewer/compareSync";
 import { clampPanoFov, Pano360Viewer, rotatePanoLook, type PanoLook } from "../viewer/pano360";
 
@@ -31,6 +31,8 @@ export interface StreetViewModalProps {
   prevFrameId: string | null;
   nextFrameId: string | null;
   rigExtrinsics?: Record<string, unknown> | null;
+  /** Draws the 3D model from one viewpoint, for the comparison with the photo. */
+  renderView: (req: ViewerRenderRequest) => Promise<Blob>;
   initialYaw: number;
   initialPitch: number;
   onStepFrame: (frameId: string) => void;
@@ -46,6 +48,7 @@ export function StreetViewModal({
   prevFrameId,
   nextFrameId,
   rigExtrinsics,
+  renderView,
   initialYaw,
   initialPitch,
   onStepFrame,
@@ -152,7 +155,7 @@ export function StreetViewModal({
           host?.clientWidth || 960,
           host?.clientHeight || 540
         );
-        return createImageBitmap((await renderViewerSnapshot(jobId, req)).blob);
+        return createImageBitmap(await renderView(req));
       },
       (look, image) => {
         viewerRef.current?.setLook(look);
@@ -177,7 +180,7 @@ export function StreetViewModal({
       syncRef.current = null;
       viewerRef.current?.setLook(lookRef.current);
     };
-  }, [open, jobId, frame, comparing]);
+  }, [open, renderView, frame, comparing]);
 
   // Keyboard navigation inside modal
   useEffect(() => {

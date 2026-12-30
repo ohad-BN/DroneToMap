@@ -44,6 +44,8 @@ export interface FoveatedHudProps {
   reliability: boolean;
   tool: ViewerTool | null;
   hasReliability: boolean;
+  /** The browser draws the scene: the server's focus modes and reliability colours do not apply. */
+  browserDrawn?: boolean;
   hasFloorPlan: boolean;
   hasReflight: boolean;
   videoUrl?: string | null;
@@ -94,6 +96,7 @@ export function FoveatedHud({
   reliability,
   tool,
   hasReliability,
+  browserDrawn = false,
   hasFloorPlan,
   hasReflight,
   videoUrl,
@@ -154,6 +157,7 @@ export function FoveatedHud({
       <div className="pointer-events-auto fixed right-4 top-[4.25rem] z-30 flex flex-col items-end gap-2 min-[1500px]:top-4">
         <div className="glass-pill flex flex-wrap items-center justify-end gap-2 rounded-2xl px-3 py-2">
           {/* Foveated segmented toggle */}
+          {!browserDrawn && (<>
           <div
             className="flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0e1014]/75 p-0.5"
             role="group"
@@ -214,6 +218,7 @@ export function FoveatedHud({
           >
             <Crosshair className="h-3.5 w-3.5" />
           </button>
+          </>)}
 
           {TOOLS.map(({ key, Icon, label, shortcut }) => (
             <button
@@ -243,7 +248,7 @@ export function FoveatedHud({
                 ? "border-emerald-400/60 bg-emerald-400/20 text-emerald-300"
                 : "border-white/10 bg-white/[0.04] text-[#9aa0a8] hover:text-white"
             }`}
-            title={hasReliability ? "Reliability map (T)" : "This model has no reliability map"}
+            title={hasReliability ? "Reliability map (T)" : browserDrawn ? "The reliability map needs an NVIDIA card" : "This model has no reliability map"}
             aria-label="Toggle reliability map"
           >
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -333,6 +338,8 @@ export function FoveatedHud({
         {/* Live telemetry strip */}
         {meta && !fallbackActive && (
           <div className="glass-pill mono-num flex items-center gap-3 rounded-xl px-3 py-1.5 text-[11px]">
+            {browserDrawn && <span className="text-emerald-300">Drawn by this computer's browser</span>}
+            {!browserDrawn && (<>
             <span className="font-semibold text-emerald-300">
               {meta.fps_gpu_est.toFixed(0)} FPS
             </span>
@@ -343,6 +350,7 @@ export function FoveatedHud({
               ENC {meta.encode_ms.toFixed(1)} ms
             </span>
             <span className="text-[#f2c230]">{meta.vram_mb.toFixed(0)} MB</span>
+            </>)}
             {typeof gaussianCount === "number" && (
               <span className="hidden text-[#cbd5e1] md:inline">
                 {(gaussianCount / 1000).toFixed(0)}k GS

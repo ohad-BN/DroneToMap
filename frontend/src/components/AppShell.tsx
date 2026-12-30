@@ -230,7 +230,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </main>
 
       <footer className="border-t border-white/[0.06] py-4 text-center text-xs text-[#6f7680]">
-        DroneToMap 360 Studio · Native Dual-Fisheye 3DGS + CUDA Foveated Renderer ·{" "}
+        DroneToMap 360 Studio · Native Dual-Fisheye 3D Gaussian Splatting ·{" "}
         <span className="mono-num">OpenAPI 3.1</span>
       </footer>
     </div>

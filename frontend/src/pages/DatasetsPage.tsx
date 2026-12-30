@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { getDatasets, listJobs } from "../api/client";
 import type { DatasetItem, JobRecord } from "../api/types";
+import { ComputerNotice } from "../components/ComputerNotice";
 import { LaunchJobModal } from "../components/LaunchJobModal";
 import { OsvInspectModal } from "../components/OsvInspectModal";
 import { UploadDropzone } from "../components/UploadDropzone";
@@ -114,6 +115,8 @@ export function DatasetsPage() {
       transition={{ duration: 0.22 }}
       className="space-y-8"
     >
+      <ComputerNotice />
+
       {/* Hero / Ready-to-Fly Spotlight */}
       <section className="glass-panel relative overflow-hidden rounded-3xl p-6 sm:p-8">
         <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-[#f2c230]/12 blur-3xl" />
@@ -131,7 +134,7 @@ export function DatasetsPage() {
             </h1>
             <p className="mt-2.5 text-sm leading-relaxed text-[#9aa0a8]">
               Upload raw DJI <span className="mono-num">.OSV</span> clips, inspect dual-fisheye telemetry,
-              launch single-GPU reconstructions, and fly live through CUDA foveated scenes.
+              turn them into 3D models on this computer, and fly through them live.
             </p>
           </div>
 
