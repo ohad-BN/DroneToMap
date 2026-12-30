@@ -478,3 +478,14 @@ export interface ReflightPlan {
   places: ReflightPlace[];
   has_map: boolean;
 }
+
+export interface FloorPlanMeta {
+  origin: [number, number];
+  metres_per_px: number;
+  width: number;
+  height: number;
+  floor_z: number;
+  cut_z: number;
+  area_m2: number;
+  [key: string]: unknown;
+}

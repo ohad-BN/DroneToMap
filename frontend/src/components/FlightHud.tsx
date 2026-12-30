@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { Camera, Flag, Gamepad2, Navigation, OctagonAlert } from "lucide-react";
 import type { CourseFile } from "../api/types";
 import type { CollisionWorld, SixDirProbes } from "../viewer/collisionWorld";
@@ -47,189 +46,6 @@ function formatTimer(s: number): string {
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(1).padStart(4, "0")}`;
-}
-
-function TacticalMinimap({
-  simState,
-  collisionWorld,
-  course,
-  courseProgress,
-  racingSpline,
-}: {
-  simState: SimState;
-  collisionWorld?: CollisionWorld | null;
-  course?: CourseFile | null;
-  courseProgress: CourseProgress | null;
-  racingSpline?: RacingSplinePoint[];
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const size = 144;
-    const half = size * 0.5;
-    const rangeM = 24;
-    const pxPerM = (half - 6) / rangeM;
-
-    ctx.clearRect(0, 0, size, size);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-    ctx.clip();
-
-    // Dark tactical radar backdrop
-    const bg = ctx.createRadialGradient(half, half, 8, half, half, half);
-    bg.addColorStop(0, "rgba(12, 20, 32, 0.88)");
-    bg.addColorStop(1, "rgba(6, 10, 18, 0.94)");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, size, size);
-
-    // Subtle concentric range rings (12m, 24m)
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(half, half, 12 * pxPerM, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Helper: ENU (x East, y North) -> rotated minimap canvas (Up = drone forward)
-    const cosY = Math.cos(simState.yaw);
-    const sinY = Math.sin(simState.yaw);
-    const toMap = (wx: number, wy: number): [number, number] => {
-      const dx = wx - simState.pos[0];
-      const dy = wy - simState.pos[1];
-      // Drone forward = (sinY, cosY), Drone right = (cosY, -sinY)
-      const right = dx * cosY - dy * sinY;
-      const fwd = dx * sinY + dy * cosY;
-      return [half + right * pxPerM, half - fwd * pxPerM];
-    };
-
-    // Hitbox voxels around drone altitude
-    if (collisionWorld) {
-      const stepM = 0.75;
-      const cellPx = Math.max(2, stepM * pxPerM + 0.6);
-      const zDrone = simState.pos[2];
-      for (let gx = -rangeM; gx <= rangeM; gx += stepM) {
-        for (let gy = -rangeM; gy <= rangeM; gy += stepM) {
-          if (gx * gx + gy * gy > rangeM * rangeM) continue;
-          const wx = simState.pos[0] + gx;
-          const wy = simState.pos[1] + gy;
-          const midHit =
-            collisionWorld.isPointSolid([wx, wy, zDrone]) ||
-            collisionWorld.isPointSolid([wx, wy, zDrone + 0.5]);
-          const lowHit = !midHit && collisionWorld.isPointSolid([wx, wy, zDrone - 0.9]);
-          if (!midHit && !lowHit) continue;
-          const [mx, my] = toMap(wx, wy);
-          ctx.fillStyle = midHit ? "rgba(244, 63, 94, 0.58)" : "rgba(148, 163, 184, 0.28)";
-          ctx.fillRect(mx - cellPx * 0.5, my - cellPx * 0.5, cellPx, cellPx);
-        }
-      }
-
-      // Explicit boxes
-      ctx.strokeStyle = "rgba(251, 113, 133, 0.85)";
-      ctx.fillStyle = "rgba(244, 63, 94, 0.32)";
-      ctx.lineWidth = 1;
-      for (const b of collisionWorld.boxes) {
-        const hw = b.size[0] * 0.5;
-        const hd = b.size[1] * 0.5;
-        const corners: Array<[number, number]> = [
-          toMap(b.center[0] - hw, b.center[1] - hd),
-          toMap(b.center[0] + hw, b.center[1] - hd),
-          toMap(b.center[0] + hw, b.center[1] + hd),
-          toMap(b.center[0] - hw, b.center[1] + hd),
-        ];
-        ctx.beginPath();
-        ctx.moveTo(corners[0][0], corners[0][1]);
-        for (let c = 1; c < 4; c++) ctx.lineTo(corners[c][0], corners[c][1]);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-
-    // Track racing spline
-    if (racingSpline && racingSpline.length >= 2) {
-      ctx.strokeStyle = "rgba(250, 204, 21, 0.72)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let i = 0; i < racingSpline.length; i += 2) {
-        const [mx, my] = toMap(racingSpline[i].pos[0], racingSpline[i].pos[1]);
-        if (i === 0) ctx.moveTo(mx, my);
-        else ctx.lineTo(mx, my);
-      }
-      ctx.stroke();
-    }
-
-    // Current & next checkpoint markers
-    if (course && courseProgress && !courseProgress.completed) {
-      const aIdx = courseProgress.activeIdx;
-      for (const idx of [aIdx + 1, aIdx]) {
-        const g = course.gates[idx];
-        if (!g) continue;
-        const [gx, gy] = toMap(g.pos[0], g.pos[1]);
-        const isCurr = idx === aIdx;
-        ctx.beginPath();
-        ctx.arc(gx, gy, isCurr ? 4.5 : 3.2, 0, Math.PI * 2);
-        ctx.fillStyle = isCurr ? "#facc15" : "#38bdf8";
-        ctx.fill();
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-    }
-
-    // FOV cone + player arrow at center
-    ctx.fillStyle = "rgba(34, 211, 238, 0.14)";
-    ctx.beginPath();
-    ctx.moveTo(half, half);
-    ctx.arc(half, half, 26, -Math.PI * 0.5 - 0.55, -Math.PI * 0.5 + 0.55);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = "#22d3ee";
-    ctx.strokeStyle = "#083344";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(half, half - 7);
-    ctx.lineTo(half + 5, half + 5);
-    ctx.lineTo(half, half + 2.5);
-    ctx.lineTo(half - 5, half + 5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Rotating North badge on rim
-    const [nx, ny] = toMap(simState.pos[0], simState.pos[1] + (rangeM - 2.5));
-    const nAngle = Math.atan2(ny - half, nx - half);
-    const nrx = half + Math.cos(nAngle) * (half - 9);
-    const nry = half + Math.sin(nAngle) * (half - 9);
-    ctx.fillStyle = "rgba(9, 9, 11, 0.85)";
-    ctx.beginPath();
-    ctx.arc(nrx, nry, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#fbbf24";
-    ctx.font = "bold 8px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("N", nrx, nry + 0.5);
-
-    ctx.restore();
-  }, [simState, collisionWorld, course, courseProgress, racingSpline]);
-
-  return (
-    <div
-      className="relative h-[144px] w-[144px] rounded-full border-2 border-cyan-400/40 shadow-[0_0_24px_rgba(6,182,212,0.22)]"
-      title="Tactical Top-Down Hitbox Minimap"
-    >
-      <canvas ref={canvasRef} width={144} height={144} className="rounded-full" />
-      <div className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-zinc-950/90 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-cyan-300 ring-1 ring-white/15">
-        MINIMAP
-      </div>
-    </div>
-  );
 }
 
 function SpeedometerGauge({ speedMps }: { speedMps: number }) {
@@ -319,9 +135,6 @@ export function FlightHud({
   probes,
   courseProgress,
   raceSnap,
-  collisionWorld,
-  course,
-  racingSpline,
   crashSnapshot,
   ignoreGentleLanding = true,
   onToggleIgnoreGentleLanding,
@@ -376,15 +189,6 @@ export function FlightHud({
                     : "PAD READY"
                 : "KEYBOARD"}
             </span>
-          </div>
-          <div className="mt-1">
-            <TacticalMinimap
-              simState={simState}
-              collisionWorld={collisionWorld}
-              course={course}
-              courseProgress={courseProgress}
-              racingSpline={racingSpline}
-            />
           </div>
         </div>
 

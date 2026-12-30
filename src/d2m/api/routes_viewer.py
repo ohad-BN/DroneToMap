@@ -18,6 +18,7 @@ from d2m.api.schemas import (
     CollisionMetaResponse,
     CoursePayload,
     CoursePreset,
+    FloorPlanMetaResponse,
     HitboxesPayload,
     JobRecord,
     ReflightResponse,
@@ -36,7 +37,11 @@ from d2m.notes import NotesFile, load_notes, write_notes
 from d2m.vram import release_cuda_cache, vram_snapshot
 
 # Written by d2m.gs.reliability, floor_plan, reflight and d2m.foveated.video, which need torch.
-RELIABILITY_FILE, FLOOR_PLAN_FILE = "reliability.npz", "floor_plan.png"
+RELIABILITY_FILE, FLOOR_PLAN_FILE, FLOOR_PLAN_META_FILE = (
+    "reliability.npz",
+    "floor_plan.png",
+    "floor_plan.json",
+)
 REFLIGHT_FILE, REFLIGHT_MAP = "reflight.json", "reflight.png"
 VIDEO_FILE = "flythrough.mp4"
 
@@ -508,6 +513,22 @@ def get_viewer_floor_plan(request: Request, job_id: str) -> Response:
             detail=f"No floor plan for job '{clean_id}'. Build it with: d2m-train floor-plan <run folder>",
         )
     return Response(content=path.read_bytes(), media_type="image/png")
+
+
+@router.get("/{job_id}/floor-plan/meta", response_model=FloorPlanMetaResponse)
+def get_viewer_floor_plan_meta(request: Request, job_id: str) -> FloorPlanMetaResponse:
+    """World-to-pixel metadata for ``floor_plan.png`` (M4.2)."""
+    store: JobStore = request.app.state.store
+    clean_id, job = _require_job(store, job_id)
+    meta_path = _resolve_job_run_dir(store, job, clean_id) / FLOOR_PLAN_META_FILE
+    if not meta_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No floor_plan.json found for job '{clean_id}'.",
+        )
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    reject_nan_json(raw)
+    return FloorPlanMetaResponse.model_validate(raw)
 
 
 @router.get("/{job_id}/reflight", response_model=ReflightResponse)

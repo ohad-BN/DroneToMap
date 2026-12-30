@@ -371,3 +371,17 @@ class NearestFrameResponse(BaseModel):
     distance_m: float
     prev_frame_id: str | None = None
     next_frame_id: str | None = None
+
+
+class FloorPlanMetaResponse(BaseModel):
+    """Metadata for ``floor_plan.png`` returned by ``GET /api/viewer/{id}/floor-plan/meta`` (M4.2)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    origin: tuple[float, float]
+    metres_per_px: float
+    width: int = Field(..., ge=1)
+    height: int = Field(..., ge=1)
+    floor_z: float
+    cut_z: float
+    area_m2: float = Field(default=0.0, ge=0.0)

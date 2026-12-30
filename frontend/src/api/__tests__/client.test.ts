@@ -3,6 +3,7 @@ import {
   ApiError,
   getHealth,
   getNearestViewerFrame,
+  getViewerFloorPlanMeta,
   renderViewerSnapshot,
   uploadOsvWithProgress,
   viewerFrameImageUrl,
@@ -41,6 +42,22 @@ describe("requests", () => {
     const shot = await renderViewerSnapshot("run", {} as ViewerRenderRequest);
     expect(shot).toMatchObject({ gpuMs: 4.5, fpsGpu: 222, vramMb: 0 });
     expect(shot.blob.size).toBe(4);
+  });
+
+  it("fetches floor-plan metadata JSON (M4.2)", async () => {
+    const payload = {
+      origin: [-4.5, 9.2],
+      metres_per_px: 0.02,
+      width: 640,
+      height: 480,
+      floor_z: -0.8,
+      cut_z: 1.1,
+      area_m2: 88.4,
+    };
+    const mock = respond(new Response(JSON.stringify(payload), { status: 200 }));
+    const meta = await getViewerFloorPlanMeta("my run");
+    expect(mock.mock.calls[0][0]).toBe("/api/viewer/my%20run/floor-plan/meta");
+    expect(meta).toEqual(payload);
   });
 });
 

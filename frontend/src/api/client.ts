@@ -13,6 +13,7 @@ import type {
   CollisionMeta,
   CourseFile,
   CoursePreset,
+  FloorPlanMeta,
   HitboxesFile,
   NearestFrameResponse,
   ViewerFramesResponse,
@@ -289,6 +290,16 @@ export function putViewerCourse(
 
 export function viewerFloorPlanUrl(jobId: string): string {
   return apiUrl(`/api/viewer/${encodeURIComponent(jobId)}/floor-plan`);
+}
+
+export function getViewerFloorPlanMeta(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<FloorPlanMeta> {
+  return requestJson<FloorPlanMeta>(
+    `/api/viewer/${encodeURIComponent(jobId)}/floor-plan/meta`,
+    { signal }
+  );
 }
 
 export function getViewerReflight(jobId: string, signal?: AbortSignal): Promise<ReflightPlan> {
