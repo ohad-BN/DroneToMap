@@ -288,7 +288,7 @@ describe("LaunchJobModal (M10.5)", () => {
     expect(upCard).toHaveTextContent(/1280px Chunked/i);
 
     // Clicking Class Hero button restores [15, 40] -> 1536px Hero
-    fireEvent.click(screen.getByRole("button", { name: /Class Hero/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Sample settings/i }));
     expect(screen.getByLabelText(/Slice Start/i)).toHaveValue(15);
     expect(screen.getByLabelText(/Slice End/i)).toHaveValue(40);
     expect(upCard).toHaveTextContent(/1536px Hero/i);

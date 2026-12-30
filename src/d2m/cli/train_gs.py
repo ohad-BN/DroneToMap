@@ -35,9 +35,8 @@ from d2m.gs.cubemap import StreamingCubemapDataset
 from d2m.gs.dataset import StreamingFisheyeDataset
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.export import export_path_json, export_ply, export_scene_bundle_artifacts, export_splat
-from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS, NATIVE_POLISH_ITERS
+from d2m.gs.native_engine import NATIVE_ITERS, NATIVE_MAX_SPLATS, NATIVE_POLISH_ITERS, train_native
 from d2m.gs.native_engine import recipe as native_recipe
-from d2m.gs.native_engine import train_native
 from d2m.gs.pose_refine import apply_saved_pose_state, save_pose_state, summarize_pose_state
 from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
 from d2m.gs.skybox import DirectionalSkybox

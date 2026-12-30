@@ -105,7 +105,7 @@ export function JobDetailPage() {
               }`}
             >
               {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {wsConnected ? "Live WS" : "Idle"}
+              {wsConnected ? "Live" : "Idle"}
             </span>
           </div>
           <p className="mt-1 text-sm text-[#9aa0a8]">{job.dataset_name}</p>
@@ -127,7 +127,7 @@ export function JobDetailPage() {
               )}
               {job.metrics?.camera_mode && (
                 <span className="rounded-md bg-[#f2c230]/15 px-2 py-0.5 font-medium text-[#f2c230]">
-                  {String(job.metrics.camera_mode)}
+                  {job.metrics.camera_mode === "single_lens" ? "Unstitched photos" : String(job.metrics.camera_mode)}
                 </span>
               )}
               {job.metrics?.tier && (
@@ -137,7 +137,7 @@ export function JobDetailPage() {
               )}
               {typeof job.metrics?.sampson_median_px === "number" && (
                 <span className="rounded-md bg-emerald-400/12 px-2 py-0.5 text-emerald-300">
-                  Sampson {job.metrics.sampson_median_px.toFixed(3)} px
+                  Camera error {job.metrics.sampson_median_px.toFixed(3)} px
                 </span>
               )}
               {typeof job.metrics?.cross_lens_overlap_px === "number" && (
@@ -147,7 +147,7 @@ export function JobDetailPage() {
               )}
               {typeof job.metrics?.exp_matched_psnr_db === "number" && (
                 <span className="rounded-md bg-sky-400/12 px-2 py-0.5 text-sky-300">
-                  Exp PSNR {job.metrics.exp_matched_psnr_db.toFixed(2)} dB
+                  PSNR, colours matched {job.metrics.exp_matched_psnr_db.toFixed(2)} dB
                   {typeof job.metrics?.exp_matched_ssim === "number"
                     ? ` · SSIM ${job.metrics.exp_matched_ssim.toFixed(3)}`
                     : ""}
@@ -210,7 +210,7 @@ export function JobDetailPage() {
           allocatedMb={liveVramMb ?? health?.vram_allocated_mb ?? 0}
           peakMb={job.peak_vram_mb}
           totalMb={health?.vram_total_mb || 8188}
-          hardLimitMb={health?.vram_hard_limit_mb || 7200}
+          hardLimitMb={Math.min(health?.vram_hard_limit_mb || 7200, health?.vram_total_mb || 8188)}
         />
       )}
 

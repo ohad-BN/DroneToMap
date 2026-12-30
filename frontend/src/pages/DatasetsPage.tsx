@@ -126,7 +126,7 @@ export function DatasetsPage() {
           <div className="max-w-2xl">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f2c230]/25 bg-[#f2c230]/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#f2c230]">
               <Sparkles className="h-3.5 w-3.5" />
-              Direct .OSV → 6DOF Gaussian Splatting
+              Raw .OSV → 3D Gaussian Splatting
             </span>
             <h1 className="font-display mt-3 text-3xl font-bold leading-tight text-[#f1efe9] sm:text-4xl">
               From raw 360° drone video to a{" "}
@@ -149,8 +149,8 @@ export function DatasetsPage() {
                   {featured.job_id.includes("m10_5_hero_") ||
                   featured.metrics?.tier === "ultra_plus" ||
                   featured.request?.tier === "ultra_plus"
-                    ? "Class Demo ★ · 1536px Ultra+"
-                    : "Ready to Fly"}
+                    ? "Ready to fly · 1536 px"
+                    : "Ready to fly"}
                 </span>
                 <span className="mono-num text-[11px] text-[#9aa0a8]">{featured.job_id}</span>
               </div>
@@ -163,7 +163,7 @@ export function DatasetsPage() {
                   featured.job_id.includes("m9_p4_") ||
                   featured.job_id.includes("m10_")) && (
                   <span className="mono-num rounded-md bg-[#f2c230]/15 px-2 py-0.5 font-medium text-[#f2c230]">
-                    single_lens
+                    Unstitched photos
                   </span>
                 )}
                 {typeof featured.metrics.exp_matched_psnr_db === "number" ? (
@@ -184,7 +184,7 @@ export function DatasetsPage() {
                 )}
                 {typeof featured.metrics.gaussian_count === "number" && (
                   <span className="mono-num rounded-md bg-white/[0.06] px-2 py-0.5 text-[#cbd5e1]">
-                    {(featured.metrics.gaussian_count / 1000).toFixed(0)}k GS
+                    {(featured.metrics.gaussian_count / 1000).toFixed(0)}k splats
                   </span>
                 )}
                 <span className="mono-num rounded-md bg-white/[0.06] px-2 py-0.5 text-[#cbd5e1]">
@@ -204,7 +204,7 @@ export function DatasetsPage() {
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-[#f1efe9] transition hover:bg-white/10"
                 >
                   <Activity className="h-3.5 w-3.5" />
-                  e6 Report
+                  Details
                 </Link>
               </div>
             </motion.div>

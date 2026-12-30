@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from d2m.collision.cli import main as collision_cli_main
-from d2m.collision.hitboxes import HitboxItem, HitboxesFile, load_hitboxes, write_hitboxes
+from d2m.collision.hitboxes import HitboxesFile, HitboxItem, load_hitboxes, write_hitboxes
 from d2m.collision.voxel_grid import (
     build_collision_grid,
     decode_collision_grid,
@@ -83,6 +83,7 @@ def test_encode_decode_collision_grid_roundtrip() -> None:
 @pytest.mark.unit
 def test_cli_build_on_synthetic_ply(tmp_path: Path) -> None:
     import torch
+
     from d2m.gs.export import export_ply
     from d2m.gs.init_points import GaussianModel, rgb_to_sh0
 

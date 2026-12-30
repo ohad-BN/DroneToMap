@@ -392,8 +392,9 @@ def build_consensus_collision_grid(
         xyz, opacity, scale_max = load_ply_collision_points(ply_path)
         return build_cpu_sor_collision_grid(xyz, opacity, scale_max, path_arr, up=up, config=config)
 
-    import torch
     import gsplat
+    import torch
+
     from d2m.foveated.scene import GPUSceneBuffer
 
     dev = torch.device(device)

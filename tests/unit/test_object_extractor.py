@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from d2m.collision.hitboxes import HitboxItem, HitboxesFile, write_hitboxes
+from d2m.collision.hitboxes import HitboxesFile, HitboxItem, write_hitboxes
 from d2m.collision.object_extractor import extract_object_obbs, merge_with_existing_hitboxes
 
 

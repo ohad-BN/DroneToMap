@@ -1,11 +1,11 @@
 """Unit, math, and CUDA smoke tests for M2.1.P3 MCMCStrategy and fast schedule."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
-
-from types import SimpleNamespace
 
 from d2m.cli.train_gs import build_parser
 from d2m.gs.trainer import (

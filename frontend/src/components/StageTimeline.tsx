@@ -3,12 +3,12 @@ import { CheckCircle2, Circle, Loader2, MinusCircle, XCircle } from "lucide-reac
 import type { StageCheckpoint, StageName } from "../api/types";
 
 const STAGE_META: Record<StageName, { short: string; label: string; desc: string }> = {
-  extract: { short: "M1", label: "Extract", desc: ".OSV + IMU" },
-  depth: { short: "M2", label: "Depth", desc: "DepthV2 fp16" },
-  pose: { short: "M3", label: "Pose BA", desc: "IMU + Visual" },
-  train: { short: "M4", label: "3DGS Train", desc: "Dual-Fisheye" },
-  blindspots: { short: "M5", label: "Blindspots", desc: "VisDom + Repair" },
-  render_bench: { short: "M6", label: "Foveated", desc: "CUDA Bench" },
+  extract: { short: "1", label: "Extract", desc: "Photos and flight data" },
+  depth: { short: "2", label: "Depth", desc: "Older engine only" },
+  pose: { short: "3", label: "Cameras", desc: "Where each photo was taken" },
+  train: { short: "4", label: "Training", desc: "The 3D model" },
+  blindspots: { short: "5", label: "Repair", desc: "Unseen areas, optional" },
+  render_bench: { short: "6", label: "Speed test", desc: "Drawing, NVIDIA only" },
 };
 
 export interface StageTimelineProps {
@@ -28,10 +28,10 @@ export function StageTimeline({ stages, progressPct, readOnly }: StageTimelinePr
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-[#f1efe9]">
-                Pre-Built Completed Run
+                Finished scene
               </h2>
               <p className="text-xs text-[#9aa0a8]">
-                Auto-imported read-only artifact bundle ready for inspection, e6 comparison, and 3D viewing.
+                Found in the runs folder. Open it in the 3D viewer, or look at its files below.
               </p>
             </div>
           </div>
@@ -47,7 +47,7 @@ export function StageTimeline({ stages, progressPct, readOnly }: StageTimelinePr
     <div className="glass-panel rounded-2xl p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
         <h2 className="font-display text-base font-semibold text-[#f1efe9]">
-          Pipeline Stages (M1 → M6)
+          Steps
         </h2>
         <span className="mono-num text-sm font-semibold text-[#f2c230]">
           {progressPct.toFixed(0)}%
@@ -64,7 +64,7 @@ export function StageTimeline({ stages, progressPct, readOnly }: StageTimelinePr
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {stages.map((st, idx) => {
-          const meta = STAGE_META[st.name] ?? { short: `S${idx + 1}`, label: st.name, desc: "" };
+          const meta = STAGE_META[st.name] ?? { short: `${idx + 1}`, label: st.name, desc: "" };
           const styles =
             st.status === "completed"
               ? {
@@ -115,9 +115,7 @@ export function StageTimeline({ stages, progressPct, readOnly }: StageTimelinePr
               <p className="text-[10px] text-[#9aa0a8]">{meta.desc}</p>
               <div className="mono-num mt-2 flex items-center justify-between text-[10px]">
                 <span className={`capitalize ${styles.text}`}>
-                  {st.name === "depth" && st.status === "skipped"
-                    ? "Skipped (M9 single_lens)"
-                    : st.status}
+                  {st.status === "skipped" ? "Not needed" : st.status}
                 </span>
                 {st.elapsed_s !== null && (
                   <span className="text-[#9aa0a8]">{st.elapsed_s.toFixed(1)}s</span>

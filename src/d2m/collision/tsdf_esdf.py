@@ -895,6 +895,7 @@ def build_tsdf_from_ply_gpu(
         return build_tsdf_cpu_fallback(xyz, opacity, scale_max, path_arr, up=up, config=config)
 
     import torch
+
     from d2m.foveated.scene import GPUSceneBuffer
 
     dev = torch.device(device)

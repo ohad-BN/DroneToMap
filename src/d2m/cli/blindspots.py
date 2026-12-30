@@ -418,7 +418,6 @@ def cmd_refine(args: argparse.Namespace) -> int:
         decision = "kept_base"
         guard_reason = "repair_disabled"
         tier2_metrics: dict[str, Any] | None = None
-        tier2_elapsed_s = 0.0
         peak_vram_mb = max(
             float(dm.peak_vram_mb) if dm is not None else 0.0,
             float(pm.stats.peak_vram_mb),
@@ -450,7 +449,6 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 device=args.device,
                 seed=int(args.seed),
             )
-            tier2_elapsed_s = float(t2_res.elapsed_s)
             peak_vram_mb = max(peak_vram_mb, float(t2_res.peak_vram_mb))
             tier2_metrics = _eval_arm(
                 "tier2_finetune",

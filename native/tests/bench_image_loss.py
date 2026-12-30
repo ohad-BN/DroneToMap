@@ -7,8 +7,8 @@ import time
 os.environ["D2M_DISABLE_CUDA_OPS"] = "1"  # before d2m loads: measure the plain PyTorch version
 
 import torch
-from conftest import DLL, Native
 
+from conftest import DLL, Native
 from d2m.gs.rasterizer import masked_photometric_loss
 
 

@@ -20,6 +20,7 @@ dev = [
     "pytest",
     "pytest-cov",
     "httpx",
+    "ruff",
 ]
 depth = [
     "transformers>=4.44",
@@ -60,3 +61,12 @@ markers = [
     "cuda: GPU / CUDA / VRAM tests (require NVIDIA GPU + torch/gsplat)",
     "integration: end-to-end integration tests using real .OSV files",
 ]
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+src = ["src", "native/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]  # long help texts stay on one line

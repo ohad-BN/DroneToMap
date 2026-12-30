@@ -19,13 +19,13 @@ describe("StageTimeline", () => {
     );
     expect(screen.getByText("42%")).toBeInTheDocument();
     expect(screen.getByText("55.0s")).toBeInTheDocument();
-    expect(screen.getByText("Skipped (M9 single_lens)")).toBeInTheDocument();
+    expect(screen.getByText("Not needed")).toBeInTheDocument();
     expect(screen.getByText("running")).toBeInTheDocument();
   });
 
   it("explains runs that were imported without stages", () => {
     render(<StageTimeline progressPct={100} stages={[]} readOnly />);
-    expect(screen.getByText("Pre-Built Completed Run")).toBeInTheDocument();
+    expect(screen.getByText("Finished scene")).toBeInTheDocument();
   });
 });
 

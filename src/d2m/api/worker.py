@@ -973,13 +973,13 @@ class JobOrchestrator:
                 with self._state_lock:
                     self._dataset_paths[job_id] = dataset_path
             except Exception as exc:
-                now = time.time()
-                self.store.append_log(job_id, f"[error] Could not resolve dataset: {exc}")
+                now, reason = time.time(), str(exc)
+                self.store.append_log(job_id, f"[error] Could not resolve dataset: {reason}")
                 self.store.update(
                     job_id,
                     lambda j: (
                         setattr(j, "status", "failed"),
-                        setattr(j, "error", str(exc)),
+                        setattr(j, "error", reason),
                         setattr(j, "finished_ts", now),
                         setattr(j, "current_stage", None),
                     ),
@@ -1046,7 +1046,7 @@ class JobOrchestrator:
                 self.store.update(job_id, _skip_depth)
                 self.store.append_log(
                     job_id,
-                    "[stage] Skipping 'depth' (unused by M9/M10 single_lens & cubemap training).",
+                    "[stage] Skipping 'depth': only the older whole-photo training needs it.",
                 )
                 continue
 

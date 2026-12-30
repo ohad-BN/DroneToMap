@@ -4,7 +4,6 @@ python native/tests/bench_renderer.py <splat.ply> <poses.json> [size]
 """
 from __future__ import annotations
 
-import ctypes
 import statistics
 import sys
 import time
@@ -13,10 +12,10 @@ import numpy as np
 import torch
 
 from conftest import DLL, Native
-from rendering import Renderer, camera, gsplat_render
 from d2m.blindspots.visdom import load_ply_to_gaussian_model
 from d2m.gs.camera import load_fisheye_cameras
 from d2m.gs.single_lens_crops import CROP_LENS_IDS, build_single_lens_crop_rotations
+from rendering import Renderer, camera, gsplat_render
 
 
 def timed(fn, repeats=5):

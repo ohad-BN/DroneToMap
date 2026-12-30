@@ -36,6 +36,8 @@ jobs:
         run: |
           pip install -e ".[dev,api,pose]"
           pip install gsplat==1.5.3 matplotlib pytest-github-actions-annotate-failures
+      - name: Style
+        run: ruff check .
       - name: Test
         run: python -m pytest -q --cov=d2m --cov-report=term
 
@@ -124,5 +126,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - run: npm run build

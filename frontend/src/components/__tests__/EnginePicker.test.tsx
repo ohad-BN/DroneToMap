@@ -65,7 +65,8 @@ describe("choice of engine", () => {
 
   it("shows only Spirula without an NVIDIA card", async () => {
     await open(engines(false, "ok"));
-    expect(screen.queryByText(/DroneToMap engine/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /DroneToMap engine/ })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/no NVIDIA graphics card.*uses the Spirula engine/);
     expect(screen.queryByText(/Advanced Parameters/)).toBeNull();
     expect(screen.getByText(/Post-training extras \(CPU\)/i)).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Best/ })).toHaveAttribute("aria-checked", "true");
@@ -96,14 +97,18 @@ describe("choice of engine", () => {
 });
 
 describe("ComputerNotice", () => {
-  it("warns on the home page only when training is impossible or slow", async () => {
+  it("says on the home page what this computer cannot do", async () => {
     mockGetTiers.mockResolvedValue({ engines: engines(false, "unsupported", "no suitable graphics card") });
     const { unmount } = render(<ComputerNotice />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/cannot train new models.*no suitable graphics card/);
     unmount();
+    mockGetTiers.mockResolvedValue({ engines: engines(false, "ok") });
+    const second = render(<ComputerNotice />);
+    expect(await screen.findByRole("status")).toHaveTextContent(/no NVIDIA graphics card/);
+    second.unmount();
     mockGetTiers.mockResolvedValue({ engines: engines(true, "ok") });
-    render(<ComputerNotice />);
+    const { container } = render(<ComputerNotice />);
     await new Promise((r) => setTimeout(r));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(container).toBeEmptyDOMElement();
   });
 });

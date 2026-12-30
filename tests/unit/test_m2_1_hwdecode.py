@@ -1,9 +1,9 @@
 """Unit & integration parity tests for M2.1.P1 hardware-accelerated .OSV extraction."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
-import subprocess
 
 import pytest
 

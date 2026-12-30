@@ -218,7 +218,7 @@ def _save_repair_grid(
 ) -> Path:
     if not rows:
         raise ValueError("Cannot save empty repair grid.")
-    th, tw = int(rows[0][1].shape[0]), int(rows[0][1].shape[1])
+    tw = int(rows[0][1].shape[1])
     stacked: list[np.ndarray] = []
     for label, before_u8, mask_bool, after_u8 in rows:
         overlay = before_u8.copy()

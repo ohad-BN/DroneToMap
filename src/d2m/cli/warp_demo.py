@@ -11,7 +11,7 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from d2m.depth.model import load_depth_manifest, load_depth_npz, run_depth_on_manifest
-from d2m.depth.scale import align_scale_to_pair_median, rel_to_metric_depth
+from d2m.depth.scale import align_scale_to_pair_median
 from d2m.depth.warp import warp_frame
 from d2m.osv.schema import load_manifest
 

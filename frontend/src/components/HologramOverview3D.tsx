@@ -111,6 +111,8 @@ export function HologramOverview3D({
   // Sync default cut when scene changes
   useEffect(() => {
     setCutZMax(computeDefaultCutZ(sceneBounds));
+    // Only these values: a new object with the same ones must not undo the user's own cut
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneBounds.floorZ, sceneBounds.ceilingZ, sceneBounds.isIndoor, sceneBounds.maxZ]);
 
   // Refs for smooth imperative updates inside WebGL loop without recreating renderer

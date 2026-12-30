@@ -93,9 +93,9 @@ describe("DatasetsPage & Upload validation", () => {
 
     fireEvent.change(startInput, { target: { value: "10" } });
     fireEvent.change(endInput, { target: { value: "25" } });
-    fireEvent.click(screen.getByRole("switch", { name: "Fast Mock Run" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Trial run" }));
 
-    fireEvent.click(screen.getByRole("button", { name: /Start Mock Run/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Start trial run/i }));
     await waitFor(() => {
       expect(mockCreateJob).toHaveBeenCalledWith(
         expect.objectContaining({

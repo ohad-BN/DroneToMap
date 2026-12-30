@@ -37,16 +37,16 @@ describe("CompareE6Panel", () => {
     expect(screen.getByText("-0.2195")).toBeInTheDocument();
     expect(screen.getByText("n/a")).toBeInTheDocument();
     expect(screen.getByText("-5.7005 dB")).toBeInTheDocument();
-    expect(screen.getByText("+46.1326 m")).toBeInTheDocument();
-    expect(screen.getByText("+5.4404 m")).toBeInTheDocument();
+    // Another recording: how far its flight ended from its start says nothing about this one
+    expect(screen.queryByText("+46.1326 m")).toBeNull();
     expect(screen.getByText("893.85")).toBeInTheDocument();
-    expect(screen.getByText("VRAM PASS")).toBeInTheDocument();
+    expect(screen.getByText("Graphics memory within the limit")).toBeInTheDocument();
     expect(
       screen.getByText("WARN_DRIFT: horizontal closure exceeds 0.50 m target.")
     ).toBeInTheDocument();
   });
 
-  it("renders VRAM FAIL when budget check fails", () => {
+  it("says when the memory limit was exceeded", () => {
     render(
       <CompareE6Panel
         data={{
@@ -55,6 +55,6 @@ describe("CompareE6Panel", () => {
         }}
       />
     );
-    expect(screen.getByText("VRAM FAIL")).toBeInTheDocument();
+    expect(screen.getByText("Graphics memory over the limit")).toBeInTheDocument();
   });
 });

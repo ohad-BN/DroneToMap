@@ -240,6 +240,7 @@ def test_viewer_skybox_endpoint_serves_png_or_404(tmp_path: Path) -> None:
     )
     app = create_app(settings)
     import time as _t
+
     from d2m.api.schemas import JobRecord
 
     now = _t.time()

@@ -956,7 +956,7 @@ class TemporalFisheyeGSTrainer:
                 state = strategy.initialize_state(scene_scale=strategy_scale)
 
             train_views = dataset.train_views
-            visdom_views = [(p, l) for p in dataset.train_kf_positions for l in (0, 1)]
+            visdom_views = [(p, lens) for p in dataset.train_kf_positions for lens in (0, 1)]
             is_streaming = isinstance(dataset, StreamingFisheyeDataset)
             need_depth_s2 = bool(cfg.lambda_depth > 0.0)
             apply_tier1 = bool(

@@ -10,8 +10,8 @@ from d2m.cli.train_gs import build_parser, resolve_run_defaults
 from d2m.gs.dataset import FisheyeFrameSample
 from d2m.gs.eval import evaluate_heldout
 from d2m.gs.init_points import GaussianModel
-from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig, _apply_se3_delta
 from d2m.gs.single_lens_crops import build_single_lens_crop_rotations
+from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig, _apply_se3_delta
 
 
 class _SyntheticSingleLensDataset:

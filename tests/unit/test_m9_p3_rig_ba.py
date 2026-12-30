@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
-from d2m.gs.single_lens_crops import StreamingSingleLensCropDataset
-from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig, _apply_se3_delta
+from d2m.gs.trainer import _apply_se3_delta
 from d2m.pose.ba import run_joint_bundle_adjustment
 from d2m.pose.features import select_stratified_tracks
 from d2m.pose.rig import (

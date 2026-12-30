@@ -4,6 +4,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 import pytest
+import torch
 
 from d2m.pose.features import (
     PairwiseEdge,
@@ -12,7 +13,6 @@ from d2m.pose.features import (
     find_loop_closure_candidates,
 )
 from d2m.pose.rig import so3_exp
-import torch
 
 
 @pytest.mark.unit

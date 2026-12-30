@@ -7,6 +7,10 @@ export const SPIRULA_LEVELS: Record<SpirulaQuality, string> = {
   maximum: "Maximum",
 };
 
+/** Only one engine is offered then, so the reason is given. */
+export const NO_NVIDIA =
+  "This computer has no NVIDIA graphics card, so the faster DroneToMap engine is not available. Training uses the Spirula engine.";
+
 /** Whole job in seconds: the training of one quality level, and the steps before and after it. */
 export function spirulaEtaS(level: { train_s: number } | undefined, restS: number, slowdown: number): number {
   return Math.round((level?.train_s ?? 7_200) * slowdown + restS);
@@ -61,6 +65,12 @@ export function EnginePicker(props: EnginePickerProps) {
             </span>
           </button>
         </div>
+      )}
+
+      {!nvidia && !blocked && (
+        <p role="status" className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+          {NO_NVIDIA}
+        </p>
       )}
 
       {engine === "spirula" && !blocked && (

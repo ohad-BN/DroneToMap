@@ -1,5 +1,5 @@
 """Voxel occupancy & explicit hitbox collision package (M3.3)."""
-from d2m.collision.hitboxes import HitboxItem, HitboxesFile, load_hitboxes, write_hitboxes
+from d2m.collision.hitboxes import HitboxesFile, HitboxItem, load_hitboxes, write_hitboxes
 from d2m.collision.voxel_grid import (
     build_collision_grid,
     decode_collision_grid,

@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from scipy import ndimage
 
-from d2m.collision.hitboxes import HitboxItem, HitboxKind, HitboxesFile, load_hitboxes
+from d2m.collision.hitboxes import HitboxesFile, HitboxItem, HitboxKind, load_hitboxes
 
 PlaneKind = Literal["floor", "ceiling", "wall"]
 

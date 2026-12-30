@@ -462,7 +462,7 @@ export function ViewerPage() {
     const client = inBrowser ? new BrowserFrameClient(jobId, viewmatOf, callbacks) : new ViewerWsClient(jobId, callbacks);
     wsRef.current = client;
     client.connect();
-  }, [jobId, inBrowser, buildRequest, toast]);
+  }, [jobId, inBrowser, buildRequest, toast, collisionWorldRef, courseNowRef, hitboxLookRef]);
 
   useEffect(() => {
     const el = overlay3dCanvasRef.current;
@@ -485,7 +485,7 @@ export function ViewerPage() {
     } catch {
       return;
     }
-  }, [trajectory]);
+  }, [trajectory, collisionWorldRef, greedyMeshRef, tsdfMeshRef]);
 
   useEffect(() => {
     if (!trajectory || !jobId) return;
@@ -526,7 +526,7 @@ export function ViewerPage() {
   useEffect(() => {
     const pts = trajectory ? trajectory.getRoutePoints() : [];
     setSceneBounds(computeSceneBounds(collisionWorldRef.current, pts, floorPlanMeta));
-  }, [trajectory, floorPlanMeta, collisionVersion]);
+  }, [trajectory, floorPlanMeta, collisionVersion, collisionWorldRef]);
 
   const handleMinimapTeleport = useCallback(
     (posEnu: Vec3) => {
@@ -542,6 +542,15 @@ export function ViewerPage() {
       dirtyRef.current = true;
     },
     []
+  );
+
+  // Free flight stops at walls: behind them nothing was filmed and the picture is noise.
+  const stopAtWalls = useCallback(
+    (from: FreeCameraState, to: FreeCameraState): FreeCameraState => {
+      const world = collisionWorldRef.current;
+      return world ? { ...to, pos: world.resolveSphere(from.pos, to.pos, [0, 0, 0], FREE_CAMERA_RADIUS_M).pos } : to;
+    },
+    [collisionWorldRef]
   );
 
   // Main animation & input loop
@@ -762,13 +771,7 @@ export function ViewerPage() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [trajectory, pushCurrentFrame, openStreetView, closeStreetView, syncSimState, setCourseActive, setCourseProgress, setRaceSnap, collisionWorldRef, courseEngineRef, courseNowRef, raceManagerRef, streetViewOpenRef]);
-
-  // Free flight stops at walls: behind them nothing was filmed and the picture is noise.
-  const stopAtWalls = (from: FreeCameraState, to: FreeCameraState): FreeCameraState => {
-    const world = collisionWorldRef.current;
-    return world ? { ...to, pos: world.resolveSphere(from.pos, to.pos, [0, 0, 0], FREE_CAMERA_RADIUS_M).pos } : to;
-  };
+  }, [trajectory, pushCurrentFrame, openStreetView, closeStreetView, syncSimState, stopAtWalls, takeOverCamera, setCourseActive, setCourseProgress, setRaceSnap, collisionWorldRef, courseEngineRef, courseNowRef, raceManagerRef, streetViewOpenRef]);
 
   // Lost in free flight: to the closest place the drone flew through, looking level the same way.
   // Already on the path: back to its start.
@@ -971,7 +974,7 @@ export function ViewerPage() {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[#0e1014] text-[#9aa0a8]">
         <Loader2 className="h-8 w-8 animate-spin text-[#f2c230]" />
-        <p className="text-sm">Loading 6DOF scene & trajectory…</p>
+        <p className="text-sm">Loading the scene and its flight path…</p>
       </div>
     );
   }
@@ -1025,7 +1028,7 @@ export function ViewerPage() {
           <p className="text-xs">
             {inBrowser
               ? `Loading the scene into your browser…${loadedPart === null ? "" : ` ${Math.round(loadedPart * 100)}%`}`
-              : "Warming CUDA foveated renderer…"}
+              : "Starting the renderer…"}
           </p>
         </div>
       )}

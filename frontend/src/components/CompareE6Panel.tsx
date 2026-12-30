@@ -38,7 +38,7 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof ApiError && err.status === 404 ? null : err instanceof Error ? err.message : "Failed to load e6 comparison.");
+        setError(err instanceof ApiError && err.status === 404 ? null : err instanceof Error ? err.message : "The comparison could not be loaded.");
         setFetched(null);
       })
       .finally(() => {
@@ -66,8 +66,8 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
   }
 
   const rows: Array<{ label: string; value: string; note: string }> = [
-    { label: "Total Speedup", value: fmtVal(data.speedups.total_x, "×"), note: "vs legacy drone360 e6" },
-    { label: "Pose Speedup", value: fmtVal(data.speedups.pose_x, "×"), note: "vs COLMAP SfM" },
+    { label: "Total Speedup", value: fmtVal(data.speedups.total_x, "×"), note: "training and camera solving" },
+    { label: "Pose Speedup", value: fmtVal(data.speedups.pose_x, "×"), note: "it used COLMAP" },
     {
       label: "ΔPSNR (on-path)",
       value: fmtVal(data.deltas.psnr_onpath_db, " dB", true),
@@ -80,16 +80,6 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
       value: fmtVal(data.deltas.psnr_offpath_1_4m_db, " dB", true),
       note: "novel viewpoint test",
     },
-    {
-      label: "ΔClosure (horizontal)",
-      value: fmtVal(data.deltas.path_closure_horiz_m, " m", true),
-      note: "loop drift delta",
-    },
-    {
-      label: "ΔClosure (vertical)",
-      value: fmtVal(data.deltas.path_closure_vert_m, " m", true),
-      note: "indoor height delta",
-    },
   ];
 
   return (
@@ -101,12 +91,14 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-            Baseline Regression Audit
+            Compared with the earlier project
           </p>
           <h2 className="font-display mt-0.5 text-lg font-bold text-[#f1efe9]">
-            <span className="mono-num">{data.candidate_run_id}</span> vs legacy{" "}
-            <span className="mono-num text-[#f2c230]">{data.baseline_run_id}</span>
+            This scene and the project we started from
           </h2>
+          <p className="mt-1 text-xs text-[#9aa0a8]">
+            The earlier result is of another recording, so the quality differences are only a rough guide.
+          </p>
         </div>
 
         <span
@@ -121,7 +113,7 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
           ) : (
             <AlertTriangle className="h-3.5 w-3.5" />
           )}
-          VRAM {data.vram.pass ? "PASS" : "FAIL"}
+          Graphics memory {data.vram.pass ? "within the limit" : "over the limit"}
         </span>
       </div>
 
@@ -160,13 +152,12 @@ export function CompareE6Panel({ jobId, jobStatus, data: propData }: CompareE6Pa
         </div>
       </div>
 
-      {/* Exact verbatim delta table */}
       <div className="mt-5 overflow-hidden rounded-xl border border-white/[0.08]">
         <table className="w-full text-left text-xs">
           <thead className="bg-white/[0.04] text-[#9aa0a8]">
             <tr>
               <th className="px-4 py-2.5 font-medium">Metric</th>
-              <th className="px-4 py-2.5 font-medium">Exact Value / Delta</th>
+              <th className="px-4 py-2.5 font-medium">Value or difference</th>
               <th className="hidden px-4 py-2.5 font-medium sm:table-cell">Note</th>
             </tr>
           </thead>

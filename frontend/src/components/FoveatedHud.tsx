@@ -71,7 +71,7 @@ const RELIABILITY_COLOURS: Array<[string, string]> = [
 ];
 
 const SHORTCUTS: Array<[string, string]> = [
-  ["WASD / Q E", "Fly free 6DOF (Shift to sprint)"],
+  ["WASD / Q E", "Fly freely (Shift to sprint)"],
   ["Drag / Wheel", "Look around / dolly forward-back"],
   ["Space", "Play / Pause flight recording"],
   ["C / O / R", "Chase / Overview / Back to the closest point of the flight path"],

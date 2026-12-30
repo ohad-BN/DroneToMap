@@ -14,11 +14,11 @@ from d2m.blindspots.visdom import (
     prune_by_render_weight,
     prune_visdom_floaters,
 )
-from d2m.gs.dataset import FisheyeFrameSample
-from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 from d2m.gs.camera import FisheyeCameraSet
+from d2m.gs.dataset import FisheyeFrameSample
 from d2m.gs.export import export_ply
 from d2m.gs.init_points import GaussianModel, rgb_to_sh0
+from d2m.gs.trainer import TemporalFisheyeGSTrainer, TrainConfig
 
 
 def _make_camera_set() -> FisheyeCameraSet:
@@ -189,7 +189,8 @@ def test_prune_by_render_weight_strips_haze_needles_and_single_view_floaters() -
     floater = torch.tensor([[6.0, 0.0, 0.45]], device=dev)       # only visible in cam 3 (x=6.0)
     means = torch.cat([healthy, haze, needle, floater], dim=0)
     n = means.shape[0]
-    quats = torch.zeros((n, 4), device=dev); quats[:, 0] = 1.0
+    quats = torch.zeros((n, 4), device=dev)
+    quats[:, 0] = 1.0
     scales_log = torch.full((n, 3), float(np.log(0.15)), device=dev)
     scales_log[121] = torch.tensor([float(np.log(0.8)), float(np.log(0.01)), float(np.log(0.01))], device=dev)
     opa_logit = torch.full((n,), 2.0, device=dev)

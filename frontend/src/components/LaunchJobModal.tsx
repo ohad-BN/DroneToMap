@@ -500,7 +500,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
                 <p className="text-xs font-medium uppercase tracking-wider text-[#f2c230]">
-                  Launch Unstitched Single-Lens Pipeline ({isSpirula ? "Spirula engine" : isNative ? "C++/CUDA engine" : engineVersion === "v2" ? "V2 MCMC+Skybox+Bilagrid" : "V1 Legacy"})
+                  New 3D scene · {isSpirula ? "Spirula engine" : isNative ? "DroneToMap engine" : engineVersion === "v2" ? "Python engine V2" : "Python engine V1"}
                 </p>
                 <h2 className="font-display mt-1 truncate text-xl font-bold text-[#f1efe9]">
                   {datasetName}
@@ -544,7 +544,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#f1efe9]">Native C++/CUDA Engine</span>
+                        <span className="text-sm font-semibold text-[#f1efe9]">DroneToMap C++/CUDA engine</span>
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-[#f2c230]/20 px-2 py-0.5 text-[10px] font-semibold text-[#f2c230]">
                           <Star className="h-2.5 w-2.5 fill-current" />
                           Default
@@ -712,7 +712,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                     className="inline-flex items-center gap-1 rounded-full border border-[#f2c230]/40 bg-[#f2c230]/10 px-2.5 py-1 text-[10px] font-semibold text-[#f2c230] transition hover:bg-[#f2c230]/20"
                   >
                     <Sparkles className="h-3 w-3" />
-                    Class Hero (25 s · 1536px)
+                    Sample settings (25 s · 1536px)
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -746,16 +746,16 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                 </p>
               )}
 
-              {/* Fast Mock Run toggle */}
+              {/* Trial run toggle */}
               <div className="flex items-center justify-between gap-3 rounded-xl border border-sky-400/20 bg-sky-500/8 px-4 py-3">
                 <div className="flex items-center gap-3">
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-400/15 text-sky-300">
                     <Zap className="h-4 w-4" />
                   </div>
                   <div>
-                    <p className="text-sm font-medium text-[#f1efe9]">Fast Mock Run</p>
+                    <p className="text-sm font-medium text-[#f1efe9]">Trial run</p>
                     <p className="text-xs text-[#9aa0a8]">
-                      Simulates M1→M6 subprocesses in ~1 second (no GPU training).
+                      Goes through all the steps in a second, to try the website. It trains nothing.
                     </p>
                   </div>
                 </div>
@@ -763,7 +763,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   type="button"
                   role="switch"
                   aria-checked={mockMode}
-                  aria-label="Fast Mock Run"
+                  aria-label="Trial run"
                   onClick={() => setMockMode((v) => !v)}
                   className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
                     mockMode ? "bg-sky-400" : "bg-white/15"
@@ -812,10 +812,10 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             className="accent-ring mt-1.5 w-full rounded-xl border border-white/10 bg-[#0e1014] px-3 py-2 text-sm text-[#f1efe9]"
                           >
                             <option value="native" disabled={!nativeReady}>
-                              Native C++/CUDA (Default)
+                              DroneToMap C++/CUDA (default)
                             </option>
-                            <option value="v2">V2 (MCMC + Skybox + Bilagrid)</option>
-                            <option value="v1">V1 (Legacy Default)</option>
+                            <option value="v2">Python V2 (with sky and colour models)</option>
+                            <option value="v1">Python V1 (first version)</option>
                           </select>
                         </label>
                         <label className="block">
@@ -828,7 +828,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                             <option value={768}>768 (6 GB RTX)</option>
                             <option value={1024}>1024 (Standard)</option>
                             <option value={1280}>1280 (Ultra+ Long)</option>
-                            <option value={1536}>1536 (Ultra+ Hero)</option>
+                            <option value={1536}>1536 (Ultra+)</option>
                           </select>
                         </label>
                         <label className="block">
@@ -865,7 +865,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                         <div className="flex items-center justify-between sm:col-span-3">
                           <span className="inline-flex items-center gap-2 text-xs text-[#cbd5e1]">
                             <Sparkles className="h-3.5 w-3.5 text-[#f2c230]" />
-                            Non-degrading Unstitched M5 (optional)
+                            Repair unseen areas (optional)
                           </span>
                           <input
                             type="checkbox"
@@ -927,7 +927,7 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
                   className="accent-ring inline-flex items-center gap-2 rounded-xl bg-[#f2c230] px-5 py-2 text-sm font-semibold text-[#14120c] transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Rocket className="h-4 w-4" />
-                  {submitting ? "Launching…" : mockMode ? "Start Mock Run" : "Launch Pipeline"}
+                  {submitting ? "Launching…" : mockMode ? "Start trial run" : "Launch Pipeline"}
                 </button>
               </div>
             </div>

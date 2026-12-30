@@ -670,7 +670,6 @@ def run_joint_bundle_adjustment(
         t_wb = t_wb0.clone().detach().requires_grad_(True)
         lms = torch.tensor(landmarks_init, dtype=dtype, device=dev, requires_grad=True)
 
-        d_omega_top = torch.zeros(3, dtype=dtype, device=dev, requires_grad=False)
         d_omega_bot = torch.zeros(3, dtype=dtype, device=dev, requires_grad=True)
         t_lr = torch.zeros(3, dtype=dtype, device=dev, requires_grad=False)
 
