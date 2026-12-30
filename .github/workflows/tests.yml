@@ -3,7 +3,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, devenav, devohad]
+    branches: [main, devenav, devohad, unified-engine]
   pull_request:
   workflow_dispatch:
 
@@ -38,6 +38,70 @@ jobs:
           pip install gsplat==1.5.3 matplotlib pytest-github-actions-annotate-failures
       - name: Test
         run: python -m pytest -q --cov=d2m --cov-report=term
+
+  # A computer that has just cloned the project, without NVIDIA: the real installer, the tests, and the real start script
+  fresh-computer:
+    name: Fresh ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Linux ARM, os: ubuntu-24.04-arm }
+          - { name: Mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      D2M_YES: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: ./scripts/setup_env.sh
+      - name: Test
+        run: ~/d2m_cache/venv/bin/python -m pytest -q
+      - name: Spirula Studio starts
+        run: |
+          set -x
+          program="$(~/d2m_cache/venv/bin/python -c 'from d2m.spirula.release import program_path; print(program_path())')"
+          "$program" train --help | head -n 5
+          "$program" sam devices --lang en || true
+      - name: The site starts and stops
+        run: |
+          ./start.sh --no-browser > start.log 2>&1 &
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:5173 > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:5173 | grep DroneToMap
+          curl -sf http://127.0.0.1:8000/api/health
+          curl -sf http://127.0.0.1:8000/api/tiers | python3 -c 'import json, sys; e = json.load(sys.stdin)["engines"]; print(e["native"], e["spirula"]["level"], e["spirula"]["message"]); assert not e["nvidia"]'
+          kill -INT $!; wait $! || true
+          ! curl -sf -m 2 http://127.0.0.1:8000/api/health
+      - if: failure()
+        run: cat start.log || true
+
+  fresh-windows:
+    name: Fresh Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: choco install ffmpeg --no-progress -y
+      - name: Install
+        shell: powershell
+        run: scripts\setup_env.ps1
+      - name: Check
+        shell: powershell
+        run: scripts\check_env.ps1
 
   website:
     name: Website
