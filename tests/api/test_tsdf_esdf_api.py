@@ -100,5 +100,12 @@ def test_esdf_and_tsdf_mesh_endpoints(tmp_path: Path) -> None:
         assert np.array_equal(n2, nrm)
         assert np.array_equal(i2, idx)
 
+        r_bundle = client.get("/api/viewer/run-tsdf/bundle")
+        assert r_bundle.status_code == 200
+        b = r_bundle.json()
+        assert b["has_esdf"] is True
+        assert b["has_tsdf_mesh"] is True
+        assert b["has_hologram_points"] is False
+
         assert client.get("/api/viewer/..%2Fbad/esdf").status_code in (400, 404)
         assert client.get("/api/viewer/unknown/tsdf-mesh").status_code == 404

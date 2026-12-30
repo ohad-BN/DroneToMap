@@ -29,7 +29,9 @@ export function ComputerNotice() {
         {blocked ? "This computer cannot train new models" : "This computer can train models, but slowly"}
       </p>
       <p className="mt-1 text-xs">
-        {message} {blocked && "Finished scenes can still be opened and flown through here. "}
+        {message}{" "}
+        {blocked &&
+          "Finished scenes can still be opened and flown here with the Minimap, Crash Counter, Occluded Hitboxes, and 3D Hologram. "}
         The minimum requirements are in the README.
       </p>
     </div>

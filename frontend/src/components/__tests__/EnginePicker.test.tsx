@@ -52,6 +52,7 @@ describe("choice of engine", () => {
   it("offers both engines with an NVIDIA card, and sends the chosen Spirula quality", async () => {
     await open(engines(true, "ok"));
     expect(screen.getByRole("button", { name: /DroneToMap engine/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/TSDF\/ESDF smooth collisions/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Spirula engine/ }));
     expect(screen.queryByTestId("native-engine-card")).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /Maximum.*3840px/ }));
@@ -66,6 +67,7 @@ describe("choice of engine", () => {
     await open(engines(false, "ok"));
     expect(screen.queryByText(/DroneToMap engine/)).toBeNull();
     expect(screen.queryByText(/Advanced Parameters/)).toBeNull();
+    expect(screen.getByText(/Post-training extras \(CPU\)/i)).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Best/ })).toHaveAttribute("aria-checked", "true");
   });
 

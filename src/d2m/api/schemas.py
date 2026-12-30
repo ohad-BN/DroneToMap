@@ -292,6 +292,9 @@ class ViewerBundleResponse(BaseModel):
     has_floor_plan: bool = False
     has_reflight: bool = False
     has_video: bool = False
+    has_hologram_points: bool = False
+    has_esdf: bool = False
+    has_tsdf_mesh: bool = False
     synthesized_fallback: bool = False
 
 

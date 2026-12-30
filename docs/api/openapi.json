@@ -802,6 +802,215 @@
         }
       }
     },
+    "/api/viewer/{job_id}/floor-plan/meta": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Floor Plan Meta",
+        "description": "World-to-pixel metadata for ``floor_plan.png`` (M4.2).",
+        "operationId": "get_viewer_floor_plan_meta_api_viewer__job_id__floor_plan_meta_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlanMetaResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/hologram-points": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Hologram Points",
+        "description": "Optional compact ``D2MP`` RGB point cloud for M4.4 3D Hologram Overview.",
+        "operationId": "get_viewer_hologram_points_api_viewer__job_id__hologram_points_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/esdf/meta": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Esdf Meta",
+        "description": "Metadata for quantized ``esdf_grid.bin`` (M4.7).",
+        "operationId": "get_viewer_esdf_meta_api_viewer__job_id__esdf_meta_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EsdfMetaResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/esdf": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Esdf",
+        "description": "Serve ``zlib``-compressed ``int8`` Euclidean Signed Distance Field (M4.7).",
+        "operationId": "get_viewer_esdf_api_viewer__job_id__esdf_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/viewer/{job_id}/tsdf-mesh": {
+      "get": {
+        "tags": [
+          "viewer"
+        ],
+        "summary": "Get Viewer Tsdf Mesh",
+        "description": "Serve ``zlib``-compressed ``D2MM`` Surface Nets proxy collision mesh (M4.7).",
+        "operationId": "get_viewer_tsdf_mesh_api_viewer__job_id__tsdf_mesh_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/viewer/{job_id}/reflight": {
       "get": {
         "tags": [
@@ -1738,6 +1947,130 @@
         ],
         "title": "DatasetItem",
         "description": "Metadata for a discovered raw DJI ``.OSV`` clip."
+      },
+      "EsdfMetaResponse": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "encoding": {
+            "type": "string",
+            "title": "Encoding",
+            "default": "zlib_int8_xmajor"
+          },
+          "origin": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Origin"
+          },
+          "voxel_m": {
+            "type": "number",
+            "title": "Voxel M"
+          },
+          "dims": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Dims"
+          },
+          "esdf_min_m": {
+            "type": "number",
+            "title": "Esdf Min M"
+          },
+          "esdf_max_m": {
+            "type": "number",
+            "title": "Esdf Max M"
+          },
+          "scale": {
+            "type": "number",
+            "title": "Scale"
+          },
+          "offset": {
+            "type": "number",
+            "title": "Offset"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Stats"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "origin",
+          "voxel_m",
+          "dims",
+          "esdf_min_m",
+          "esdf_max_m",
+          "scale",
+          "offset"
+        ],
+        "title": "EsdfMetaResponse",
+        "description": "Metadata for ``esdf_grid.bin`` returned by ``GET /api/viewer/{id}/esdf/meta`` (M4.7)."
+      },
+      "FloorPlanMetaResponse": {
+        "properties": {
+          "origin": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Origin"
+          },
+          "metres_per_px": {
+            "type": "number",
+            "title": "Metres Per Px"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Height"
+          },
+          "floor_z": {
+            "type": "number",
+            "title": "Floor Z"
+          },
+          "cut_z": {
+            "type": "number",
+            "title": "Cut Z"
+          },
+          "area_m2": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Area M2",
+            "default": 0.0
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "origin",
+          "metres_per_px",
+          "width",
+          "height",
+          "floor_z",
+          "cut_z"
+        ],
+        "title": "FloorPlanMetaResponse",
+        "description": "Metadata for ``floor_plan.png`` returned by ``GET /api/viewer/{id}/floor-plan/meta`` (M4.2)."
       },
       "HTTPValidationError": {
         "properties": {
@@ -3093,6 +3426,21 @@
           "has_video": {
             "type": "boolean",
             "title": "Has Video",
+            "default": false
+          },
+          "has_hologram_points": {
+            "type": "boolean",
+            "title": "Has Hologram Points",
+            "default": false
+          },
+          "has_esdf": {
+            "type": "boolean",
+            "title": "Has Esdf",
+            "default": false
+          },
+          "has_tsdf_mesh": {
+            "type": "boolean",
+            "title": "Has Tsdf Mesh",
             "default": false
           },
           "synthesized_fallback": {

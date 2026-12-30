@@ -109,12 +109,22 @@ export function JobDetailPage() {
             </span>
           </div>
           <p className="mt-1 text-sm text-[#9aa0a8]">{job.dataset_name}</p>
-          {(job.metrics?.camera_mode ||
+          {(job.request?.engine_version ||
+            job.metrics?.camera_mode ||
             job.metrics?.tier ||
             typeof job.metrics?.sampson_median_px === "number" ||
             typeof job.metrics?.cross_lens_overlap_px === "number" ||
             typeof job.metrics?.exp_matched_psnr_db === "number") && (
             <div className="mono-num mt-2 flex flex-wrap gap-1.5 text-[11px]">
+              {job.request?.engine_version && (
+                <span className="rounded-md bg-violet-400/15 px-2 py-0.5 font-medium text-violet-200">
+                  {job.request.engine_version === "spirula"
+                    ? `Spirula · ${job.request.spirula_quality ?? "best"}`
+                    : job.request.engine_version === "native"
+                      ? "DroneToMap C++"
+                      : `Python ${job.request.engine_version.toUpperCase()}`}
+                </span>
+              )}
               {job.metrics?.camera_mode && (
                 <span className="rounded-md bg-[#f2c230]/15 px-2 py-0.5 font-medium text-[#f2c230]">
                   {String(job.metrics.camera_mode)}

@@ -24,7 +24,7 @@ flowchart LR
         PY --> OUT["splat.ply<br/>scene_bundle.json"]
         NA --> OUT
         SP --> OUT
-        OUT --> CO["d2m-collision<br/>voxel grid"]
+        OUT --> CO["d2m-collision<br/>TSDF + ESDF + OBBs + hologram"]
     end
     subgraph app["Application"]
         direction LR
@@ -43,7 +43,7 @@ flowchart LR
 | Spirula engine | `src/d2m/spirula` | Downloads the official Spirula Studio, checks the graphics card, hands over photos and cameras, runs it, saves its model as ours |
 | Native engine | `native/` | The same training in C++/CUDA; see [its README](../native/README.md) |
 | Blind spots | `src/d2m/blindspots` | Find and repair areas the flight did not see (optional) |
-| Collisions | `src/d2m/collision` | Voxel grid and hitboxes for the simulator |
+| Collisions & Physicality | `src/d2m/collision` | Multi-view depth consensus, TSDF + ESDF (`esdf_grid.bin`), Surface Nets proxy mesh (`tsdf_mesh.bin`), hallway-safe OBB hitboxes (`hitboxes.json`), optional local OWLv2 semantic labeling, and compact `D2MP` hologram point clouds (`hologram_points.bin`) |
 | Scene contract | `src/d2m/bundle.py`, `src/d2m/course.py` | Files the simulator reads, with validation |
 | Server | `src/d2m/api`, `src/d2m/foveated` | Job queue, file access, live rendering on the GPU |
 | Website | `frontend/src` | Upload, job monitoring, viewer, simulator |
@@ -523,8 +523,10 @@ not the controls.
 | Python stays the reference for the C++ engine | Tests compare results number by number, so an optimisation cannot silently change the result | Two implementations to maintain |
 | Render on the server, simulate in the browser | Models of a million splats run on the GPU, with instant controls | The website needs a computer with an NVIDIA GPU behind it |
 | Voxel grid for collisions | Constant-time lookup, small file, independent of the splats | Walls are accurate only to about 20 cm |
+| TSDF + ESDF + Surface Nets physics proxy | Multi-view ray carving pushes hallway air strictly positive (erasing mid-air floaters), `int8` ESDF provides smooth trilinear sliding gradients, and pure-NumPy Surface Nets avoids heavy C++ deps while feeding strictly depth-occluded outlines (zero X-Ray) | First-time build takes ~30–90 s on GPU (or CPU fallback without NVIDIA) |
+| Hardened OBB gates (`hitboxes.json`) | Path clearance, ESDF free-space purity, solidity (`>= 0.28`), and size cap (`<= 3.5 m`) prevent hollow L-shaped hallway walls from becoming giant boxes | Very large monolithic structures live in `tsdf_mesh.bin` rather than obstacle OBBs |
 | Spirula Studio runs as its own program | It works on every graphics card, and its GPL-3.0 code stays out of ours | We depend on its releases; a new one needs a test run |
-| Without NVIDIA the browser draws the scene | The server draws with CUDA; WebGL works everywhere (`browserRenderer.ts` answers the same requests as `ViewerWsClient`) | The whole model is loaded into the browser, and focus modes and reliability colours are missing |
+| Without NVIDIA the browser draws the scene | The server draws with CUDA; WebGL works everywhere (`browserRenderer.ts` answers the same requests as `ViewerWsClient`), and V4 simulator tools (Minimap, Crash Counter, Occluded Hitboxes, 3D Hologram, CPU TSDF/ESDF) remain active | The whole model is loaded into the browser, and focus modes, reliability colours, floor plan PNG and video require NVIDIA |
 | One GPU owner at a time | Laptop GPUs with 6-8 GB cannot train and render together | The viewer closes while a job runs |
 
 Older planning documents, including the original [architecture specification](ARCHITECTURE_SPEC.md), are listed

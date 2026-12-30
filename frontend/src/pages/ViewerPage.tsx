@@ -169,6 +169,9 @@ export function ViewerPage() {
   const [hasReliability, setHasReliability] = useState(false);
   const reliabilityRef = useRef(false);
   const [hasFloorPlan, setHasFloorPlan] = useState(false);
+  const [hasHologramPoints, setHasHologramPoints] = useState(false);
+  const [bundleEngine, setBundleEngine] = useState<string | null>(null);
+  const [physicsBadge, setPhysicsBadge] = useState<"ESDF · TSDF" | "Voxel" | "Boxes" | null>(null);
   const [floorPlanMeta, setFloorPlanMeta] = useState<FloorPlanMeta | null>(null);
   const [hologramPointsBuf, setHologramPointsBuf] = useState<ArrayBuffer | null>(null);
   const [collisionVersion, setCollisionVersion] = useState(0);
@@ -318,7 +321,7 @@ export function ViewerPage() {
   selectedGateIdxRef.current = selectedGateIdx;
   foveaRef.current = foveatedMode;
   ringRef.current = debugRing;
-  reliabilityRef.current = reliability && hasReliability;
+  reliabilityRef.current = reliability && hasReliability && !inBrowser;
   resRef.current = resPreset;
   trajRef.current = trajectory;
 
@@ -508,61 +511,26 @@ export function ViewerPage() {
         if (active) setLoading(false);
       });
 
-    // M3.3: Load collision grid + explicit hitboxes + bundle info in background (non-blocking)
-    getViewerBundle(jobId)
-      .then((b) => {
-        if (!active) return;
-        setHasFrames(b.has_frames);
-        setHasReliability(b.has_reliability ?? false);
-        setHasFloorPlan(b.has_floor_plan ?? false);
-        setHasVideo(b.has_video ?? false);
-        if (b.has_floor_plan) {
-          getViewerFloorPlanMeta(jobId)
-            .then((m) => {
-              if (active) setFloorPlanMeta(m);
-            })
-            .catch(() => {
-              if (active) setFloorPlanMeta(null);
-            });
-        }
-        setReflight(null);
-        if (b.has_reflight) {
-          getViewerReflight(jobId)
-            .then((plan) => {
-              if (active) setReflight(plan);
-            })
-            .catch((err) => {
-              if (active) toast.push("error", "The re-flight plan could not be loaded", err instanceof Error ? err.message : String(err));
-            });
-        }
-      })
-      .catch(() => {
-        if (!active) return;
-        setHasFrames(false);
-        setHasReliability(false);
-        setHasFloorPlan(false);
-        setHasVideo(false);
-        setReflight(null);
-      });
-
-    setNotes(null);
-    getViewerNotes(jobId)
-      .then((found) => {
-        if (active) setNotes(found);
-      })
-      .catch((err) => {
-        if (active) toast.push("error", "Notes could not be loaded", err instanceof Error ? err.message : String(err));
-      });
-
+    // M3.3 / M4.7 / M4.8: Load bundle first so optional ESDF/TSDF/hologram fetches avoid 404 console noise
     setCollisionStatus("Loading...");
-    Promise.all([
-      getViewerCollisionMeta(jobId).catch(() => null),
-      getViewerCollisionGrid(jobId).catch(() => null),
-      getViewerHitboxes(jobId).catch(() => null),
-      getViewerEsdfMeta(jobId).catch(() => null),
-      getViewerEsdfGrid(jobId).catch(() => null),
-      getViewerTsdfMesh(jobId).catch(() => null),
-    ]).then(async ([metaRes, gridBytes, hbRes, esdfMeta, esdfBytes, tsdfMeshBytes]) => {
+    setPhysicsBadge(null);
+    setHasHologramPoints(false);
+    setBundleEngine(null);
+
+    const loadCollisionAssets = async (hints: {
+      hasEsdf: boolean | null;
+      hasTsdfMesh: boolean | null;
+    }) => {
+      const fetchEsdf = hints.hasEsdf !== false;
+      const fetchMesh = hints.hasTsdfMesh !== false;
+      const [metaRes, gridBytes, hbRes, esdfMeta, esdfBytes, tsdfMeshBytes] = await Promise.all([
+        getViewerCollisionMeta(jobId).catch(() => null),
+        getViewerCollisionGrid(jobId).catch(() => null),
+        getViewerHitboxes(jobId).catch(() => null),
+        fetchEsdf ? getViewerEsdfMeta(jobId).catch(() => null) : Promise.resolve(null),
+        fetchEsdf ? getViewerEsdfGrid(jobId).catch(() => null) : Promise.resolve(null),
+        fetchMesh ? getViewerTsdfMesh(jobId).catch(() => null) : Promise.resolve(null),
+      ]);
       if (!active) return;
       const boxes = hbRes?.boxes ?? [];
       let loadedTsdfMesh: TsdfSurfaceMesh | null = null;
@@ -593,6 +561,7 @@ export function ViewerPage() {
           setCollisionVersion((v) => v + 1);
           const suffix = hasEsdf ? " · ESDF" : "";
           const meshSuffix = loadedTsdfMesh ? ` · TSDF (${loadedTsdfMesh.triCount.toLocaleString()} tris)` : "";
+          setPhysicsBadge(hasEsdf && loadedTsdfMesh ? "ESDF · TSDF" : hasEsdf ? "ESDF · TSDF" : "Voxel");
           setCollisionStatus(
             `${cw.solidVoxelsCount.toLocaleString()} voxels · ${boxes.length} boxes${suffix}${meshSuffix}`
           );
@@ -604,13 +573,69 @@ export function ViewerPage() {
       if (boxes.length > 0) {
         collisionWorldRef.current = CollisionWorld.fromBoxesOnly(boxes);
         setCollisionVersion((v) => v + 1);
+        setPhysicsBadge("Boxes");
         setCollisionStatus(`Boxes only (${boxes.length})`);
       } else {
         collisionWorldRef.current = null;
         setCollisionVersion((v) => v + 1);
+        setPhysicsBadge(null);
         setCollisionStatus("No collision map");
       }
-    });
+    };
+
+    getViewerBundle(jobId)
+      .then((b) => {
+        if (!active) return;
+        setHasFrames(b.has_frames);
+        setHasReliability(b.has_reliability ?? false);
+        setHasFloorPlan(b.has_floor_plan ?? false);
+        setHasVideo(b.has_video ?? false);
+        setHasHologramPoints(b.has_hologram_points ?? false);
+        setBundleEngine(b.engine ?? null);
+        if (b.has_floor_plan) {
+          getViewerFloorPlanMeta(jobId)
+            .then((m) => {
+              if (active) setFloorPlanMeta(m);
+            })
+            .catch(() => {
+              if (active) setFloorPlanMeta(null);
+            });
+        }
+        setReflight(null);
+        if (b.has_reflight) {
+          getViewerReflight(jobId)
+            .then((plan) => {
+              if (active) setReflight(plan);
+            })
+            .catch((err) => {
+              if (active) toast.push("error", "The re-flight plan could not be loaded", err instanceof Error ? err.message : String(err));
+            });
+        }
+        void loadCollisionAssets({
+          hasEsdf: typeof b.has_esdf === "boolean" ? b.has_esdf : null,
+          hasTsdfMesh: typeof b.has_tsdf_mesh === "boolean" ? b.has_tsdf_mesh : null,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setHasFrames(false);
+        setHasReliability(false);
+        setHasFloorPlan(false);
+        setHasVideo(false);
+        setHasHologramPoints(false);
+        setBundleEngine(null);
+        setReflight(null);
+        void loadCollisionAssets({ hasEsdf: null, hasTsdfMesh: null });
+      });
+
+    setNotes(null);
+    getViewerNotes(jobId)
+      .then((found) => {
+        if (active) setNotes(found);
+      })
+      .catch((err) => {
+        if (active) toast.push("error", "Notes could not be loaded", err instanceof Error ? err.message : String(err));
+      });
 
     return () => {
       active = false;
@@ -932,21 +957,21 @@ export function ViewerPage() {
     }
   }, [showHitboxes, showMap3D, collisionVersion]);
 
-  // M4.4: Lazily fetch optional D2MP RGB point cloud when 3D Hologram Overview opens
+  // M4.4 / M4.8: Lazily fetch optional D2MP RGB point cloud only when present in bundle
   useEffect(() => {
-    if (!showMap3D || !jobId || hologramPointsBuf) return;
+    if (!showMap3D || !jobId || hologramPointsBuf || !hasHologramPoints) return;
     let alive = true;
     getViewerHologramPoints(jobId)
       .then((buf) => {
         if (alive) setHologramPointsBuf(buf);
       })
       .catch(() => {
-        // Optional artifact; ignore 404 gracefully
+        // Optional artifact; ignore gracefully
       });
     return () => {
       alive = false;
     };
-  }, [showMap3D, jobId, hologramPointsBuf]);
+  }, [showMap3D, jobId, hologramPointsBuf, hasHologramPoints]);
 
   // Keep overlay dirty when hitbox visual controls change
   useEffect(() => {
@@ -1826,6 +1851,40 @@ export function ViewerPage() {
         onSnapshot={() => void handleSnapshot()}
         onToggleHelp={() => setShowHelp((v) => !v)}
       />
+
+      {/* M4.8 Active Engine · Renderer · Physics status pill */}
+      {!showMap3D && (bundleEngine || inBrowser !== null || physicsBadge) && (
+        <div
+          aria-label="Active engine and physics status"
+          className="pointer-events-none fixed left-1/2 top-[58px] z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-zinc-950/75 px-2.5 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur-md"
+        >
+          {bundleEngine && (
+            <span className="text-violet-200">
+              {bundleEngine === "spirula"
+                ? "Spirula"
+                : bundleEngine === "devenav"
+                  ? "Native C++"
+                  : bundleEngine === "d2m_v1"
+                    ? "Python V1"
+                    : "Python V2"}
+            </span>
+          )}
+          {inBrowser !== null && (
+            <>
+              {bundleEngine && <span className="text-zinc-600">·</span>}
+              <span className={inBrowser ? "text-amber-200" : "text-emerald-300"}>
+                {inBrowser ? "WebGL2" : "CUDA"}
+              </span>
+            </>
+          )}
+          {physicsBadge && (
+            <>
+              <span className="text-zinc-600">·</span>
+              <span className="text-cyan-200">{physicsBadge}</span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* M3.2 Viewer Mode Switcher (Playback | Free Fly | Simulator) */}
       <div className="fixed left-1/2 top-4 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-zinc-950/85 p-1 text-xs shadow-xl backdrop-blur-md">

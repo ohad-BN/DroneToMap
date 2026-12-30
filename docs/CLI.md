@@ -15,7 +15,8 @@ The commands are installed in `C:\d2m_cache\venv\Scripts` by `scripts\setup_env.
 | `d2m-train reliability` | Mark which parts of a model match the photos |
 | `d2m-train floor-plan` | Draw an indoor model from above, without its ceiling |
 | `d2m-blindspots` | Find and repair areas the flight did not see |
-| `d2m-collision build` | Voxel grid for the simulator |
+| `d2m-collision build` | Build TSDF/ESDF physics, Surface Nets mesh (`tsdf_mesh.bin`), `collision_grid.bin`, and optional hardened `hitboxes.json` |
+| `d2m-collision hologram` | Extract compact `D2MP` RGB point cloud (`hologram_points.bin`) for the 3D Hologram Overview (pure CPU) |
 | `d2m-bundle backfill` / `validate` | Create or check `scene_bundle.json` for a run |
 | `d2m-render video` | Make a video of a flight through the model |
 | `d2m-render bench` / `preview` | Rendering speed; a single image |
@@ -29,6 +30,34 @@ Settings for unusual cases, as environment variables:
 |---|---|
 | `D2M_SPIRULA` | Path of another Spirula program, such as one built from source |
 | `D2M_SPIRULA_DEVICE` | The graphics card to use, by part of its name, or by the number or `uuid:` that `spirula sam devices` prints |
+
+## Collisions, TSDF/ESDF physics & 3D hologram
+
+`d2m-collision build` works on **already-rendered scenes without re-training 3DGS**, automatically using GPU `gsplat` when CUDA is available and falling back to pure CPU on macOS / Linux / AMD / Intel:
+
+```powershell
+# Default: weighted TSDF + ESDF + Surface Nets mesh + hardened hallway-safe OBBs
+d2m-collision build "C:\d2m_cache\runs\clip" --mode tsdf --extract-objects
+
+# Optional: add local open-source OWLv2 semantic labels (chair, table, pillar, etc.)
+d2m-collision build "C:\d2m_cache\runs\clip" --mode tsdf --extract-objects --semantic-ai
+
+# Force pure-CPU fallback (cross-OS, no CUDA/gsplat required)
+d2m-collision build "C:\d2m_cache\runs\clip" --mode tsdf --extract-objects --cpu-only
+
+# Extract compact D2MP RGB point cloud for 3D Hologram Dollhouse Overview (pure CPU, ~1 s)
+d2m-collision hologram "C:\d2m_cache\runs\clip"
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--mode` | `tsdf` | `tsdf` (TSDF+ESDF+Surface Nets), `consensus` (M4.6 depth-spread occupancy), or `legacy` (raw PLY) |
+| `--extract-objects` | off | Separate structural planes via RANSAC and write hallway-safe OBBs to `hitboxes.json` |
+| `--semantic-ai` | off | Run optional local `google/owlv2-base-patch16-ensemble` labeling on extracted OBBs |
+| `--cpu-only` | off | Force pure-CPU Statistical Outlier Removal + ray carving fallback |
+| `--max-spread` | `0.08` (`0.10` tsdf) | Max Gaussian depth spread [m] before discarding noisy pixels |
+| `--max-incidence-deg` | `68.0` (`72.0` tsdf) | Max grazing viewing angle [deg] before discarding |
+| `--min-views` | `3` | Min agreeing camera stops (consensus mode) |
 
 ## Python engine
 

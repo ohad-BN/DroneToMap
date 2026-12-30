@@ -25,7 +25,7 @@ export type EngineVersion = "v1" | "v2" | "native" | "spirula";
 export type AppearanceMode = "none" | "affine" | "bilagrid";
 export type MergeMode = "neighbor_dedup" | "voronoi_global";
 export type ImageFormat = "jpeg" | "webp";
-export type BundleEngine = "d2m_v1" | "d2m_v2" | "devenav";
+export type BundleEngine = "d2m_v1" | "d2m_v2" | "devenav" | "spirula";
 export type FrameFormat = "dual_fisheye" | "equirect";
 export type DatasetSource = "uploads" | "data_dir";
 
@@ -386,6 +386,9 @@ export interface ViewerBundleResponse {
   has_floor_plan?: boolean;
   has_reflight?: boolean;
   has_video?: boolean;
+  has_hologram_points?: boolean;
+  has_esdf?: boolean;
+  has_tsdf_mesh?: boolean;
   synthesized_fallback: boolean;
 }
 

@@ -1184,7 +1184,9 @@ class JobOrchestrator:
         if not server_draws():
             steps = (self._build_collision_grid,)
             self.store.append_log(
-                job.job_id, "[extras] The reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped."
+                job.job_id,
+                "[extras] Building CPU TSDF/ESDF collisions, hallway-safe hitboxes, and 3D Hologram points. "
+                "Reliability map, floor plan, re-flight plan and video need an NVIDIA card; skipped.",
             )
         for step in steps:
             if self._should_cancel(job.job_id):
@@ -1205,11 +1207,21 @@ class JobOrchestrator:
             self.store.append_log(job.job_id, f"[warn] Haze was not removed (exit code {code}).")
 
     def _build_collision_grid(self, job: JobRecord) -> None:
-        """Give the simulator walls to hit. The scene is worth keeping without them, so a failure only warns."""
+        """Build TSDF/ESDF collision physics, hallway-safe OBB hitboxes, and D2MP hologram points.
+
+        Uses GPU when available and falls back automatically to pure CPU on macOS / Linux / AMD / Intel.
+        Leaves Spirula's ``splat.ply`` completely unmodified.
+        """
         scene = self._active_scene_dir(job)
-        code = self._run_subprocess(job.job_id, resolve_cli_command("d2m-collision", "d2m.collision.cli") + ["build", str(scene)])
+        base_cmd = resolve_cli_command("d2m-collision", "d2m.collision.cli")
+        code = self._run_subprocess(job.job_id, base_cmd + ["build", str(scene), "--extract-objects"])
         if code != 0:
             self.store.append_log(job.job_id, f"[warn] No collision grid (exit code {code}): the simulator will fly through walls.")
+        if self._should_cancel(job.job_id):
+            return
+        holo_code = self._run_subprocess(job.job_id, base_cmd + ["hologram", str(scene)])
+        if holo_code != 0:
+            self.store.append_log(job.job_id, f"[warn] No hologram point cloud (exit code {holo_code}).")
 
     def _build_reliability_map(self, job: JobRecord) -> None:
         """Let the viewer show which parts match the photos. Without it only that view is missing."""

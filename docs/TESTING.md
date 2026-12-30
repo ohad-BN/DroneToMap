@@ -41,7 +41,11 @@ one before merging a change to training or rendering.
 
 On the website, the main viewer page and the drawing on its canvases are checked by hand, because the test environment has no WebGL.
 To see the site as on a computer without NVIDIA, start the server with `CUDA_VISIBLE_DEVICES=-1`, or add `?render=browser` to a
-scene's address to have the browser draw it.
+scene's address to have the browser draw it (Spark WebGL2 + `SimOverlay3D` occluded outlines, `CrashBadge`, `SceneMinimap`, and `HologramOverview3D` all stay active).
+
+### Key V4 / M4.6–M4.8 Suites
+- **Backend:** `test_tsdf_esdf.py` (TSDF floater carving, ESDF `int8` round-trip, Surface Nets `D2MM`), `test_depth_consensus.py`, `test_object_extractor.py` (hallway purity gates), `test_semantic_labeler.py`, `test_hologram_points.py`, `test_tsdf_esdf_api.py`, `test_floor_plan_meta_api.py`, `test_spirula.py`, `test_cpu_pick.py`.
+- **Frontend:** `esdfCollision.test.ts` (trilinear interpolation + 45° angled wall slide + `D2MM`), `hitboxShaders.test.ts` (depth-prepass + occluded outlines), `HitboxLegend.test.tsx`, `crashTracker.test.ts`, `minimapModel.test.ts`, `hologramModel.test.ts`, `EnginePicker.test.tsx`, `browserRenderer.test.ts`.
 
 ## Quality of the models
 

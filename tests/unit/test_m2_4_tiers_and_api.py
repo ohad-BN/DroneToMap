@@ -149,7 +149,7 @@ def test_a_failed_collision_grid_only_warns(tmp_path: Path, monkeypatch) -> None
     ran: list[list[str]] = []
     monkeypatch.setattr(orch, "_run_subprocess", lambda _id, cmd: ran.append(cmd) or 3)
     orch._build_collision_grid(job)
-    assert ran[0][-2:] == ["build", str(app.state.store.stage_dir(job.job_id, "train"))]
+    assert ran[0][-3:] == ["build", str(app.state.store.stage_dir(job.job_id, "train")), "--extract-objects"]
     assert "fly through walls" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
 
 
@@ -161,9 +161,13 @@ def test_cancelling_after_training_keeps_the_model_and_skips_the_other_extras(tm
     ran: list[str] = []
 
     def run(_id: str, cmd: list[str]) -> int:
-        ran.append(cmd[-2] if "build" in cmd else "defog")
-        if ran[-1] == "build":
+        if "build" in cmd:
+            ran.append("build")
             orch._cancel_requested.add(job.job_id)
+        elif "hologram" in cmd:
+            ran.append("hologram")
+        else:
+            ran.append("defog")
         return 0
 
     monkeypatch.setattr(orch, "_run_subprocess", run)
@@ -180,7 +184,9 @@ def test_without_nvidia_only_the_walls_are_added(tmp_path: Path, monkeypatch) ->
     ran: list[list[str]] = []
     monkeypatch.setattr(orch, "_run_subprocess", lambda _id, cmd: ran.append(cmd) or 0)
     orch._add_extras(job)
-    assert len(ran) == 1 and "build" in ran[0]
+    assert len(ran) == 2
+    assert "build" in ran[0] and "--extract-objects" in ran[0]
+    assert "hologram" in ran[1]
     assert "need an NVIDIA card" in "\n".join(app.state.store.read_log_tail(job.job_id, 20))
 
 

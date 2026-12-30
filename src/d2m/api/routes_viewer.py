@@ -365,6 +365,9 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
             has_floor_plan=(b_dir / FLOOR_PLAN_FILE).is_file(),
             has_reflight=(b_dir / REFLIGHT_FILE).is_file(),
             has_video=(b_dir / VIDEO_FILE).is_file(),
+            has_hologram_points=(b_dir / HOLOGRAM_POINTS_FILE).is_file(),
+            has_esdf=(b_dir / ESDF_GRID_FILE).is_file() and (b_dir / ESDF_META_FILE).is_file(),
+            has_tsdf_mesh=(b_dir / TSDF_MESH_FILE).is_file(),
             synthesized_fallback=False,
         )
 
@@ -420,6 +423,9 @@ def resolve_job_bundle(store: JobStore, job: JobRecord) -> ViewerBundleResponse:
         has_floor_plan=base_dir is not None and (base_dir / FLOOR_PLAN_FILE).is_file(),
         has_reflight=base_dir is not None and (base_dir / REFLIGHT_FILE).is_file(),
         has_video=base_dir is not None and (base_dir / VIDEO_FILE).is_file(),
+        has_hologram_points=base_dir is not None and (base_dir / HOLOGRAM_POINTS_FILE).is_file(),
+        has_esdf=base_dir is not None and (base_dir / ESDF_GRID_FILE).is_file() and (base_dir / ESDF_META_FILE).is_file(),
+        has_tsdf_mesh=base_dir is not None and (base_dir / TSDF_MESH_FILE).is_file(),
         synthesized_fallback=True,
     )
 

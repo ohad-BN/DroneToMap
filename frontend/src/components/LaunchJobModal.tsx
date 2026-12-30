@@ -371,14 +371,17 @@ export function LaunchJobModal({ datasetName, onClose, onCreated }: LaunchJobMod
   const spirulaEta = (q: SpirulaQuality) =>
     spirulaEtaS(levels?.[q], restS * (spirulaSlowdown ?? slowdown ?? { rest: 2 }).rest, spirulaSlowdown?.train ?? 1);
   const cannotTrain = isSpirula && engines?.spirula.level === "unsupported";
+  const spirulaEtaValue = spirulaEta(spirulaQuality);
   const activeEtaS = useMemo(
     () =>
       mockMode
         ? 1
-        : isNative
-          ? nativeEta
-          : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
-    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, nativeEta]
+        : isSpirula
+          ? spirulaEtaValue
+          : isNative
+            ? nativeEta
+            : estimateTotalEtaS(activeTier, Math.max(1, sliceDurationS), effectiveRes, iters, repairBlindspots),
+    [activeTier, sliceDurationS, effectiveRes, iters, repairBlindspots, mockMode, isNative, isSpirula, nativeEta, spirulaEtaValue]
   );
 
   const applyClassHeroWindow = () => {

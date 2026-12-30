@@ -104,6 +104,14 @@ export function EnginePicker(props: EnginePickerProps) {
           {spirula.message}
         </p>
       )}
+
+      {!blocked && (
+        <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2 text-[11px] text-[#9aa0a8]">
+          {nvidia
+            ? "Post-training extras: TSDF/ESDF smooth collisions, occluded outlines, 3D hologram, floor plan, reliability map, and fly-through video."
+            : "Post-training extras (CPU): TSDF/ESDF smooth collisions, occluded outlines, and 3D hologram. Scenes draw locally in WebGL2 (reliability map, floor plan, and video require NVIDIA)."}
+        </p>
+      )}
     </div>
   );
 }

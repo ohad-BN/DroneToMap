@@ -1,6 +1,6 @@
 # M4.8 Plan — Integrating `unified-engine` (Spirula + Native + Cross-OS + Browser WebGL) into `features` (V4 + M4.6 + M4.7)
 
-> **Status:** Draft (Plan Only — Do Not Merge or Edit Code Until Approved)  
+> **Status:** Completed (`PASS` — see `docs/milestones/M4_8_REPORT.md`)  
 > **Branches Compared:** `features` (`94985f3` + uncommitted M4.7) vs `origin/unified-engine` (`930ad7c`, 17 new commits from `d0872ba`)  
 > **Merge Base:** `de77266` (`feat(native): settle the splats in a longer, gentler polish`)  
 > **Textual Merge Status:** `git merge-tree --write-tree features origin/unified-engine` → **`exit 0` (0 textual conflicts against committed `features`)**  

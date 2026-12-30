@@ -10,6 +10,10 @@
 | [Command reference](CLI.md) | Commands, recipes, quality tiers, environment variables |
 | [Testing](TESTING.md) | How to run the tests, and what they do and do not cover |
 | [Demo guide](milestones/V3_DEMO_PLAYBOOK.md) | Simulator keys, controller layout, demo script |
+| [V4 Roadmap](milestones/V4_FEATURES_ROADMAP.md) | Crash counter, minimap, 3D hologram, polygonal hitboxes |
+| [M4.6 Report](milestones/M4_6_REPORT.md) | Depth-spread consensus, OBBs & occluded outlines (zero X-Ray) |
+| [M4.7 Report](milestones/M4_7_REPORT.md) | TSDF + ESDF physics proxy, Surface Nets mesh & hallway purity |
+| [M4.8 Integration Plan](milestones/M4_8_UNIFIED_ENGINE_INTEGRATION_PLAN.md) | Merging `unified-engine` (Spirula, cross-OS, Spark) with V4 |
 | [API schema](api/openapi.json) | REST endpoints, also browsable at `/docs` while the server runs |
 | [Native engine](../native/README.md) and its [plan](../native/PLAN.md) | Build, layout, sources, open work |
 
